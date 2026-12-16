@@ -120,7 +120,7 @@ export const request = internalMutation({
   },
 });
 
-/** Dashboard: an autofix of one finding. */
+/** Dashboard identities are not verified GitHub logins. Only authenticated GitHub comments can request writes. */
 export const requestForFinding = mutation({
   shard: { org: fromAuth("org") },
   args: { findingId: v.id("findings"), mode: v.optional(vMode), instruction: v.optional(v.string()) },
@@ -130,7 +130,7 @@ export const requestForFinding = mutation({
     const repo = ctx.db.get(finding.repoId);
     if (!repo || !repo.enabled) throw new EmberError("ValidationError", "The repository is not enabled.");
     const requestedBy = ctx.auth.getUserIdentity()?.subject ?? "dashboard";
-    const jobId = insertJob(ctx, { repo, prNumber: finding.prNumber, finding, mode: mode ?? "suggestion", instruction: instruction ?? "", requestedBy });
+    const jobId = insertJob(ctx, { repo, prNumber: finding.prNumber, finding, mode: "suggestion", instruction: instruction ?? "", requestedBy });
     return { jobId };
   },
 });
@@ -163,6 +163,7 @@ export const complete = internalMutation({
   args: {
     jobId: v.id("autofixJobs"),
     status: v.union(v.literal("completed"), v.literal("rejected"), v.literal("failed")),
+    mode: v.optional(vMode),
     path: v.optional(v.string()),
     rejection: v.optional(v.string()),
     headSha: v.optional(v.string()),
@@ -337,6 +338,7 @@ export const run = internalAction({
     await ctx.runMutation(internal.autofix.complete, {
       jobId,
       status: "completed",
+      mode: outcome.mode,
       path: outcome.path,
       headSha,
       r2PatchKey: outcome.r2PatchKey,

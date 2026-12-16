@@ -125,6 +125,7 @@ function fakeGitHub(spec: FakeRepo) {
     const prefix = `/repos/${spec.owner}/${spec.repo}`.toLowerCase();
     const path = url.pathname.toLowerCase().startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname;
 
+    if (path === "/collaborators/dev/permission") return json({ permission: "write" });
     const pr = /^\/pulls\/(\d+)$/.exec(path);
     if (pr && method === "GET") {
       const number = Number(pr[1]);
@@ -488,7 +489,7 @@ describe("#27 visual PR review (deployment_status + Browser Rendering)", () => {
       installationId: 8101,
       githubRepoId: 81_001,
       repo: "web",
-      files: { [SHA1]: { ".prunae.yaml": config, "src/pricing.tsx": "export {};\n" } },
+      files: { [BASE_SHA]: { ".prunae.yaml": config }, [SHA1]: { "src/pricing.tsx": "export {};\n" } },
       heads: { 31: SHA1 },
     });
     const cloudflare = fakeCloudflare(PREVIEW);
@@ -681,7 +682,8 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
       githubRepoId: 82_001,
       repo: "app",
       files: {
-        [SHA_BAD]: { ".prunae.yaml": GATE_CONFIG, "package.json": "{}\n", "src/app.ts": "" },
+        [BASE_SHA]: { ".prunae.yaml": GATE_CONFIG },
+        [SHA_BAD]: { ".prunae.yaml": "checks: []", "package.json": "{}\n", "src/app.ts": "" },
         [SHA_GOOD]: { ".prunae.yaml": GATE_CONFIG, "package.json": "{}\n", "src/app.ts": "" },
       },
       heads: { 51: SHA_BAD, 52: SHA_GOOD },

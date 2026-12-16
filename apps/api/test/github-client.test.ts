@@ -910,3 +910,37 @@ describe("installation auth", () => {
     expect(String(error)).not.toContain("ghs_install");
   });
 });
+
+describe("GitHub authorization", () => {
+  it("requires write access for branch jobs", async () => {
+    for (const permission of ["read", "triage", "write", "admin", "unknown"]) {
+      const { client } = harness(() => json({ permission }));
+      expect(await client.canWrite("org", "app", "bob")).toBe(["write", "admin"].includes(permission));
+    }
+  });
+
+  it("requires the same revision, complete review data and passing required checks", async () => {
+    const pageInfo = { hasNextPage: false };
+    const nodes = [{ databaseId: 11, isRequired: true, status: "IN_PROGRESS", conclusion: "" }];
+    const pr = {
+      state: "OPEN", isDraft: false, headRefOid: "head", baseRefOid: "base",
+      latestOpinionatedReviews: { pageInfo, nodes: [] as { state: string }[] },
+      commits: { nodes: [{ commit: { oid: "head", statusCheckRollup: { contexts: { nodes, pageInfo } } } }] },
+    };
+    const { client } = harness(() => json({ data: { repository: { pullRequest: pr } } }));
+    const check = () => client.canApprove("org", "app", 1, "base", "head", 11);
+    expect(await check()).toBe(true);
+    nodes.push({ databaseId: 12, isRequired: true, status: "IN_PROGRESS", conclusion: "" });
+    expect(await check()).toBe(false);
+    Object.assign(nodes[1]!, { status: "COMPLETED", conclusion: "SUCCESS" });
+    expect(await check()).toBe(true);
+    pr.latestOpinionatedReviews.nodes.push({ state: "CHANGES_REQUESTED" });
+    expect(await check()).toBe(false);
+    pr.latestOpinionatedReviews.nodes.pop();
+    pr.headRefOid = "moved";
+    expect(await check()).toBe(false);
+    pr.headRefOid = "head";
+    pageInfo.hasNextPage = true;
+    expect(await check()).toBe(false);
+  });
+});

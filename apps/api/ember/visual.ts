@@ -182,7 +182,7 @@ export const run = internalAction({
 
     try {
       const github = await githubForRepo(ctx, repo);
-      const prunae = await loadPrunaeConfig(bucket, github, repo, check.headSha);
+      const prunae = review ? await loadPrunaeConfig(bucket, github, repo, review.baseSha) : { visual: null };
       let changedFiles: string[] = [];
       if (review?.r2DiffKey) {
         const diff = await bucket.get(review.r2DiffKey);

@@ -771,6 +771,8 @@ export const recordCritique = internalMutation({
       if (!finding || finding.reviewId !== reviewId || finding.status !== "draft") continue;
       ctx.db.patch(r.findingId, {
         ...(r.critiqueGrade !== undefined ? { critiqueGrade: r.critiqueGrade } : {}),
+        ...(r.keep && r.critiqueGrade !== "proven" && (finding.severity === "high" || finding.severity === "critical")
+          ? { severity: "medium" as const } : {}),
         ...(r.keep ? {} : { status: "dismissed" as const }),
       });
       if (!r.keep) dismissed += 1;

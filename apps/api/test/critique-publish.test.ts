@@ -603,7 +603,7 @@ describe("critique → publish workflow", () => {
     expect(JSON.stringify(publishTrace)).not.toContain(LEAKED);
   });
 
-  it("a critique batch that runs out of time keeps its drafts ungraded instead of failing the review", async () => {
+  it("withholds ungraded drafts when critique times out", async () => {
     const shard = "org:critique-timeout";
     const slow = { ...F.high };
     const weak = { ...F.unusedImport, title: "Blank line added", line: 3, severity: "medium", confidence: 0.45 };
@@ -624,11 +624,10 @@ describe("critique → publish workflow", () => {
     );
 
     const { review, findings } = await waitForReview(shard, reviewId);
-    expect(review).toMatchObject({ status: "completed", verdict: "request_changes", findingsPosted: 2 });
+    expect(review).toMatchObject({ status: "completed", verdict: "partial", findingsPosted: 1 });
     expect(llm.of("critique")).toHaveLength(3);
     const byTitle = (title: string) => findings.find((f: any) => f.title === title);
-    // Ungraded: kept on the reviewer's confidence (0.9), dropped below the floor (0.45). Graded batch applied.
-    expect(byTitle(slow.title)).toMatchObject({ status: "posted" });
+    expect(byTitle(slow.title)).toMatchObject({ status: "dismissed" });
     expect(byTitle(slow.title)).not.toHaveProperty("critiqueGrade");
     expect(byTitle(weak.title)).toMatchObject({ status: "dismissed" });
     expect(byTitle(weak.title)).not.toHaveProperty("critiqueGrade");
@@ -637,10 +636,10 @@ describe("critique → publish workflow", () => {
     const critiqueTrace = await r2Json(`traces/critique-timeout/${reviewId}/critique.json`);
     expect(critiqueTrace.outcome.batches.map((b: any) => b.status).sort()).toEqual(["graded", "timed_out", "timed_out"]);
     const [submitted] = github.reviews();
-    expect(submitted!.body.event).toBe("REQUEST_CHANGES");
+    expect(submitted!.body.event).toBe("COMMENT");
     expect(submitted!.body.body).toContain("self-critique: 2 of 3 batch(es) ran out of time");
-    expect(submitted!.body.body).toContain("self-critique: 2 draft(s) left ungraded and judged on reviewer confidence");
-    expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "action_required" });
+    expect(submitted!.body.body).toContain("self-critique: 2 draft(s) withheld without a grade");
+    expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "neutral" });
   });
 
   it("folds inline comments into the summary when GitHub rejects them, and still finalizes the check run", async () => {
@@ -679,7 +678,7 @@ describe("critique and publication building blocks", () => {
       '```json\n{"grades":[{"id":"F1","grade":"Proven","reason":"line 5"},{"id":"F1","grade":"dismissed"},{"id":"F9","grade":"likely"},{"id":"F2","grade":"maybe"}],}\n```',
       ids,
     );
-    expect(parsed).toMatchObject({ ok: true, grades: [{ id: "F1", grade: "proven", reason: "line 5" }] });
+    expect(parsed).toMatchObject({ ok: true, grades: [] });
     expect(parsed.ok && parsed.warnings).toHaveLength(3);
     expect(parseCritiqueGrades("{ nope", ids)).toMatchObject({ ok: false });
     expect(parseCritiqueGrades({ verdict: "ok" }, ids)).toMatchObject({ ok: false });
@@ -692,7 +691,7 @@ describe("critique and publication building blocks", () => {
     expect(keepAfterCritique(0.4, "likely")).toBe(false);
     expect(keepAfterCritique(0.84, "unverified")).toBe(false);
     expect(keepAfterCritique(0.85, "unverified")).toBe(true);
-    expect(keepAfterCritique(0.5, undefined)).toBe(true);
+    expect(keepAfterCritique(0.99, undefined)).toBe(false);
     expect(keepAfterCritique(0.49, undefined)).toBe(false);
   });
 
