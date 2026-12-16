@@ -1,7 +1,26 @@
-import { BookCheck, Coins, FolderGit2, GitPullRequest, LayoutGrid, type LucideIcon, Settings } from "lucide-react";
+import {
+  BookCheck,
+  Coins,
+  FlaskConical,
+  FolderGit2,
+  GitPullRequest,
+  LayoutGrid,
+  type LucideIcon,
+  MessagesSquare,
+  Settings,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-export const VIEW_IDS = ["overview", "reviews", "repositories", "rules", "costs", "settings"] as const;
+export const VIEW_IDS = [
+  "overview",
+  "reviews",
+  "chat",
+  "repositories",
+  "rules",
+  "quality",
+  "costs",
+  "settings",
+] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
 
 export interface ViewMeta {
@@ -14,8 +33,11 @@ export interface ViewMeta {
 export const VIEWS: readonly ViewMeta[] = [
   { id: "overview", label: "Overview", shortcut: "O" },
   { id: "reviews", label: "Reviews", shortcut: "R" },
+  // `G C` already opens Costs & Models: chat is "Ask @prunae".
+  { id: "chat", label: "Ask @prunae", shortcut: "A" },
   { id: "repositories", label: "Repositories", shortcut: "P" },
   { id: "rules", label: "Rules", shortcut: "U" },
+  { id: "quality", label: "Quality Lab", shortcut: "Q" },
   { id: "costs", label: "Costs & Models", shortcut: "C" },
   { id: "settings", label: "Settings", shortcut: "S" },
 ];
@@ -23,8 +45,10 @@ export const VIEWS: readonly ViewMeta[] = [
 export const VIEW_ICONS: Record<ViewId, LucideIcon> = {
   overview: LayoutGrid,
   reviews: GitPullRequest,
+  chat: MessagesSquare,
   repositories: FolderGit2,
   rules: BookCheck,
+  quality: FlaskConical,
   costs: Coins,
   settings: Settings,
 };

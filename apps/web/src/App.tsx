@@ -24,6 +24,9 @@ import { SettingsView } from "@/views/settings-view";
 const CostsModelsView = lazy(() =>
   import("@/views/costs-models-view").then((module) => ({ default: module.CostsModelsView })),
 );
+// Quality Lab (backtest simulator, scorecards) and the @prunae chat (AI Elements, Streamdown, Shiki) load on demand.
+const QualityView = lazy(() => import("@/views/quality-view").then((module) => ({ default: module.QualityView })));
+const ChatView = lazy(() => import("@/views/chat-view").then((module) => ({ default: module.ChatView })));
 
 export interface AppProps {
   /** Auth/Ember provider options (tests inject `fetch`, `initialSession`, `client`). */
@@ -135,6 +138,18 @@ function ViewContent({
       return (
         <Suspense fallback={null}>
           <CostsModelsView />
+        </Suspense>
+      );
+    case "quality":
+      return (
+        <Suspense fallback={null}>
+          <QualityView />
+        </Suspense>
+      );
+    case "chat":
+      return (
+        <Suspense fallback={null}>
+          <ChatView />
         </Suspense>
       );
     case "settings":
