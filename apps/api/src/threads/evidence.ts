@@ -39,14 +39,15 @@ export function claimsFix(body: string): boolean {
 const DISMISSAL =
   /\b(?:false positive|not a (?:bug|problem|real issue|defect)|(?:this is |it's |it is )?(?:intentional|by design|expected behaviou?r)|won'?t fix|wontfix|we prefer|not applicable|n\/a here|doesn'?t apply|incorrect finding|wrong finding)\b/i;
 
-// Keep negation local to the clause, including phrases like "don't think this is a" and "não acho que seja".
+// Require a new subject after ambiguous connectors so "not so obvious" and "nao e" stay together.
+const CLAUSE_BREAK = /\b(?:but|then|mas|porém|portanto|ent[aã]o|(?:so|and|e)(?=\s+(?:this|that|it|we|they|isso|isto|esse|essa)\b))\b/i;
 const NEGATED_DISMISSAL =
   /(?:\b(?:not|never|não|nao|nunca)|n['’]t)\s+(?:[\p{L}'’]+\s+){0,12}(?:false positive|falso positivo|por design|comportamento esperado|intentional|by design|expected behaviou?r)\b/iu;
 
 /** Feedback a thread reply carries on its finding: an explicit dismissal, or nothing. */
 export function classifyReplyFeedback(body: string): "dismiss" | null {
   const text = stripCode(body).trim();
-  if (NEGATED_DISMISSAL.test(text)) return null;
+  if (text.split(CLAUSE_BREAK).some((clause) => NEGATED_DISMISSAL.test(clause))) return null;
   const question = /^(?:is (?:this|it|that)|could (?:this|it)|would (?:this|it)|será que|isso é|é )[^.!?]*\?\s*/i.exec(text);
   if (question && !/^(?:yes|sim)(?:[,.!:\s]|$)/i.test(text.slice(question[0].length))) return null;
   return DISMISSAL.test(text) || /(?:falso positivo|já (?:é )?valida|por design|comportamento esperado|no change needed|caller already validates)/i.test(text) ? "dismiss" : null;

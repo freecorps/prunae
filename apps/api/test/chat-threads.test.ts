@@ -659,6 +659,22 @@ describe("thread evidence", () => {
     expect(classifyReplyFeedback("Is it a false positive? Can you check?")).toBeNull();
   });
 
+  it("keeps negation in the clause it qualifies", () => {
+    for (const reply of [
+      "Not a regression in this PR so this is intentional",
+      "We did not change it but this is expected behavior",
+      "I don't see a regression and this is by design",
+      "Não mudou nesta versão então isso é por design",
+      "Não concordo mas isso é falso positivo",
+      "Não mudou e isso é comportamento esperado",
+    ]) {
+      expect(classifyReplyFeedback(reply), reply).toBe("dismiss");
+    }
+    expect(classifyReplyFeedback("This is not so obviously intentional")).toBeNull();
+    expect(classifyReplyFeedback("nao e falso positivo")).toBeNull();
+    expect(classifyReplyFeedback("We checked again but this is not intentional")).toBeNull();
+  });
+
   it("maps fix patches to changed lines and classifies replies", () => {
     expect(changedLines(DISCOUNT_PATCH)).toEqual([3, 4]);
     expect(changedLines(null)).toEqual([]);
