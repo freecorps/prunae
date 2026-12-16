@@ -784,10 +784,13 @@ export const recordCritique = internalMutation({
     for (const r of results) {
       const finding = ctx.db.get(r.findingId);
       if (!finding || finding.reviewId !== reviewId || finding.status !== "draft") continue;
+      // Only proven defects can request changes. Even a high-confidence "likely" grade
+      // still depends on an unseen assumption, so publish it at most as medium.
+      const capSeverity = r.keep && r.critiqueGrade !== "proven" &&
+        (finding.severity === "high" || finding.severity === "critical");
       ctx.db.patch(r.findingId, {
         ...(r.critiqueGrade !== undefined ? { critiqueGrade: r.critiqueGrade } : {}),
-        ...(r.keep && r.critiqueGrade !== "proven" && (finding.severity === "high" || finding.severity === "critical")
-          ? { severity: "medium" as const } : {}),
+        ...(capSeverity ? { severity: "medium" as const } : {}),
         ...(r.keep ? {} : { status: "dismissed" as const }),
       });
       if (!r.keep) dismissed += 1;
