@@ -80,13 +80,15 @@ function QualityLab() {
           description="Paired A/B backtests on archived PRs, and how Prunae recalls what peers and bugfixes found."
         />
         <div className="mb-0.5 flex shrink-0 items-center gap-2">
-          <span
-            title="Data source"
-            className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase"
-          >
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-muted-foreground/50" />
-            {data.mode === "live" ? "Live" : "Preview"}
-          </span>
+          {data.mode === "live" ? (
+            <span
+              title="Data source"
+              className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase"
+            >
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
+              Live
+            </span>
+          ) : null}
           <Button
             type="button"
             size="sm"

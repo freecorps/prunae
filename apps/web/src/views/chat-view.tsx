@@ -102,13 +102,15 @@ function ChatPlayground() {
           title="Ask @prunae"
           description="Chat about any reviewed pull request. Answers cite the files, searches and diffs they read."
         />
-        <span
-          title="Data source"
-          className="mb-0.5 inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase"
-        >
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-muted-foreground/50" />
-          {data.mode === "live" ? "Live" : "Preview"}
-        </span>
+        {data.mode === "live" ? (
+          <span
+            title="Data source"
+            className="mb-0.5 inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase"
+          >
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
+            Live
+          </span>
+        ) : null}
       </div>
 
       {data.error ? (

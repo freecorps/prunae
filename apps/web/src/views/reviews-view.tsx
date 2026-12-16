@@ -152,16 +152,13 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
 }
 
 function SourceIndicator({ mode, running }: { mode: "live" | "preview"; running: boolean }) {
+  if (mode === "preview" && !running) return null;
   return (
     <span
       title="Data source"
       className="mb-0.5 inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase"
     >
-      {running ? (
-        <LiveDot pulse />
-      ) : (
-        <span aria-hidden="true" className="size-1.5 rounded-full bg-muted-foreground/50" />
-      )}
+      {running ? <LiveDot pulse /> : <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />}
       {mode === "live" ? "Live" : "Preview"}
     </span>
   );

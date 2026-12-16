@@ -92,7 +92,10 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
             size="sm"
             aria-label="Send message"
             disabled={!canSend}
-            className={cn("pressable ml-auto size-7 p-0", canSend && "bg-ember text-background hover:bg-ember/90")}
+            className={cn(
+              "pressable ml-auto size-7 p-0 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100",
+              canSend && "bg-ember text-background hover:bg-ember/90",
+            )}
           >
             <ArrowUp className="size-4" aria-hidden="true" />
           </Button>

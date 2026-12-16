@@ -150,13 +150,23 @@ export function SpendBreakdown({ spend, scope }: SpendBreakdownProps) {
           </figure>
 
           <table className="w-full border-t border-border text-[12.5px]" aria-label={`Spend by ${grouping} table`}>
-            <thead className="sr-only">
-              <tr>
-                <th scope="col">{grouping === "stage" ? "Stage" : "Model"}</th>
-                <th scope="col">Share</th>
-                <th scope="col">USD</th>
-                <th scope="col">Credits</th>
-                <th scope="col">Calls</th>
+            <thead>
+              <tr className="border-b border-border/60 text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
+                <th scope="col" className="py-1.5 pl-4 text-left font-medium">
+                  {grouping === "stage" ? "Stage" : "Model"}
+                </th>
+                <th scope="col" className="py-1.5 text-right font-medium">
+                  Share
+                </th>
+                <th scope="col" className="py-1.5 text-right font-medium">
+                  USD
+                </th>
+                <th scope="col" className="py-1.5 text-right font-medium">
+                  Credits
+                </th>
+                <th scope="col" className="py-1.5 pr-4 text-right font-medium">
+                  Calls
+                </th>
               </tr>
             </thead>
             <tbody>

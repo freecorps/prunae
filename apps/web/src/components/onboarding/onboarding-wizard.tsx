@@ -232,7 +232,7 @@ export function OnboardingWizard({
                       ? "text-foreground"
                       : complete
                         ? "text-muted-foreground hover:text-foreground"
-                        : "text-muted-foreground/60",
+                        : "text-muted-foreground/80",
                     complete && !done ? "cursor-pointer" : "cursor-default",
                   )}
                 >
@@ -253,7 +253,7 @@ export function OnboardingWizard({
         </div>
       </header>
 
-      <div className="relative min-h-[340px] overflow-hidden">
+      <div className="relative min-h-[220px] overflow-hidden">
         <AnimatePresence initial={false} mode="popLayout" custom={direction}>
           <motion.div
             key={done ? "done" : STEPS[step]?.id}
@@ -317,7 +317,7 @@ export function OnboardingWizard({
               <Button
                 type="button"
                 size="sm"
-                className="pressable text-[13px]"
+                className="pressable text-[13px] disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
                 onClick={() => goTo(step + 1)}
                 disabled={!canContinue}
               >

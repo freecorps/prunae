@@ -38,3 +38,22 @@ export function PathGlobChip({ glob, className }: { glob?: string | undefined; c
     </span>
   );
 }
+
+/** Renders inline backtick-wrapped code spans as subtle monospace pills. */
+export function RuleText({ text }: { text: string }) {
+  const parts = text.split(/(`[^`]+`)/g);
+  return (
+    <>
+      {parts.map((part, index) => {
+        if (part.length >= 2 && part.startsWith("`") && part.endsWith("`")) {
+          return (
+            <code key={index} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.88em] text-foreground">
+              {part.slice(1, -1)}
+            </code>
+          );
+        }
+        return part;
+      })}
+    </>
+  );
+}

@@ -19,7 +19,7 @@ export function OverviewView() {
         title="Overview"
         description={`${activeOrg?.name ?? "Your organization"} · reviews, allowance and setup at a glance`}
       />
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
         <OnboardingWizard
           key={activeOrg?.id ?? "none"}
           mode={session?.mode ?? "preview"}

@@ -258,7 +258,7 @@ describe("learned rules governance", () => {
     expect(await screen.findByText("Rule approved")).toBeTruthy();
     await waitFor(() => expect(pendingCards()).toHaveLength(1));
 
-    const approved = ruleRows().find((row) => row.textContent?.includes("Never flag `ctx.db` reads"));
+    const approved = ruleRows().find((row) => row.textContent?.includes("Never flag ctx.db reads"));
     expect(approved).toBeTruthy();
     expect(approved?.textContent).toContain("apps/api/ember/**");
     expect(approved?.textContent).toContain("feedback");

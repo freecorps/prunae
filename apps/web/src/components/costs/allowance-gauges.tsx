@@ -48,9 +48,9 @@ export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
           <TooltipTrigger asChild>
             <button
               type="button"
-              className="ml-auto inline-flex cursor-help items-center gap-1 rounded text-[11.5px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="ml-auto inline-flex cursor-help items-center gap-1 rounded text-[11.5px] whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <Info className="size-3" aria-hidden="true" />
+              <Info className="size-3 shrink-0" aria-hidden="true" />
               Estimated from Prunae usage ledger
             </button>
           </TooltipTrigger>
@@ -106,9 +106,13 @@ export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: num
           transition={{ duration: 0.45, ease: EASE_OUT }}
         />
       </div>
-      <p className="mt-2 font-mono text-[11px] text-muted-foreground tabular-nums">
-        {formatUsd(gauge.usd)} · {gauge.calls.toLocaleString("en-US")} calls
-        {gauge.resetsAt !== undefined ? <span className="font-sans"> · {gauge.windowLabel}</span> : null}
+      <p className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+        <span className="whitespace-nowrap">
+          {formatUsd(gauge.usd)} · {gauge.calls.toLocaleString("en-US")} calls
+        </span>
+        {gauge.resetsAt !== undefined ? (
+          <span className="font-sans whitespace-nowrap">· {gauge.windowLabel}</span>
+        ) : null}
       </p>
     </div>
   );

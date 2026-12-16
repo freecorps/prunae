@@ -90,7 +90,7 @@ function DetailBody({
   const critiqued = stageStates(detail).critique === "done";
 
   return (
-    <div className="space-y-6 p-5">
+    <div className="space-y-6 p-5 pb-8">
       <header className="space-y-2">
         <div className="flex items-start gap-3">
           <h2 className="min-w-0 flex-1 text-[15px] leading-snug font-semibold tracking-tight">

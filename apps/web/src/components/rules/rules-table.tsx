@@ -4,7 +4,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ruleKeepRate, type RuleRow } from "@/lib/use-rules-data";
 import { cn } from "@/lib/utils";
-import { PathGlobChip, SourceBadge } from "./rule-badges";
+import { PathGlobChip, RuleText, SourceBadge } from "./rule-badges";
 
 const HEAD = "h-9 text-[11px] font-medium tracking-wide uppercase";
 
@@ -59,7 +59,9 @@ export function RulesTable({ rules, activeOverrides, emptyLabel, loading = false
               return (
                 <TableRow key={rule.id} data-rule-id={rule.id} className={cn(!active && "text-muted-foreground")}>
                   <TableCell className="max-w-[460px] pl-4 whitespace-normal">
-                    <p className={cn("leading-snug", active && "text-foreground")}>{rule.rule}</p>
+                    <p className={cn("leading-snug", active && "text-foreground")}>
+                      <RuleText text={rule.rule} />
+                    </p>
                     <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
                       <PathGlobChip glob={rule.pathGlob} />
                       {rule.repoFullName ? (

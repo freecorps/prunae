@@ -117,12 +117,12 @@ export function PairedScorecard({ configA, configB, scoreA, scoreB }: PairedScor
       <table className="w-full min-w-[560px] text-[13px]" aria-label="Paired scorecard">
         <thead>
           <tr className="border-b border-border">
-            <th scope="col" className="w-[22%] py-2.5 pl-4 text-left align-bottom">
+            <th scope="col" className="w-[24%] py-2.5 pr-4 pl-4 text-left align-bottom">
               <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Metric</span>
             </th>
             <ArmHeading arm="A" config={configA} />
             <ArmHeading arm="B" config={configB} />
-            <th scope="col" className="w-[13%] py-2.5 pr-4 text-right align-bottom">
+            <th scope="col" className="w-[16%] py-2.5 pr-4 text-right align-bottom whitespace-nowrap">
               <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Δ B vs A</span>
             </th>
           </tr>
@@ -137,22 +137,22 @@ export function PairedScorecard({ configA, configB, scoreA, scoreB }: PairedScor
             const delta = metric.ratio ? formatPointDelta(a, b) : formatRelativeDelta(a, b);
             return (
               <tr key={metric.id} className="border-b border-border/60 last:border-0" data-metric={metric.id}>
-                <th scope="row" className="py-2 pl-4 text-left font-normal">
+                <th scope="row" className="py-2 pr-4 pl-4 text-left font-normal">
                   <span className="block">{metric.label}</span>
                   <span className="block text-[11px] text-muted-foreground">{metric.hint}</span>
                 </th>
                 <ValueCell value={metric.format(a)} ratio={a / scale} tone="a" />
                 <ValueCell value={metric.format(b)} ratio={b / scale} tone="b" />
-                <td className="py-2 pr-4 text-right">
+                <td className="py-2 pr-4 text-right whitespace-nowrap">
                   <span
                     className={cn(
-                      "inline-flex items-center gap-0.5 font-mono text-[12px] tabular-nums",
+                      "inline-flex items-center gap-0.5 font-mono text-[12px] whitespace-nowrap tabular-nums",
                       VERDICT_STYLE[verdict],
                     )}
                     data-testid={`delta-${metric.id}`}
                     data-verdict={verdict}
                   >
-                    <Icon className="size-3" aria-hidden="true" />
+                    <Icon className="size-3 shrink-0" aria-hidden="true" />
                     {delta}
                     <span className="sr-only"> ({verdict})</span>
                   </span>
@@ -168,7 +168,7 @@ export function PairedScorecard({ configA, configB, scoreA, scoreB }: PairedScor
 
 function ArmHeading({ arm, config }: { arm: "A" | "B"; config: BacktestConfig }) {
   return (
-    <th scope="col" className="w-[32.5%] py-2.5 pr-4 text-left align-bottom font-normal">
+    <th scope="col" className="w-[30%] py-2.5 pr-4 text-left align-bottom font-normal">
       <span className="flex items-center gap-1.5">
         <ArmBadge arm={arm} />
         <span className="truncate text-[12.5px] font-medium">{config.label}</span>
