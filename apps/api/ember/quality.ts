@@ -958,7 +958,10 @@ export const runBacktestArm = internalAction({
         throw new Error("Replay budget exhausted");
       }
       calls++;
-      const result = await streamLlm(options, request);
+      // A hedged request would start a second transport attempt outside the per-fixture counter.
+      const bounded = { ...request };
+      if (config.pipeline === "staged") delete bounded.hedgeAfterMs;
+      const result = await streamLlm(options, bounded);
       const model = result.model ?? request.model;
       const cost = estimateCallCost(endpoint, model, result.usage);
       usd += cost.estimatedUsd;

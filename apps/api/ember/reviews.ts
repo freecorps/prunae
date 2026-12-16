@@ -772,6 +772,27 @@ export const publishInputs = internalQuery({
 });
 
 /**
+ * Close only direct predecessors verified at the current incremental head. Never teach rules from a code fix.
+ */
+export const resolveRechecked = internalMutation({
+  args: { reviewId: v.id("reviews"), ids: v.array(v.id("findings")) },
+  handler: (ctx, { reviewId, ids }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review?.priorReviewId || review.status !== "critiquing" || review.diffMode !== "incremental") return [];
+    const closed: number[] = [];
+    for (const id of ids.slice(0, 3)) {
+      const finding = ctx.db.get(id);
+      if (finding?.status !== "posted" || finding.reviewId !== review.priorReviewId || finding.repoId !== review.repoId || finding.prNumber !== review.prNumber) continue;
+      ctx.db.patch(id, { status: "resolved", verification: "fixed", resolvedAt: ctx.now });
+      if (finding.githubCommentId !== undefined) closed.push(finding.githubCommentId);
+    }
+    const stillOpen = ctx.db.query("findings").withIndex("by_repo_pr", q => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
+      .collect().filter(f => f.status === "posted");
+    return closed.filter(id => !stillOpen.some(f => f.githubCommentId === id));
+  },
+});
+
+/**
  * Self-critique results: the grade of every graded draft, and `dismissed` for drafts the policy drops. Only drafts are
  * touched, so a re-run step never resurrects or re-grades a posted finding.
  */

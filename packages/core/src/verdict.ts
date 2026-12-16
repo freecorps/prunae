@@ -182,8 +182,8 @@ export function formatInlineComment(input: InlineCommentInput, options: InlineCo
   const [impact = "", ...repair] = body.split(/\n\n\*\*Suggested fix\*\*\s*/);
   if (impact && oneLine(impact) !== oneLine(input.title)) {
     if (impact.length > 420) {
-      const lead = impact.match(/^(.{30,240}?[.!?])\s+/)?.[1];
-      if (lead && !lead.includes("\n") && (lead.match(/`/g)?.length ?? 0) % 2 === 0) {
+      const lead = impact.match(/^(.{30,240}?[.!?])\s+(?=[A-Z])/u)?.[1];
+      if (lead && !/(?:[a-z]\.[a-z]|\d|Mr|Dr|etc|vs)\.$/i.test(lead) && (lead.match(/`/g)?.length ?? 0) % 2 === 0) {
         parts.push(lead, `<details>\n<summary>Details</summary>\n\n${impact.slice(lead.length).trim()}\n\n</details>`);
       } else parts.push(impact);
     } else parts.push(impact);

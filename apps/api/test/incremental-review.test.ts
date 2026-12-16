@@ -366,7 +366,7 @@ interface LlmCall {
   user: string;
 }
 
-function fakeLlm(onPart: (call: LlmCall) => Response | Promise<Response>) {
+function fakeLlm(onPart: (call: LlmCall) => Response | Promise<Response>, recheckLine?: number) {
   const calls: LlmCall[] = [];
   const fetch: FetchLike = async (_input, init) => {
     const body = JSON.parse(String(init.body));
@@ -387,6 +387,9 @@ function fakeLlm(onPart: (call: LlmCall) => Response | Promise<Response>) {
                 })();
     const call = { kind, user };
     calls.push(call);
+    if (kind === "critique" && recheckLine && user.includes("RECHECK: previously posted")) {
+      return toolCall("submit_grades", { grades: [{ id: "F1", grade: "dismissed", fixedLine: recheckLine, reason: "The response includes currency." }] });
+    }
     if (kind === "critique") return provenGrades(user);
     if (kind !== "part") return submit([]);
     return onPart(call);
@@ -398,9 +401,9 @@ function fakeLlm(onPart: (call: LlmCall) => Response | Promise<Response>) {
 // Setup
 // ---------------------------------------------------------------------------------------------------------------
 
-async function setup(shard: string, repo: FakeRepo, onPart: (call: LlmCall) => Response | Promise<Response>) {
+async function setup(shard: string, repo: FakeRepo, onPart: (call: LlmCall) => Response | Promise<Response>, recheckLine?: number) {
   const github = fakeGitHub(repo);
-  const llm = fakeLlm(onPart);
+  const llm = fakeLlm(onPart, recheckLine);
   setReviewRuntime({
     github: () => new GitHubClient({ auth: { token: GH_TOKEN }, fetch: github.fetch, sleep: async () => undefined }),
     llmFetch: llm.fetch,
@@ -620,6 +623,22 @@ describe("incremental follow-up reviews", () => {
     const r3 = await waitForReview(shard, third.reviewId);
     expect(r3.review).toMatchObject({ status: "completed", diffMode: "full", priorHeadSha: H3 });
     expect((await r2Json(r3.review.r2TraceKey)).diagnostics.incrementalFallback).toBe("force_push");
+  });
+
+  it.each([5, 6])("resolves a carried issue only when the verifier points to an actual replacement (line %i)", async line => {
+    const shard = "org:recheck-" + line;
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE } } };
+    const currency = { ...ROUNDING, title: "Invoice lacks currency", body: "Consumers cannot display the amount.", line: 6, evidence: "return { id, total };" };
+    const { llm } = await setup(shard, repo, () => submit(repo.head === H1 ? [currency] : []), line);
+    const first = await push(shard, H1, "opened");
+    await waitForReview(shard, first.reviewId);
+    repo.head = H2;
+    const next = await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    expect(llm.calls.filter(c => c.user.includes("RECHECK: previously posted"))).toHaveLength(1);
+    expect(next.review.verdict).toBe(line === 6 ? "approve" : "request_changes");
+    const prior = await waitForReview(shard, first.reviewId);
+    expect(prior.findings[0].status).toBe(line === 6 ? "resolved" : "posted");
   });
 
   it("reuses only the matching clean part after a force push, still publishing a new review", async () => {

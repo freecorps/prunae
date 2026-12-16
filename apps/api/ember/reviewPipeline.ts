@@ -1114,7 +1114,10 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   if (context.review.status === "canceled") return emptyCritique(0, ["review canceled"]);
   // Deterministic drafts (secret scanner) arrive already graded `proven`: nothing for the critic to judge.
   const drafts = (await ctx.runQuery(internal.reviews.draftFindings, { reviewId })).filter((d) => d.critiqueGrade === undefined);
-  if (drafts.length === 0) return emptyCritique(0);
+  const previous = context.review.diffMode === "incremental" && context.review.priorReviewId
+    ? (await ctx.runQuery(internal.reviews.publishInputs, { reviewId }))?.priorOpen.filter(f => f.reviewId === context.review.priorReviewId) ?? []
+    : [];
+  if (!drafts.length && !previous.length) return emptyCritique(0);
 
   const org = orgKeyOfShard(ctx.shard);
   const bucket = bucketOf(ctx);
@@ -1122,6 +1125,17 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const record = await loadPrepareRecord(ctx, bucket, reviewId);
   const budget = new BudgetTracker(plan, now);
   const diffFiles = filesByPath(await readDiffFiles(bucket, context.review.r2DiffKey));
+
+  // Only exact replacements of a previously reported line in a directly comparable delta are eligible.
+  const rechecks = previous.flatMap(f => {
+    const file = diffFiles.get(f.path);
+    if (!file || file.status !== "modified" || drafts.some(d => d.path === f.path)) return [];
+    const hunk = file.hunks.find(h => h.lines.some(l => l.kind === "del" && l.oldLine === f.line));
+    const added = hunk?.lines.filter(l => l.kind === "add" && l.newLine && l.content.trim()) ?? [];
+    const line = added[0]?.newLine;
+    return line ? [{ f, line, added }] : [];
+  }).slice(0, 3);
+  if (!drafts.length && !rechecks.length) return emptyCritique(0);
 
   // Evidence recorded by the reviewing stage: the reviewer's quoted proof and Turn 1 lookup results, per stage trace.
   const traceKeys = [...new Set(drafts.flatMap((d) => (d.r2EvidenceKey !== undefined ? [d.r2EvidenceKey] : [])))];
@@ -1147,7 +1161,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const excerptMs = Math.min(5_000, Math.max(500, budget.critiqueRemainingMs() / 4));
   const texts = new Map<string, string | null>();
   await Promise.all(
-    [...new Set(drafts.map((d) => d.path))].map(async (path) => {
+    [...new Set([...drafts.map(d => d.path), ...rechecks.map(r => r.f.path)])].map(async (path) => {
       const read = await withTimeout(cache.getText(record.pr.headSha, path), excerptMs);
       texts.set(path, read.ok ? read.value : null);
     }),
@@ -1184,6 +1198,16 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     };
   });
 
+  for (const { f, line } of rechecks) {
+    const text = texts.get(f.path);
+    if (!text) continue;
+    items.push({
+      recheck: true,
+      draft: { id: f._id, path: f.path, line, severity: f.severity, category: f.category, confidence: f.confidence, title: f.title, body: f.body },
+      material: { hunk: hunkExcerpt(diffFiles.get(f.path), line, undefined), surrounding: surroundingExcerpt(text, line, undefined), lookups: "" },
+    });
+  }
+  if (!items.length) return emptyCritique(0);
   const outcome: CritiqueOutcome = await runCritique(record.pr, items, {
     complete: completer(ctx, models.critiqueEndpoint, reviewId),
     budget,
@@ -1194,6 +1218,29 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     concurrency: laneCapacity(models.critiqueEndpoint).review,
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
   });
+
+  const fixed = rechecks.filter(({ f, line, added }) => {
+    const grade = outcome.grades[f._id];
+    const at = grade?.fixedLine;
+    if (grade?.grade !== "dismissed" || !grade.reason || !at || at < line || at > line + 6) return false;
+    const code = texts.get(f.path)?.split(/\r?\n/)[at - 1];
+    return added.some(l => l.newLine === at && l.content === code);
+  });
+  if (fixed.length) {
+    const github = await githubFor(ctx, context.repo).catch(() => null);
+    const { owner, name } = context.repo;
+    const pr = await github?.getPullRequest(owner, name, context.review.prNumber).catch(() => null);
+    if (pr?.head.sha === context.review.headSha) {
+      const closed = await ctx.runMutation(internal.reviews.resolveRechecked, { reviewId, ids: fixed.map(r => r.f._id) });
+      if (closed.length && github?.listReviewThreads && github.resolveReviewThread) {
+        const threads = await github.listReviewThreads(owner, name, context.review.prNumber).catch(() => []);
+        for (const t of threads) {
+          const root = t.comments[0]?.databaseId;
+          if (!t.isResolved && root && closed.includes(root)) await github.resolveReviewThread(t.id).catch(() => null);
+        }
+      }
+    }
+  }
 
   const policy = { minConfidence: 0.5, highConfidence: 0.85, ...runtime.critiquePolicy };
   const decisions = drafts.map((d, index) => {
@@ -1734,12 +1781,12 @@ export const closeCheck = internalAction({
     const context = await loadContext(ctx, reviewId);
     if (!context?.review.githubCheckRunId) return null;
     const { repo, review } = context;
-    const github = await githubFor(ctx, repo);
-    await github.updateCheckRun?.(repo.owner, repo.name, context.review.githubCheckRunId, {
+    const github = await githubFor(ctx, repo).catch(() => null);
+    await github?.updateCheckRun?.(repo.owner, repo.name, context.review.githubCheckRunId, {
       status: "completed", conclusion: "neutral", completedAt: new Date().toISOString(),
       output: { title: review.status === "completed" ? "No eligible files" : "Review " + review.status,
         summary: "No approval was issued. Use @prunae review to request a full review." },
-    });
+    }).catch(() => console.warn("prunae: could not close the check for review", reviewId));
     return null;
   },
 });
