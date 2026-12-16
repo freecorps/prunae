@@ -150,11 +150,29 @@ describe("computePairedBacktestScorecard", () => {
     expect(computePairedBacktestScorecard(armA, armB, truth)).toEqual(card);
   });
 
+  it("keeps each failure and its cost when neither arm finishes the fixture", () => {
+    const card = computePairedBacktestScorecard(
+      { fixtures: [{ ...armA.fixtures[0]!, error: "timeout" }] },
+      { fixtures: [{ ...armB.fixtures[0]!, error: "over budget" }] },
+      { fx1: truth.fx1 },
+    );
+    expect(card.fixturesPaired).toBe(0);
+    expect(card.fixtures[0]).toMatchObject({
+      a: { error: "timeout", found: 0, matched: 0, usd: 0.01, latencyMs: 1000 },
+      b: { error: "over budget", found: 0, matched: 0, usd: 0.02, latencyMs: 2000 },
+    });
+    expect(card.a).toMatchObject({ latencyP50Ms: 0, usd: 0.01 });
+    expect(card.b).toMatchObject({ latencyP50Ms: 0, usd: 0.02 });
+  });
+
   it("leaves out fixtures an arm failed and says when nothing pairs", () => {
     const failedB = { fixtures: [{ ...armB.fixtures[0]!, error: "timeout" }, armB.fixtures[1]!] };
     const card = computePairedBacktestScorecard(armA, failedB, truth);
     expect(card.fixturesPaired).toBe(1);
     expect(card.fixturesSkipped).toBe(1);
+    expect(card.a.usd).toBeCloseTo(0.03);
+    expect(card.b.usd).toBeCloseTo(0.05);
+    expect(card.fixtures.find(f => f.fixtureId === "fx1")?.b?.usd).toBeCloseTo(0.02);
     expect(card.fixtures.find((f) => f.fixtureId === "fx1")?.skipped).toBe("B failed: timeout");
     const none = computePairedBacktestScorecard({ fixtures: [] }, { fixtures: [] }, {});
     expect(none.fixturesPaired).toBe(0);

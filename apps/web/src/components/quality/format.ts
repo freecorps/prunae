@@ -8,7 +8,7 @@ import {
 
 /** `deepseek-v4.1-flash · high · prompts@2026.12`. */
 export function configSummary(config: BacktestConfig): string {
-  return `${config.model} · ${config.reasoning} · ${config.promptRevision}`;
+  return `${config.model} · ${config.reasoning} · ${config.promptRevision}${config.pipeline === "staged" ? " · staged" : ""}`;
 }
 
 /** One sentence that answers "should we switch to B?" from F1, p50 latency and spend. */

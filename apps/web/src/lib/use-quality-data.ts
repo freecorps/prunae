@@ -24,6 +24,7 @@ export interface BacktestConfig {
   reasoning: ReasoningEffort;
   /** Prompt / pipeline revision the arm ran with (`prompts@2026.12`). */
   promptRevision: string;
+  pipeline?: "single" | "staged";
 }
 
 /** One arm's aggregate over every fixture of the run. */

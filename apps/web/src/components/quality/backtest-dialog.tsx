@@ -39,7 +39,12 @@ export interface BacktestDialogProps {
 }
 
 function sameConfig(a: BacktestConfig, b: BacktestConfig): boolean {
-  return a.model === b.model && a.reasoning === b.reasoning && a.promptRevision.trim() === b.promptRevision.trim();
+  return (
+    a.model === b.model &&
+    a.reasoning === b.reasoning &&
+    a.promptRevision.trim() === b.promptRevision.trim() &&
+    (a.pipeline ?? "single") === (b.pipeline ?? "single")
+  );
 }
 
 /**
@@ -67,7 +72,7 @@ export function BacktestDialog({ open, onOpenChange, initialA, initialB, fixture
       return;
     }
     if (sameConfig(configA, configB)) {
-      setError("A and B are identical. Change the model, reasoning or prompt revision of one arm.");
+      setError("A and B are identical. Change the pipeline, model, reasoning or prompt revision of one arm.");
       return;
     }
     setSaving(true);
@@ -131,6 +136,12 @@ export function BacktestDialog({ open, onOpenChange, initialA, initialB, fixture
             />
           </div>
 
+          {(configA.pipeline === "staged" || configB.pipeline === "staged") && (
+            <p className="px-5 pb-3 text-xs text-muted-foreground">
+              Staged replay uses archived files only. Each arm stops starting calls after 12 calls or $1 estimated per
+              fixture. The final call can exceed $1.
+            </p>
+          )}
           <fieldset className="m-0 border-0 border-t border-solid border-border p-0">
             <legend className="sr-only">Fixtures</legend>
             <div className="flex items-center gap-2 px-5 pt-3 pb-2">
@@ -273,6 +284,23 @@ function ArmFields({
           value={config.reasoning}
           onChange={(reasoning) => onChange({ ...config, reasoning })}
           options={REASONING_EFFORTS.map((effort) => ({ id: effort, label: effort }))}
+          className="self-start"
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[12px] text-muted-foreground">Pipeline</span>
+        <SegmentedControl
+          label={`Arm ${arm} pipeline`}
+          variant="track"
+          layoutId={`${idPrefix}-pipeline`}
+          value={config.pipeline ?? "single"}
+          onChange={(pipeline) => onChange({ ...config, pipeline })}
+          options={
+            [
+              { id: "single", label: "Single call" },
+              { id: "staged", label: "Staged" },
+            ] as const
+          }
           className="self-start"
         />
       </div>
