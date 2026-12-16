@@ -775,6 +775,33 @@ export const publishInputs = internalQuery({
 });
 
 /**
+ * Close only direct predecessors verified at the current incremental head. Never teach rules from a code fix.
+ */
+export const resolveRechecked = internalMutation({
+  args: { reviewId: v.id("reviews"), ids: v.array(v.id("findings")) },
+  handler: (ctx, { reviewId, ids }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review?.priorReviewId || review.status !== "critiquing" || review.diffMode !== "incremental") return [];
+    // Snapshot the whole PR before patching so a second finding in the same thread
+    // keeps it open even when it came from a different review.
+    const open = ctx.db.query("findings").withIndex("by_repo_pr", q => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
+      .collect().filter(f => f.status === "posted");
+    const closed = new Set<Id<"findings">>();
+    for (const id of ids.slice(0, 3)) {
+      const finding = ctx.db.get(id);
+      if (finding?.status !== "posted" || finding.reviewId !== review.priorReviewId || finding.repoId !== review.repoId || finding.prNumber !== review.prNumber) continue;
+      ctx.db.patch(id, { status: "resolved", verification: "fixed", resolvedAt: ctx.now });
+      closed.add(id);
+    }
+    // Grouped findings share one comment. Its thread closes only when none of them stays open.
+    const stillOpen = new Set(open.filter(f => !closed.has(f._id)).map(f => f.githubCommentId));
+    const comments = open.flatMap(f =>
+      f.githubCommentId !== undefined && closed.has(f._id) && !stillOpen.has(f.githubCommentId) ? [f.githubCommentId] : []);
+    return [...new Set(comments)];
+  },
+});
+
+/**
  * Self-critique results: the grade of every graded draft, and `dismissed` for drafts the policy drops. Only drafts are
  * touched, so a re-run step never resurrects or re-grades a posted finding.
  */

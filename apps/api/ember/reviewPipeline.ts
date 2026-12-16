@@ -67,6 +67,7 @@ import type { ReasoningLevel } from "../src/llm/types.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings, type ReviewBudgetPlan } from "../src/review/budget.ts";
 import {
   hunkExcerpt,
+  replacementLine,
   keepAfterCritique,
   lookupResultsFromCalls,
   runCritique,
@@ -1132,7 +1133,10 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   if (context.review.status === "canceled") return emptyCritique(0, ["review canceled"]);
   // Deterministic drafts (secret scanner) arrive already graded `proven`: nothing for the critic to judge.
   const drafts = (await ctx.runQuery(internal.reviews.draftFindings, { reviewId })).filter((d) => d.critiqueGrade === undefined);
-  if (drafts.length === 0) return emptyCritique(0);
+  const previous = context.review.diffMode === "incremental" && context.review.priorReviewId
+    ? (await ctx.runQuery(internal.reviews.publishInputs, { reviewId }))?.priorOpen.filter(f => f.reviewId === context.review.priorReviewId) ?? []
+    : [];
+  if (!drafts.length && !previous.length) return emptyCritique(0);
 
   const org = orgKeyOfShard(ctx.shard);
   const bucket = bucketOf(ctx);
@@ -1140,6 +1144,16 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const record = await loadPrepareRecord(ctx, bucket, reviewId);
   const budget = new BudgetTracker(plan, now);
   const diffFiles = filesByPath(await readDiffFiles(bucket, context.review.r2DiffKey));
+
+  // Only exact replacements of a previously reported line in a directly comparable delta are eligible.
+  const rechecks = previous.flatMap(f => {
+    const file = diffFiles.get(f.path);
+    if (!file || file.status !== "modified" || drafts.some(d => d.path === f.path)) return [];
+    if (f.endLine !== undefined && f.endLine !== f.line) return [];
+    const replacement = replacementLine(file, f.line);
+    return replacement ? [{ f, ...replacement }] : [];
+  }).slice(0, 3);
+  if (!drafts.length && !rechecks.length) return emptyCritique(0);
 
   // Evidence recorded by the reviewing stage: the reviewer's quoted proof and Turn 1 lookup results, per stage trace.
   const traceKeys = [...new Set(drafts.flatMap((d) => (d.r2EvidenceKey !== undefined ? [d.r2EvidenceKey] : [])))];
@@ -1156,8 +1170,10 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
 
   // Head-side excerpts (R2 snapshot cache first, GitHub on a miss), bounded so a slow source never eats the critique.
   let source: SnapshotSource;
+  let github: ReviewGitHub | null = null;
   try {
-    source = toSnapshotSource(await githubFor(ctx, context.repo));
+    github = await githubFor(ctx, context.repo);
+    source = toSnapshotSource(github);
   } catch (error) {
     source = unavailableSource(describe(error));
   }
@@ -1165,7 +1181,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const excerptMs = Math.min(5_000, Math.max(500, budget.critiqueRemainingMs() / 4));
   const texts = new Map<string, string | null>();
   await Promise.all(
-    [...new Set(drafts.map((d) => d.path))].map(async (path) => {
+    [...new Set([...drafts.map(d => d.path), ...rechecks.map(r => r.f.path)])].map(async (path) => {
       const read = await withTimeout(cache.getText(record.pr.headSha, path), excerptMs);
       texts.set(path, read.ok ? read.value : null);
     }),
@@ -1202,6 +1218,23 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     };
   });
 
+  let skippedRechecks = 0;
+  for (const { f, line } of rechecks) {
+    const text = texts.get(f.path);
+    if (!text) {
+      skippedRechecks++;
+      continue;
+    }
+    items.push({
+      recheck: true,
+      draft: { id: f._id, path: f.path, line, severity: f.severity, category: f.category, confidence: f.confidence, title: f.title, body: f.body },
+      material: { hunk: hunkExcerpt(diffFiles.get(f.path), line, undefined), surrounding: surroundingExcerpt(text, line, undefined), lookups: "" },
+    });
+  }
+  const notices = skippedRechecks
+    ? [`Kept ${skippedRechecks} previous finding${skippedRechecks === 1 ? "" : "s"} open because the head file was unavailable.`]
+    : [];
+  if (!items.length) return emptyCritique(0, notices);
   const outcome: CritiqueOutcome = await runCritique(record.pr, items, {
     complete: completer(ctx, models.critiqueEndpoint, reviewId),
     budget,
@@ -1212,6 +1245,30 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     concurrency: laneCapacity(models.critiqueEndpoint).review,
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
   });
+
+  outcome.notices.push(...notices);
+  const fixed = rechecks.filter(({ f, line, content }) => {
+    const grade = outcome.grades[f._id];
+    if (!grade || grade.grade !== "dismissed" || !grade.reason || grade.fixedLine !== line) return false;
+    // Unified diffs and fixedLine are one-based. Only normalize CRLF, since indentation can be semantic.
+    const at = line;
+    const code = texts.get(f.path)?.split(/\r?\n/)[at - 1];
+    return content === code;
+  });
+  if (fixed.length) {
+    const { owner, name } = context.repo;
+    const pr = await github?.getPullRequest(owner, name, context.review.prNumber).catch(() => null);
+    if (pr?.state === "open" && pr.head.sha === context.review.headSha && pr.base.sha === context.review.baseSha) {
+      const closed = await ctx.runMutation(internal.reviews.resolveRechecked, { reviewId, ids: fixed.map(r => r.f._id) });
+      if (closed.length && github?.listReviewThreads && github.resolveReviewThread) {
+        const threads = await github.listReviewThreads(owner, name, context.review.prNumber).catch(() => []);
+        for (const t of threads) {
+          const root = t.comments[0]?.databaseId;
+          if (!t.isResolved && root && closed.includes(root)) await github.resolveReviewThread(t.id).catch(() => null);
+        }
+      }
+    }
+  }
 
   const policy = { minConfidence: 0.5, highConfidence: 0.85, ...runtime.critiquePolicy };
   const decisions = drafts.map((d, index) => {
