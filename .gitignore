@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .tsbuild/
+*.tsbuildinfo
 .wrangler/
 .dev.vars*
 .env*
