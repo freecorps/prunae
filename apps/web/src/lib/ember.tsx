@@ -259,7 +259,11 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
     async signInSocial(provider) {
       try {
         const callbackURL = typeof window === "undefined" ? "/" : window.location.href;
-        const res = await request("/sign-in/social", { method: "POST", body: { provider, callbackURL } });
+        const errorCallbackURL = typeof window === "undefined" ? "/#/signin" : `${window.location.origin}/#/signin`;
+        const res = await request("/sign-in/social", {
+          method: "POST",
+          body: { provider, callbackURL, errorCallbackURL },
+        });
         const json = await readJson(res);
         const redirect = json && typeof json === "object" ? asString((json as Record<string, unknown>).url) : undefined;
         if (!res.ok || !redirect)

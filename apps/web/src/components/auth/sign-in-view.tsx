@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight, Github, LoaderCircle } from "lucide-react";
 import { motion } from "motion/react";
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { PrunaeMark } from "@/components/brand/prunae-mark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,6 +36,26 @@ export interface SignInViewProps {
   onBack?: () => void;
 }
 
+function readOAuthCallbackError(): string | null {
+  if (typeof window === "undefined") return null;
+  const searchParams = new URLSearchParams(window.location.search);
+  const hashQuery = window.location.hash.includes("?")
+    ? window.location.hash.slice(window.location.hash.indexOf("?") + 1)
+    : "";
+  const hashParams = new URLSearchParams(hashQuery);
+  const code = (searchParams.get("error") ?? hashParams.get("error"))?.trim();
+  if (!code) return null;
+  const description = (searchParams.get("error_description") ?? hashParams.get("error_description"))?.trim();
+  if (description) return description;
+  if (code === "signup_restricted") {
+    return "Sign-up is currently limited to members of authorized GitHub organizations.";
+  }
+  if (code === "signup_disabled") {
+    return "New registrations are currently disabled.";
+  }
+  return `Sign-in could not be completed (${code}).`;
+}
+
 export function SignInView({ onBack }: SignInViewProps = {}) {
   const { signIn, signUp, backend, previewAvailable } = useSession();
   const [mode, setMode] = useState<Mode>("sign-in");
@@ -43,8 +63,19 @@ export function SignInView({ onBack }: SignInViewProps = {}) {
   const [touched, setTouched] = useState<Partial<Record<Field, boolean>>>({});
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(() => readOAuthCallbackError());
   const id = useId();
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("error") && !params.has("error_description")) return;
+    params.delete("error");
+    params.delete("error_description");
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState(null, "", nextUrl);
+  }, []);
 
   const errors = validate(mode, values);
   const visibleError = (field: Field) => (submitted || touched[field] ? errors[field] : undefined);

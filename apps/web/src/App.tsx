@@ -34,8 +34,8 @@ const LandingView = lazy(() => import("@/views/landing-view").then((module) => (
 const DEFAULT_ENABLE_LANDING = import.meta.env.VITE_ENABLE_LANDING === "true";
 
 function isSignInHash(hash: string): boolean {
-  const normalized = hash.replace(/^#\/?/, "").toLowerCase();
-  return normalized === "signin" || normalized === "login";
+  const path = hash.replace(/^#\/?/, "").split("?")[0]?.toLowerCase() ?? "";
+  return path === "signin" || path === "login";
 }
 
 export interface AppProps {

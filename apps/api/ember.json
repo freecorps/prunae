@@ -14,7 +14,8 @@
       "vars": {
         "GITHUB_APP_ID": "6242027",
         "GITHUB_OAUTH_CLIENT_ID": "Iv23li1uEFYWldhPMbXF",
-        "DISABLE_SIGNUP": "true"
+        "DISABLE_SIGNUP": "true",
+        "SIGNUP_ALLOWED_GITHUB_ORGS": "freecorps"
       }
     }
   },
