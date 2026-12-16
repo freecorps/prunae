@@ -147,6 +147,13 @@ export default defineSchema({
       startedAt: v.number(),
       completedAt: v.optional(v.number()),
       error: v.optional(v.string()),
+      /** Follow-up round (`synchronize`): the most recent completed review of the PR when this one was enqueued. */
+      priorReviewId: v.optional(v.id("reviews")),
+      priorHeadSha: v.optional(v.string()),
+      /** `incremental` when only `priorHeadSha...headSha` was reviewed; `full` otherwise (set by `prepare`). */
+      diffMode: v.optional(v.union(v.literal("full"), v.literal("incremental"))),
+      /** The review that superseded this one (a newer push canceled it). */
+      supersededBy: v.optional(v.id("reviews")),
     })
       .index("by_repo_pr", ["repoId", "prNumber"])
       .index("by_repo_sha", ["repoId", "headSha"])

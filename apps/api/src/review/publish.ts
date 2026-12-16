@@ -2,11 +2,12 @@
  * Publication plan: turns the findings that survived self-critique into one GitHub review and one check-run update.
  *
  * ```text
- * survivors ─► dedupeFindings (overlapping drafts of parts, whole-PR pass, security pass → strongest one)
+ * survivors ─► splitRepeats (already posted, still open in an earlier round of the PR → not re-posted, carried forward)
+ *           ─► dedupeFindings (overlapping drafts of parts, whole-PR pass, security pass → strongest one)
  *           ─► groupFindings (one root cause → one primary comment + "Also at")
  *           ─► mapCommentLocation per group (exact / snapped → inline; unmapped → summary)
  *           ─► partitionForPublishing (≤ maxInlineComments inline, the rest listed in the summary)
- *           ─► computeVerdict over every posted finding (+ filesSkipped)
+ *           ─► computeVerdict over every posted finding (+ filesSkipped, + still-open findings of earlier rounds)
  *           ─► review body, inline comment bodies, check-run summary + annotations — all redacted
  * ```
  *
@@ -24,8 +25,12 @@ import {
   formatReviewSummary,
   groupFindings,
   groupMembers,
+  isDuplicateFinding,
   lookupFile,
   mapCommentLocation,
+  normalizeCategory,
+  normalizeFindingPathKey,
+  normalizeTitle,
   partitionForPublishing,
   reviewEventFor,
   verdictTitle,
@@ -50,6 +55,11 @@ export interface PublishFinding extends GroupableFinding {
   suggestion?: string;
 }
 
+/** A finding an earlier review of the same PR posted and nobody resolved or dismissed since. */
+export interface PriorOpenFinding extends GroupableFinding {
+  body: string;
+}
+
 export interface PublicationInput {
   /** Findings that survived self-critique (duplicates and repeats included: the plan folds them). */
   findings: readonly PublishFinding[];
@@ -62,6 +72,12 @@ export interface PublicationInput {
   /** Paths of files no part could review. */
   skippedFiles: readonly string[];
   walkthrough?: string;
+  /** Deterministic blast-radius section (`renderBlastRadiusWalkthrough`). */
+  blastRadius?: string;
+  /** Set on a follow-up round that reviewed only the commits pushed since `fromSha`. */
+  incremental?: { fromSha: string; toSha: string };
+  /** Findings still open from earlier rounds: never re-posted, listed in the summary and counted in the verdict. */
+  priorOpen?: readonly PriorOpenFinding[];
   diagnostics?: readonly string[];
   /** Default 15. */
   maxInlineComments?: number;
@@ -101,7 +117,9 @@ export interface Publication {
   /** Posted findings (group members included) and folded duplicates (`dismissed`). */
   updates: FindingUpdate[];
   duplicates: DuplicateLink[];
-  counts: { inline: number; overflow: number; unanchored: number; groups: number; posted: number };
+  /** Drafts not re-posted because an earlier round already posted them (`dismissed`, carried forward instead). */
+  repeats: { droppedId: string; priorId: string }[];
+  counts: { inline: number; overflow: number; unanchored: number; groups: number; posted: number; repeats: number; carried: number };
 }
 
 interface AnchoredGroup {
@@ -133,7 +151,7 @@ function anchor(group: FindingGroup<PublishFinding>, index: DiffLineIndex, toler
   return { group, location: null };
 }
 
-function summaryFinding(group: FindingGroup<PublishFinding>): SummaryFinding {
+function summaryFinding(group: FindingGroup<PublishFinding | PriorOpenFinding>): SummaryFinding {
   const p = group.primary;
   const out: SummaryFinding = { severity: p.severity, path: p.path, line: p.line, title: redactText(p.title), body: redactText(p.body) };
   if (p.endLine !== undefined && p.endLine > p.line) out.endLine = p.endLine;
@@ -172,9 +190,45 @@ function annotationFor(group: FindingGroup<PublishFinding>, location: { path: st
   };
 }
 
+/**
+ * Whether a new draft repeats a finding an earlier round already posted: the same defect at (nearly) the same place,
+ * or the same title and category on the same file (its lines moved with later commits).
+ */
+export function isRepeatOfPrior(draft: GroupableFinding, prior: GroupableFinding): boolean {
+  if (normalizeFindingPathKey(draft.path) !== normalizeFindingPathKey(prior.path)) return false;
+  if (isDuplicateFinding(draft, prior)) return true;
+  // Title-only matching would merge two leaked secrets of one file: those are matched by location only.
+  if (draft.groupKey?.startsWith("secret:") || prior.groupKey?.startsWith("secret:")) return false;
+  const title = normalizeTitle(draft.title);
+  return title !== "" && title === normalizeTitle(prior.title) && normalizeCategory(draft.category) === normalizeCategory(prior.category);
+}
+
+/** Separates drafts that repeat a still-open finding of an earlier round from the fresh ones. */
+export function splitRepeats<T extends GroupableFinding>(
+  drafts: readonly T[],
+  priorOpen: readonly GroupableFinding[],
+): { fresh: T[]; repeats: { droppedId: string; priorId: string }[] } {
+  const fresh: T[] = [];
+  const repeats: { droppedId: string; priorId: string }[] = [];
+  for (const d of drafts) {
+    const prior = priorOpen.find((p) => isRepeatOfPrior(d, p));
+    if (prior) repeats.push({ droppedId: d.id, priorId: prior.id });
+    else fresh.push(d);
+  }
+  return { fresh, repeats };
+}
+
+/** One summary entry per root cause of the still-open earlier findings; files this diff deletes are left out. */
+function carriedForward(priorOpen: readonly PriorOpenFinding[], files: readonly DiffFile[]): FindingGroup<PriorOpenFinding>[] {
+  const deleted = new Set(files.filter((f) => f.status === "deleted").map((f) => normalizeFindingPathKey(f.oldPath)));
+  return groupFindings(priorOpen.filter((p) => !deleted.has(normalizeFindingPathKey(p.path))));
+}
+
 /** Builds the review, its inline comments and the check-run update. */
 export function planPublication(input: PublicationInput): Publication {
-  const { findings: deduped, duplicates } = dedupeFindings(input.findings);
+  const { fresh, repeats } = splitRepeats(input.findings, input.priorOpen ?? []);
+  const carried = carriedForward(input.priorOpen ?? [], input.files);
+  const { findings: deduped, duplicates } = dedupeFindings(fresh);
   const index = buildDiffLineIndex(input.files);
   const anchored = groupFindings(deduped).map((g) => anchor(g, index, input.snapTolerance));
   const { inline, overflow, unanchored } = partitionForPublishing(anchored, {
@@ -183,7 +237,11 @@ export function planPublication(input: PublicationInput): Publication {
   });
 
   const posted = anchored.flatMap((entry) => groupMembers(entry.group));
-  const verdict = computeVerdict({ findings: posted, filesSkipped: input.filesSkipped });
+  const verdict = computeVerdict({
+    findings: posted,
+    filesSkipped: input.filesSkipped,
+    ...(carried.length > 0 ? { carriedForward: carried.map((g) => g.primary) } : {}),
+  });
   const summaryBase = {
     verdict,
     filesChanged: input.filesChanged,
@@ -192,9 +250,13 @@ export function planPublication(input: PublicationInput): Publication {
     filesExcluded: input.filesExcluded,
     skippedFiles: input.skippedFiles,
     ...(input.walkthrough !== undefined ? { walkthrough: redactText(input.walkthrough) } : {}),
+    ...(input.blastRadius !== undefined && input.blastRadius !== "" ? { blastRadius: input.blastRadius } : {}),
+    ...(input.incremental !== undefined ? { incremental: input.incremental } : {}),
+    ...(carried.length > 0 ? { carriedForward: carried.map((g) => summaryFinding(g)) } : {}),
     diagnostics: [
       ...(input.diagnostics ?? []).map(redactText),
       ...(duplicates.length > 0 ? [`${duplicates.length} duplicate draft(s) merged into stronger findings`] : []),
+      ...(repeats.length > 0 ? [`${repeats.length} finding(s) already posted in an earlier round not re-posted (still open, carried forward)`] : []),
     ],
   };
   const body = redactText(
@@ -252,6 +314,7 @@ export function planPublication(input: PublicationInput): Publication {
     }
   }
   for (const d of duplicates) updates.push({ findingId: d.droppedId, status: "dismissed", groupKey: keyOf.get(d.keptId) ?? `duplicate:${d.keptId}` });
+  for (const r of repeats) updates.push({ findingId: r.droppedId, status: "dismissed", groupKey: `repeat:${r.priorId}` });
 
   return {
     verdict,
@@ -262,7 +325,16 @@ export function planPublication(input: PublicationInput): Publication {
     checkRun: { conclusion: checkConclusionFor(verdict), title: verdictTitle(verdict), summary: body, annotations },
     updates,
     duplicates,
-    counts: { inline: inline.length, overflow: overflow.length, unanchored: unanchored.length, groups: anchored.length, posted: posted.length },
+    repeats,
+    counts: {
+      inline: inline.length,
+      overflow: overflow.length,
+      unanchored: unanchored.length,
+      groups: anchored.length,
+      posted: posted.length,
+      repeats: repeats.length,
+      carried: carried.length,
+    },
   };
 }
 
@@ -310,6 +382,21 @@ export function diagnosticNotes(
         (diagnostics.lookups.calls > 0 ? `; ${diagnostics.lookups.calls} code lookup(s)` : ""),
     );
     for (const left of diagnostics.stageLeftOut) notes.push(`${left.stage.replace("_", " ")} left out: ${excerpt(left.reason, 160)}`);
+    if (diagnostics.incremental) {
+      notes.push(`incremental review: ${diagnostics.incremental.fromSha.slice(0, 7)}...${diagnostics.incremental.toSha.slice(0, 7)}`);
+    }
+    if (diagnostics.incrementalFallback) {
+      const why =
+        diagnostics.incrementalFallback === "force_push"
+          ? "the last reviewed commit is no longer an ancestor of the head (force-push or rebase)"
+          : diagnostics.incrementalFallback === "compare_unavailable"
+            ? "the commit comparison is not available"
+            : "the commit comparison failed";
+      notes.push(`full PR diff reviewed: ${why}`);
+    }
+    if (diagnostics.secretsDetected !== undefined && diagnostics.secretsDetected > 0) {
+      notes.push(`secret scanner: ${diagnostics.secretsDetected} leaked credential(s) detected before any model call`);
+    }
   }
   if (extra.critique) {
     notes.push(`self-critique: ${extra.critique.graded} draft(s) graded, ${extra.critique.dismissed} dismissed, ${extra.critique.filtered} below the confidence bar`);

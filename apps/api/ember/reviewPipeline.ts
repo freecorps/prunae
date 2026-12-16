@@ -2,14 +2,18 @@
  * Durable staged review workflow (Epic 4, #16 + #17).
  *
  * ```text
- * preparing  prepare: PR metadata + unified diff → R2 (r2DiffKey) → filter → chunk → Context Packs (bounded)
- *            → part inputs, PR map, security digest → R2; reviewParts rows; check run `in_progress`
+ * preparing  prepare: PR metadata + unified diff → R2 (r2DiffKey) → secret scan (proven drafts, no LLM) → filter
+ *            → chunk → Context Packs (bounded) → import map (blast radius) → part inputs, PR map, security digest → R2;
+ *            reviewParts rows; check run `in_progress`
+ *            follow-up round (synchronize after a completed review): `priorHeadSha...headSha` only when the last
+ *            reviewed head is an ancestor of the new one, else the full PR diff (`incrementalFallback`)
  * reviewing  Promise.all([part 0..N-1, system_pass (N ≥ 2), security_pass (N ≥ 2)])   ≤ 70% of the budget
  *            each part: Turn 1 → (lookups → Turn 2) → else exactly one degraded call; drafts + metrics persisted
  *            finalizeReviewing: file counts, diagnostics (stage_left_out), full trace → R2 (r2TraceKey)
  * critiquing critique: drafts + diff hunk + head excerpt + Turn 1 lookups → parallel batches of 6 (≤ 90% of the budget)
  *            → critiqueGrade per draft; dismissed / low-confidence drafts → `dismissed`; ungraded drafts kept on confidence
- * publishing publish: dedupe → group (Also at) → map onto the diff → cap inline comments → verdict
+ * publishing publish: drop repeats of still-open earlier findings → dedupe → group (Also at) → map onto the diff
+ *            → cap inline comments → verdict (+ carried-forward findings) → blast-radius diagram
  *            → GitHub review (inline comments + summary) → check run `completed` → finding/review rows; trace → R2
  * completed
  * ```
@@ -21,10 +25,14 @@ import { v } from "@freecorps/ember-server";
 import { WorkflowManager, type WorkflowStep } from "@freecorps/ember-workflows";
 import {
   chunkDiffFiles,
+  detectLanguage,
   diffFilePath,
   filterDiffFiles,
   parseUnifiedDiff,
+  renderBlastRadiusWalkthrough,
   renderReviewPart,
+  resolveImports,
+  scanDiffForSecrets,
   type DiffFile,
   type ReviewPart,
 } from "@freecorps/prunae-core";
@@ -50,7 +58,15 @@ import {
   type CritiqueOutcome,
 } from "../src/review/critique.ts";
 import { executeLookups } from "../src/review/lookups.ts";
-import { diagnosticNotes, matchCommentIds, planPublication, toReviewComments, type Publication, type PublishFinding } from "../src/review/publish.ts";
+import {
+  diagnosticNotes,
+  matchCommentIds,
+  planPublication,
+  toReviewComments,
+  type PriorOpenFinding,
+  type Publication,
+  type PublishFinding,
+} from "../src/review/publish.ts";
 import { buildPrMap, buildSecurityDigest } from "../src/review/prompts.ts";
 import {
   runReviewPart,
@@ -74,6 +90,7 @@ import {
   putJson,
   redactText,
   traceKey,
+  type IncrementalFallback,
   type ReviewDiagnostics,
   type StageLeftOut,
 } from "../src/review/trace.ts";
@@ -111,7 +128,14 @@ export type PrepareResult =
       parts: { partIndex: number; files: number }[];
       sidePasses: SidePassKind[];
     }
-  | { kind: "empty"; filesChanged: number; filesExcluded: number }
+  | {
+      kind: "empty";
+      filesChanged: number;
+      filesExcluded: number;
+      /** Secret-scanner hits: still published (no part to review, but a leak must not go unreported). */
+      secrets: number;
+      plan: ReviewBudgetPlan;
+    }
   | { kind: "failed"; code: string; error: string }
   | { kind: "canceled" };
 
@@ -157,7 +181,16 @@ interface PrepareRecord {
   org: string;
   pr: PullRequestFacts;
   r2DiffKey: string;
-  diffSource: "pull_request" | "compare";
+  /** `incremental`: only `incremental.fromSha...headSha` (a follow-up round). */
+  diffSource: "pull_request" | "compare" | "incremental";
+  /** The old side of the reviewed diff (the PR base, or the last reviewed head on an incremental round). */
+  diffBaseSha?: string;
+  incremental?: { fromSha: string; toSha: string };
+  incrementalFallback?: IncrementalFallback;
+  /** Secret-scanner hits drafted before any model call. */
+  secretsDetected?: number;
+  /** Resolved imports between reviewed files (head side), for the blast-radius diagram. */
+  imports?: Record<string, string[]>;
   /** Files kept for review (every finding must anchor to one of these). */
   reviewedPaths: string[];
   excluded: { path: string; reason: string; detail?: string }[];
@@ -326,6 +359,36 @@ function unavailableSource(reason: string): SnapshotSource {
 // Stage 1: prepare
 // ---------------------------------------------------------------------------------------------------------------
 
+type IncrementalDiff = { ok: true; diff: string } | { ok: false; fallback: IncrementalFallback; detail: string };
+
+/**
+ * The diff of the commits pushed since the last reviewed head. Only when that head is an ancestor of the new one
+ * (`compare` says `ahead` / `identical`); a force-push or rebase (`diverged` / `behind`, or the old commit is gone:
+ * 404) falls back to the full PR diff.
+ */
+async function incrementalDiff(github: ReviewGitHub, owner: string, repo: string, fromSha: string, toSha: string): Promise<IncrementalDiff> {
+  if (!github.compareCommits || !github.compareCommitsDiff) {
+    return { ok: false, fallback: "compare_unavailable", detail: "the GitHub adapter cannot compare commits" };
+  }
+  try {
+    const comparison = await github.compareCommits(owner, repo, fromSha, toSha);
+    if (comparison.status !== "ahead" && comparison.status !== "identical") {
+      return { ok: false, fallback: "force_push", detail: `${fromSha.slice(0, 12)} is ${comparison.status} relative to ${toSha.slice(0, 12)}` };
+    }
+  } catch (error) {
+    const status = errorStatus(error);
+    return { ok: false, fallback: status === 404 || status === 422 ? "force_push" : "compare_failed", detail: describe(error) };
+  }
+  try {
+    return { ok: true, diff: await github.compareCommitsDiff(owner, repo, fromSha, toSha) };
+  } catch (error) {
+    return { ok: false, fallback: "compare_failed", detail: describe(error) };
+  }
+}
+
+/** Files whose imports feed the blast-radius diagram (bounded: a huge PR is folded into directories anyway). */
+const MAX_IMPORT_SCAN_FILES = 40;
+
 async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<PrepareResult> {
   const runtime = getReviewRuntime();
   const now = nowFn();
@@ -340,25 +403,61 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   const github = await githubFor(ctx, repo);
   const warnings: string[] = [];
 
-  // PR metadata + diff at exactly the reviewed head.
+  // PR metadata + diff at exactly the reviewed head: on a follow-up round only the commits pushed since the last
+  // reviewed head, when that head is still an ancestor.
   const pull = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
-  let diff: string;
+  let diff: string | undefined;
   let diffSource: PrepareRecord["diffSource"] = "pull_request";
-  if (pull.head.sha !== review.headSha && github.compareCommitsDiff) {
-    diff = await github.compareCommitsDiff(repo.owner, repo.name, review.baseSha, review.headSha);
-    diffSource = "compare";
-  } else {
-    if (pull.head.sha !== review.headSha) warnings.push(`PR head moved to ${pull.head.sha}; reviewing the current PR diff`);
-    diff = await github.getPullRequestDiff(repo.owner, repo.name, review.prNumber);
+  let diffBaseSha = review.baseSha;
+  let incremental: PrepareRecord["incremental"];
+  let incrementalFallback: IncrementalFallback | undefined;
+  if (review.priorHeadSha !== undefined && review.priorHeadSha !== review.headSha) {
+    const delta = await incrementalDiff(github, repo.owner, repo.name, review.priorHeadSha, review.headSha);
+    if (delta.ok) {
+      diff = delta.diff;
+      diffSource = "incremental";
+      diffBaseSha = review.priorHeadSha;
+      incremental = { fromSha: review.priorHeadSha, toSha: review.headSha };
+    } else {
+      incrementalFallback = delta.fallback;
+      warnings.push(`incremental review not possible (${delta.fallback}): ${delta.detail}; reviewing the full PR diff`);
+    }
+  }
+  if (diff === undefined) {
+    if (pull.head.sha !== review.headSha && github.compareCommitsDiff) {
+      diff = await github.compareCommitsDiff(repo.owner, repo.name, review.baseSha, review.headSha);
+      diffSource = "compare";
+    } else {
+      if (pull.head.sha !== review.headSha) warnings.push(`PR head moved to ${pull.head.sha}; reviewing the current PR diff`);
+      diff = await github.getPullRequestDiff(repo.owner, repo.name, review.prNumber);
+    }
   }
   const org = orgKeyOfShard(ctx.shard);
-  const r2DiffKey = diffKey(org, repo.name, review.prNumber, review.headSha);
+  const r2DiffKey = diffKey(org, repo.name, review.prNumber, incremental ? `${incremental.fromSha}...${review.headSha}` : review.headSha);
   await bucket.put(r2DiffKey, diff, {
     httpMetadata: { contentType: "text/x-diff; charset=utf-8" },
-    customMetadata: { reviewId, headSha: review.headSha, baseSha: review.baseSha },
+    customMetadata: { reviewId, headSha: review.headSha, baseSha: diffBaseSha },
   });
 
   const files = parseUnifiedDiff(diff);
+
+  // Leaked credentials: deterministic, before any model call, so they are reported even if every part fails.
+  const secrets = scanDiffForSecrets(files);
+  if (secrets.length > 0) {
+    await ctx.runMutation(internal.reviews.recordSecretFindings, {
+      reviewId,
+      findings: secrets.map((f) => ({
+        path: f.path,
+        line: f.line,
+        severity: f.severity,
+        category: f.category,
+        confidence: f.confidence,
+        title: f.title,
+        body: f.body,
+      })),
+    });
+  }
+
   const { kept, skipped } = filterDiffFiles(files, runtime.filter ?? {});
   const parts: ReviewPart[] = kept.length > 0 ? chunkDiffFiles(kept, runtime.chunk ?? {}) : [];
   const reviewedPaths = [...new Set(kept.map(diffFilePath))];
@@ -394,7 +493,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
         buildContextPack({
           cache,
           headSha: review.headSha,
-          baseSha: review.baseSha,
+          baseSha: diffBaseSha,
           part,
           touchedPaths: reviewedPaths,
           learnedRules,
@@ -423,6 +522,28 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
       } satisfies PartInputRecord),
     ),
   );
+
+  // Imports between the reviewed files (head side, R2 snapshot cache first), bounded: the diagram is a nicety.
+  const imports: Record<string, string[]> = {};
+  if (kept.length >= 2) {
+    const changed = new Set(reviewedPaths);
+    const targets = kept
+      .filter((f) => f.status !== "deleted" && !f.isBinary && detectLanguage(diffFilePath(f)) !== "unknown")
+      .slice(0, MAX_IMPORT_SCAN_FILES);
+    const scanned = await withTimeout(
+      Promise.all(
+        targets.map(async (f) => {
+          const path = diffFilePath(f);
+          const text = await cache.getText(review.headSha, path).catch(() => null);
+          if (text === null) return;
+          const hits = resolveImports(text, path, changed);
+          if (hits.length > 0) imports[path] = hits;
+        }),
+      ),
+      Math.max(500, Math.min(plan.contextPackMs, 5_000)),
+    );
+    if (!scanned.ok) warnings.push(`blast-radius imports incomplete: ${scanned.error}`);
+  }
 
   const sidePasses: SidePassKind[] = parts.length >= 2 ? [...SIDE_PASSES] : [];
   if (sidePasses.includes("system_pass")) {
@@ -460,6 +581,11 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     pr,
     r2DiffKey,
     diffSource,
+    diffBaseSha,
+    ...(incremental ? { incremental } : {}),
+    ...(incrementalFallback ? { incrementalFallback } : {}),
+    secretsDetected: secrets.length,
+    imports,
     reviewedPaths,
     excluded,
     parts: parts.map((part, i) => ({
@@ -482,9 +608,12 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     parts: record.parts.map((p) => ({ partIndex: p.partIndex, files: p.files })),
     ...(checkRun.id !== undefined ? { githubCheckRunId: checkRun.id } : {}),
     ...(pr.title !== review.prTitle ? { prTitle: pr.title } : {}),
+    diffMode: incremental ? "incremental" : "full",
   });
 
-  if (parts.length === 0) return { kind: "empty", filesChanged: files.length, filesExcluded: skipped.length };
+  if (parts.length === 0) {
+    return { kind: "empty", filesChanged: files.length, filesExcluded: skipped.length, secrets: secrets.length, plan };
+  }
   return {
     kind: "ready",
     plan,
@@ -751,6 +880,9 @@ export const finalizeReviewing = internalAction({
         return { stage, status: ran.status, ...(ran.reason !== undefined ? { reason: ran.reason } : {}) };
       }),
       warnings: [...(record?.warnings ?? []), ...parts.flatMap((p) => p?.outcome.warnings ?? [])],
+      ...(record?.incremental ? { incremental: record.incremental } : {}),
+      ...(record?.incrementalFallback ? { incrementalFallback: record.incrementalFallback } : {}),
+      ...(record?.secretsDetected ? { secretsDetected: record.secretsDetected } : {}),
     };
 
     const key = traceKey(org, reviewId);
@@ -843,7 +975,8 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const context = await loadContext(ctx, reviewId);
   if (!context) throw new Error("review not found");
   if (context.review.status === "canceled") return emptyCritique(0, ["review canceled"]);
-  const drafts = await ctx.runQuery(internal.reviews.draftFindings, { reviewId });
+  // Deterministic drafts (secret scanner) arrive already graded `proven`: nothing for the critic to judge.
+  const drafts = (await ctx.runQuery(internal.reviews.draftFindings, { reviewId })).filter((d) => d.critiqueGrade === undefined);
   if (drafts.length === 0) return emptyCritique(0);
 
   const org = orgKeyOfShard(ctx.shard);
@@ -1053,11 +1186,33 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     if (f.groupKey !== undefined) out.groupKey = f.groupKey;
     return out;
   });
+  const priorOpen: PriorOpenFinding[] = inputs.priorOpen.map((f) => {
+    const out: PriorOpenFinding = {
+      id: f._id,
+      path: f.path,
+      line: f.line,
+      severity: f.severity,
+      category: f.category,
+      confidence: f.confidence,
+      title: f.title,
+      body: f.body,
+    };
+    if (f.endLine !== undefined) out.endLine = f.endLine;
+    if (f.critiqueGrade !== undefined) out.critiqueGrade = f.critiqueGrade;
+    if (f.groupKey !== undefined) out.groupKey = f.groupKey;
+    return out;
+  });
   const walkthrough = walkthroughOf(trace);
   const filesExcluded = prepared?.excluded.length ?? 0;
+  const reviewedPaths = new Set(prepared?.reviewedPaths ?? []);
+  const reviewedFiles = files.filter((f) => reviewedPaths.has(diffFilePath(f)));
+  const blastRadius = reviewedFiles.length >= 2 ? renderBlastRadiusWalkthrough(reviewedFiles, { imports: prepared?.imports ?? {} }) : "";
   const publication = planPublication({
     findings,
     files,
+    priorOpen,
+    ...(blastRadius !== "" ? { blastRadius } : {}),
+    ...(prepared?.incremental ? { incremental: prepared.incremental } : {}),
     filesChanged: review.filesChanged,
     filesReviewed: review.filesReviewed,
     filesSkipped: review.filesSkipped,
@@ -1071,6 +1226,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     ...(runtime.maxInlineComments !== undefined ? { maxInlineComments: runtime.maxInlineComments } : {}),
   });
   if (publication.duplicates.length > 0) warnings.push(`${publication.duplicates.length} duplicate draft(s) merged`);
+  if (publication.repeats.length > 0) warnings.push(`${publication.repeats.length} finding(s) already open from an earlier round not re-posted`);
 
   let github: ReviewGitHub | null = null;
   try {
@@ -1178,6 +1334,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
       event: publication.event,
       counts: publication.counts,
       duplicates: publication.duplicates,
+      repeats: publication.repeats,
       body: publication.body,
       comments: publication.comments.map((c) => ({ ...c, githubCommentId: commentIds.get(c.primaryId) })),
       githubReviewId,
@@ -1279,8 +1436,20 @@ export const runReview = workflow.define({
       return { status: "failed", code: prepared.code, error: prepared.error };
     }
     if (prepared.kind === "empty") {
-      await step.runMutation(internal.reviews.markStatus, { reviewId, status: "completed", verdict: "comment" });
-      return { status: "completed", partial: false, reviewed: null };
+      if (prepared.secrets === 0) {
+        await step.runMutation(internal.reviews.markStatus, { reviewId, status: "completed", verdict: "comment" });
+        return { status: "completed", partial: false, reviewed: null };
+      }
+      // Nothing to review with a model, but a leaked credential is still published.
+      let reviewedEmpty: ReviewingResult;
+      try {
+        reviewedEmpty = await step.runAction(internal.reviewPipeline.finalizeReviewing, { reviewId, sidePasses: [] }, { name: "finalize-reviewing" });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await step.runMutation(internal.reviews.markStatus, { reviewId, status: "failed", error: `finalize_failed: ${message}` });
+        return { status: "failed", code: "finalize_failed", error: message };
+      }
+      return afterReviewing(step, reviewId, prepared.plan, reviewedEmpty);
     }
 
     // Stage 2: every part and side pass in one parallel batch.

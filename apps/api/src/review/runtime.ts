@@ -23,7 +23,7 @@ import type { LookupLimits } from "./lookups.ts";
 export type ReviewGitHub = SnapshotSource &
   Pick<GitHubClient, "getPullRequest" | "getPullRequestDiff"> &
   Partial<
-    Pick<GitHubClient, "compareCommitsDiff" | "createCheckRun" | "updateCheckRun" | "submitPullRequestReview" | "listPullRequestReviewComments">
+    Pick<GitHubClient, "compareCommits" | "compareCommitsDiff" | "createCheckRun" | "updateCheckRun" | "submitPullRequestReview" | "listPullRequestReviewComments">
   >;
 
 export interface ReviewGitHubRequest {

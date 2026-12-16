@@ -119,4 +119,16 @@ export interface ReviewDiagnostics {
   stageLeftOut: StageLeftOut[];
   sidePasses: { stage: "system_pass" | "security_pass"; status: "completed" | "left_out" | "not_run"; reason?: string }[];
   warnings: string[];
+  /** Follow-up round reviewed only `fromSha...toSha` (the commits pushed since the last completed review). */
+  incremental?: { fromSha: string; toSha: string };
+  /** Follow-up round that had to fall back to the full PR diff. */
+  incrementalFallback?: IncrementalFallback;
+  /** Deterministic secret-scanner hits drafted before any LLM call. */
+  secretsDetected?: number;
 }
+
+/**
+ * Why a follow-up round reviewed the full PR diff: the last reviewed head is no longer an ancestor of the new head
+ * (force-push / rebase, or the old commit is gone), or the comparison itself failed.
+ */
+export type IncrementalFallback = "force_push" | "compare_failed" | "compare_unavailable";

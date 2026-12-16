@@ -1,0 +1,656 @@
+import { SELF, env } from "cloudflare:test";
+import { afterEach, describe, expect, it } from "vitest";
+import type { FetchLike } from "../src/github/auth.ts";
+import { GitHubClient } from "../src/github/client.ts";
+import { CRITIQUE_SYSTEM_PROMPT } from "../src/review/critique.ts";
+import { PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
+import { setReviewRuntime } from "../src/review/runtime.ts";
+
+/**
+ * Follow-up rounds (#18): a push supersedes the in-flight review, a normal push reviews only the new commits and never
+ * re-posts a still-open finding, a force-push falls back to the full PR diff, and the deterministic secret scanner
+ * reports a leaked credential (masked) even when the model finds nothing.
+ */
+
+const BASE = "http://prunae.test";
+const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
+const USER = { authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor", "content-type": "application/json" };
+const LLM_HOST = "https://llm.test/v1";
+const MODEL = "deepseek-v4.1-flash";
+const GH_TOKEN = "ghs_incrementalreviewtoken0123456789";
+const PR = 12;
+const GITHUB_REPO_ID = 5151;
+
+const BASE_SHA = "0000000000000000000000000000000000000b0e";
+const H1 = "1111111111111111111111111111111111111111";
+const H2 = "2222222222222222222222222222222222222222";
+const H3 = "3333333333333333333333333333333333333333";
+
+// Assembled at runtime so no secret-shaped literal is committed.
+const LEAKED = ["gh", "p_", "R8vKq2LmZ9xT4bWn7YcH3jDf6GpS1aEu5NkV"].join("");
+
+// ---------------------------------------------------------------------------------------------------------------
+// Ember RPC helpers
+// ---------------------------------------------------------------------------------------------------------------
+
+async function ok(kind: "query" | "mutation", fn: string, args: unknown, shard: string): Promise<any> {
+  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: USER, body: JSON.stringify({ fn, args, shard }) });
+  const body = (await res.json()) as any;
+  expect(res.status, JSON.stringify(body)).toBe(200);
+  return body.value;
+}
+
+async function run(fn: string, args: unknown, shard: string): Promise<any> {
+  const res = await SELF.fetch(`${BASE}/api/_ember/run`, { method: "POST", headers: ADMIN, body: JSON.stringify({ fn, args, shard }) });
+  const body = (await res.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return body.value;
+}
+
+async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 18_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (done(value)) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting: ${JSON.stringify(value)}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+const TERMINAL = ["completed", "failed", "canceled"];
+
+function waitForReview(shard: string, reviewId: string): Promise<any> {
+  return waitFor(
+    () => ok("query", "reviews:get", { reviewId }, shard),
+    (v) => TERMINAL.includes(v.review.status),
+  );
+}
+
+async function r2Json(key: string): Promise<any> {
+  const object = await env.EMBER_FILES.get(key);
+  expect(object, `R2 object ${key}`).not.toBeNull();
+  return object!.json();
+}
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------------------------------------------------------
+// Repository content and diffs
+// ---------------------------------------------------------------------------------------------------------------
+
+const HEAD_FILES: Record<string, string> = {
+  "src/billing/invoice.ts": [
+    'import { log } from "./log";',
+    'import { computeTax } from "./tax";',
+    "",
+    "export function createInvoice(id: string, amount: number) {",
+    "  const total = amount + computeTax(amount);",
+    '  return { id, total, currency: "EUR" };',
+    "}",
+    "",
+  ].join("\n"),
+  "src/billing/tax.ts": ["export const RATE = 0.21;", "", "export function computeTax(amount: number): number {", "  return amount * RATE;", "}", ""].join("\n"),
+  "src/billing/log.ts": "export function log(message: string) {\n  console.log(message);\n}\n",
+  "src/api/routes.ts": "export function route(path: string) {\n  return decodeURIComponent(path);\n}\n",
+  "src/config.ts": `export const token = "${LEAKED}";\nexport const region = "eu";\n`,
+};
+
+const INVOICE_DIFF = [
+  "diff --git a/src/billing/invoice.ts b/src/billing/invoice.ts",
+  "index 1111111..2222222 100644",
+  "--- a/src/billing/invoice.ts",
+  "+++ b/src/billing/invoice.ts",
+  "@@ -1,6 +1,7 @@",
+  ' import { log } from "./log";',
+  '+import { computeTax } from "./tax";',
+  " ",
+  " export function createInvoice(id: string, amount: number) {",
+  "-  const total = amount;",
+  "+  const total = amount + computeTax(amount);",
+  "   return { id, total };",
+  " }",
+  "",
+].join("\n");
+
+const ROUTES_DIFF = [
+  "diff --git a/src/api/routes.ts b/src/api/routes.ts",
+  "index 3333333..4444444 100644",
+  "--- a/src/api/routes.ts",
+  "+++ b/src/api/routes.ts",
+  "@@ -1,3 +1,3 @@",
+  " export function route(path: string) {",
+  "-  return path;",
+  "+  return decodeURIComponent(path);",
+  " }",
+  "",
+].join("\n");
+
+/** The commits pushed after H1: invoice.ts line 6 and tax.ts. */
+const DELTA_INVOICE = [
+  "diff --git a/src/billing/invoice.ts b/src/billing/invoice.ts",
+  "index 2222222..5555555 100644",
+  "--- a/src/billing/invoice.ts",
+  "+++ b/src/billing/invoice.ts",
+  "@@ -4,4 +4,4 @@",
+  " export function createInvoice(id: string, amount: number) {",
+  "   const total = amount + computeTax(amount);",
+  "-  return { id, total };",
+  '+  return { id, total, currency: "EUR" };',
+  " }",
+  "",
+].join("\n");
+
+const DELTA_TAX = [
+  "diff --git a/src/billing/tax.ts b/src/billing/tax.ts",
+  "index 6666666..7777777 100644",
+  "--- a/src/billing/tax.ts",
+  "+++ b/src/billing/tax.ts",
+  "@@ -1,3 +1,3 @@",
+  "-export const RATE = 0.2;",
+  "+export const RATE = 0.21;",
+  " ",
+  " export function computeTax(amount: number): number {",
+  "",
+].join("\n");
+
+const FULL_INVOICE_H2 = [
+  "diff --git a/src/billing/invoice.ts b/src/billing/invoice.ts",
+  "index 1111111..5555555 100644",
+  "--- a/src/billing/invoice.ts",
+  "+++ b/src/billing/invoice.ts",
+  "@@ -1,6 +1,7 @@",
+  ' import { log } from "./log";',
+  '+import { computeTax } from "./tax";',
+  " ",
+  " export function createInvoice(id: string, amount: number) {",
+  "-  const total = amount;",
+  "-  return { id, total };",
+  "+  const total = amount + computeTax(amount);",
+  '+  return { id, total, currency: "EUR" };',
+  " }",
+  "",
+].join("\n");
+
+const SECRET_DIFF = [
+  "diff --git a/src/config.ts b/src/config.ts",
+  "new file mode 100644",
+  "index 0000000..8888888",
+  "--- /dev/null",
+  "+++ b/src/config.ts",
+  "@@ -0,0 +1,2 @@",
+  `+export const token = "${LEAKED}";`,
+  '+export const region = "eu";',
+  "",
+].join("\n");
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fake GitHub
+// ---------------------------------------------------------------------------------------------------------------
+
+function utf8Base64(text: string): string {
+  let binary = "";
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+interface GitHubCall {
+  method: string;
+  path: string;
+  accept: string;
+  body: any;
+}
+
+interface FakeRepo {
+  /** The PR's current head. */
+  head: string;
+  /** Full PR diff per head. */
+  prDiffs: Record<string, string>;
+  /** `base...head` → comparison status and unified diff. */
+  compares: Record<string, { status: "ahead" | "behind" | "identical" | "diverged"; diff?: string }>;
+}
+
+function fakeGitHub(repo: FakeRepo) {
+  const calls: GitHubCall[] = [];
+  const submitted = new Map<number, { commitId: string; body: string; event: string; comments: { path: string; line: number; body: string }[] }>();
+  let nextReviewId = 700;
+  let nextCheckRun = 9100;
+  const fetch: FetchLike = async (input, init) => {
+    const url = new URL(input);
+    const method = init.method ?? "GET";
+    const accept = new Headers(init.headers).get("accept") ?? "";
+    const body = typeof init.body === "string" ? (JSON.parse(init.body) as any) : null;
+    calls.push({ method, path: url.pathname, accept, body });
+    const prefix = "/repos/acme/app";
+    const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname;
+
+    if (path === `/pulls/${PR}`) {
+      if (accept.includes("diff")) return new Response(repo.prDiffs[repo.head] ?? "", { status: 200 });
+      return json({
+        id: 1,
+        node_id: "PR_1",
+        number: PR,
+        title: "Invoices with tax",
+        body: "",
+        state: "open",
+        draft: false,
+        merged: false,
+        merged_at: null,
+        html_url: `https://github.com/acme/app/pull/${PR}`,
+        user: { login: "octo", type: "User" },
+        base: { ref: "main", sha: BASE_SHA, repo: { full_name: "acme/app" } },
+        head: { ref: "feat/tax", sha: repo.head, repo: { full_name: "acme/app" } },
+        labels: [],
+        additions: 3,
+        deletions: 2,
+        changed_files: 2,
+        commits: 1,
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-02T00:00:00Z",
+      });
+    }
+    if (path.startsWith("/compare/")) {
+      const key = decodeURIComponent(path.slice("/compare/".length));
+      const compare = repo.compares[key];
+      if (!compare) return json({ message: "Not Found" }, 404);
+      if (accept.includes("diff")) return new Response(compare.diff ?? "", { status: 200 });
+      return json({
+        status: compare.status,
+        ahead_by: compare.status === "ahead" ? 1 : 0,
+        behind_by: compare.status === "behind" || compare.status === "diverged" ? 1 : 0,
+        total_commits: 1,
+        merge_base_commit: { sha: BASE_SHA },
+        commits: [],
+        files: [],
+      });
+    }
+    if (path.startsWith("/contents/")) {
+      const file = decodeURIComponent(path.slice("/contents/".length));
+      const text = HEAD_FILES[file];
+      if (text === undefined) return json({ message: "Not Found" }, 404);
+      return json({ type: "file", path: file, sha: `blob-${file}`, size: text.length, encoding: "base64", content: utf8Base64(text) });
+    }
+    if (path.startsWith("/git/trees/")) {
+      return json({
+        sha: repo.head,
+        truncated: false,
+        tree: Object.entries(HEAD_FILES).map(([p, text]) => ({ path: p, mode: "100644", type: "blob", sha: `blob-${p}`, size: text.length })),
+      });
+    }
+    if (path === `/pulls/${PR}/reviews` && method === "POST") {
+      const id = nextReviewId++;
+      submitted.set(id, { commitId: body.commit_id, body: body.body, event: body.event, comments: body.comments ?? [] });
+      return json({
+        id,
+        node_id: `PRR_${id}`,
+        state: "COMMENTED",
+        body: body.body,
+        commit_id: body.commit_id,
+        html_url: `https://github.com/acme/app/pull/${PR}#pullrequestreview-${id}`,
+        submitted_at: "2026-12-02T00:00:00Z",
+      });
+    }
+    const listed = /^\/pulls\/\d+\/reviews\/(\d+)\/comments$/.exec(path);
+    if (listed) {
+      const comments = submitted.get(Number(listed[1]))?.comments ?? [];
+      return json(
+        comments.map((c, i) => ({
+          id: Number(listed[1]) * 100 + i,
+          node_id: `PRRC_${i}`,
+          body: c.body,
+          path: c.path,
+          in_reply_to_id: null,
+          user: { login: "prunae[bot]", type: "Bot" },
+          html_url: "https://github.com/acme/app/pull/1",
+          created_at: "2026-12-02T00:00:00Z",
+        })),
+      );
+    }
+    if (path === "/check-runs" && method === "POST") {
+      const id = nextCheckRun++;
+      return json({ id, name: "prunae/review", head_sha: body.head_sha, status: "in_progress", conclusion: null, html_url: null, details_url: null }, 201);
+    }
+    if (path.startsWith("/check-runs/") && method === "PATCH") {
+      return json({ id: Number(path.slice("/check-runs/".length)), name: "prunae/review", head_sha: repo.head, status: "completed", conclusion: "neutral", html_url: null, details_url: null });
+    }
+    return json({ message: `unexpected ${method} ${url.pathname}` }, 404);
+  };
+  const reviewsFor = (sha: string) => [...submitted.values()].filter((r) => r.commitId === sha);
+  const prDiffFetches = () => calls.filter((c) => c.path === `/repos/acme/app/pulls/${PR}` && c.accept.includes("diff"));
+  const compareCalls = (key: string) => calls.filter((c) => c.path === `/repos/acme/app/compare/${key}`);
+  return { calls, fetch, submitted, reviewsFor, prDiffFetches, compareCalls };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Scripted LLM
+// ---------------------------------------------------------------------------------------------------------------
+
+const USAGE = { prompt_tokens: 800, completion_tokens: 120, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 0 } };
+
+function sse(chunks: unknown[]): Response {
+  const body = chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+function toolCall(name: string, args: unknown): Response {
+  return sse([
+    {
+      id: "c1",
+      model: MODEL,
+      choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "call_0", type: "function", function: { name, arguments: JSON.stringify(args) } }] } }],
+    },
+    { id: "c1", model: MODEL, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: USAGE },
+  ]);
+}
+
+const submit = (findings: unknown[], summary = "ok") => toolCall("submit_review", { findings, summary });
+
+function provenGrades(user: string): Response {
+  const ids = [...user.matchAll(/<finding id="(F\d+)">/g)].map((m) => m[1]!);
+  return toolCall("submit_grades", { grades: ids.map((id) => ({ id, grade: "proven", reason: "the quoted line shows it" })) });
+}
+
+type Kind = "part" | "system" | "security" | "critique";
+
+interface LlmCall {
+  kind: Kind;
+  user: string;
+}
+
+function fakeLlm(onPart: (call: LlmCall) => Response | Promise<Response>) {
+  const calls: LlmCall[] = [];
+  const fetch: FetchLike = async (_input, init) => {
+    const body = JSON.parse(String(init.body));
+    const messages = body.messages as { role: string; content: string | null }[];
+    const system = messages[0]?.content ?? "";
+    const user = messages.find((m) => m.role === "user")?.content ?? "";
+    const kind: Kind =
+      system === PART_SYSTEM_PROMPT
+        ? "part"
+        : system === SYSTEM_PASS_PROMPT
+          ? "system"
+          : system === SECURITY_PASS_PROMPT
+            ? "security"
+            : system === CRITIQUE_SYSTEM_PROMPT
+              ? "critique"
+              : (() => {
+                  throw new Error(`unexpected prompt: ${system.slice(0, 60)}`);
+                })();
+    const call = { kind, user };
+    calls.push(call);
+    if (kind === "critique") return provenGrades(user);
+    if (kind !== "part") return submit([]);
+    return onPart(call);
+  };
+  return { calls, fetch, parts: () => calls.filter((c) => c.kind === "part") };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------------------------------------------
+
+async function setup(shard: string, repo: FakeRepo, onPart: (call: LlmCall) => Response | Promise<Response>) {
+  const github = fakeGitHub(repo);
+  const llm = fakeLlm(onPart);
+  setReviewRuntime({
+    github: () => new GitHubClient({ auth: { token: GH_TOKEN }, fetch: github.fetch, sleep: async () => undefined }),
+    llmFetch: llm.fetch,
+    budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 1 },
+  });
+  const repoId = await ok(
+    "mutation",
+    "repos:upsert",
+    { githubRepoId: GITHUB_REPO_ID, owner: "acme", name: "app", defaultBranch: "main", enabled: true, autoReview: true },
+    shard,
+  );
+  const endpointId = await ok(
+    "mutation",
+    "endpoints:create",
+    { name: "review-llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 8 },
+    shard,
+  );
+  await run("reviews:configurePipeline", { repoId, endpointId, reviewModel: MODEL, timeBudgetSeconds: 60 }, shard);
+  return { repoId, github, llm };
+}
+
+/** What `ember/http.ts` sends for a `pull_request` event. */
+function push(shard: string, headSha: string, trigger: "opened" | "synchronize") {
+  return run(
+    "reviews:enqueueFromWebhook",
+    {
+      githubRepoId: GITHUB_REPO_ID,
+      fullName: "acme/app",
+      defaultBranch: "main",
+      prNumber: PR,
+      prTitle: "Invoices with tax",
+      prAuthor: "octo",
+      baseSha: BASE_SHA,
+      headSha,
+      trigger,
+    },
+    shard,
+  );
+}
+
+const ROUNDING = {
+  path: "src/billing/invoice.ts",
+  line: 5,
+  severity: "high",
+  category: "correctness",
+  confidence: 0.92,
+  title: "Tax is added to totals without rounding",
+  body: "computeTax returns amount * RATE unrounded, so totals carry fractional cents.",
+  evidence: "const total = amount + computeTax(amount);",
+};
+
+const RATE_BUMP = {
+  path: "src/billing/tax.ts",
+  line: 1,
+  severity: "medium",
+  category: "correctness",
+  confidence: 0.9,
+  title: "Tax rate changed without a migration for open invoices",
+  body: "Invoices created before the deploy are recomputed at 21%.",
+  evidence: "export const RATE = 0.21;",
+};
+
+afterEach(() => {
+  setReviewRuntime(null);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("incremental follow-up reviews", () => {
+  it("synchronize cancels the superseded in-flight review and its workflow", async () => {
+    const shard = "org:incremental-cancel";
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF + ROUTES_DIFF, [H2]: FULL_INVOICE_H2 + ROUTES_DIFF + DELTA_TAX }, compares: {} };
+    let partCalls = 0;
+    const { github } = await setup(shard, repo, async () => {
+      partCalls += 1;
+      if (partCalls === 1) await delay(1_500); // round 1 is still reviewing when the push arrives
+      return submit([]);
+    });
+
+    const first = await push(shard, H1, "opened");
+    expect(first).toMatchObject({ status: "enqueued", superseded: 0 });
+    await waitFor(
+      () => ok("query", "reviews:get", { reviewId: first.reviewId }, shard),
+      (v) => v.review.status === "reviewing",
+    );
+    expect(await run("reviews:workflowState", { reviewId: first.reviewId }, shard)).toBe("running");
+
+    repo.head = H2;
+    const second = await push(shard, H2, "synchronize");
+    expect(second).toMatchObject({ status: "enqueued", superseded: 1 });
+    expect(second.priorReviewId).toBeUndefined(); // nothing completed yet: a full review
+
+    const canceled = await ok("query", "reviews:get", { reviewId: first.reviewId }, shard);
+    expect(canceled.review).toMatchObject({ status: "canceled", supersededBy: second.reviewId });
+    expect(canceled.review.error).toContain("superseded");
+    expect(await run("reviews:workflowState", { reviewId: first.reviewId }, shard)).toBe("canceled");
+
+    const done = await waitForReview(shard, second.reviewId);
+    expect(done.review).toMatchObject({ status: "completed", verdict: "approve", diffMode: "full" });
+    expect(done.review.priorHeadSha).toBeUndefined();
+
+    // The superseded round's still-running part finishes into a canceled review: nothing is posted for H1.
+    await delay(1_800);
+    expect((await ok("query", "reviews:get", { reviewId: first.reviewId }, shard)).review.status).toBe("canceled");
+    expect(github.reviewsFor(H1)).toEqual([]);
+    expect(github.reviewsFor(H2)).toHaveLength(1);
+
+    // A re-sent synchronize for the same head supersedes nothing and is skipped.
+    expect(await push(shard, H2, "synchronize")).toMatchObject({ status: "skipped", reason: "duplicate_head_sha" });
+  });
+
+  it("a normal push reviews only the new commits and carries still-open findings forward without re-posting them", async () => {
+    const shard = "org:incremental-push";
+    const repo: FakeRepo = {
+      head: H1,
+      prDiffs: { [H1]: INVOICE_DIFF + ROUTES_DIFF, [H2]: FULL_INVOICE_H2 + ROUTES_DIFF + DELTA_TAX },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE + DELTA_TAX } },
+    };
+    let round = 1;
+    const { github, llm } = await setup(shard, repo, () =>
+      // Round 2 re-raises the round-1 finding (the model sees invoice.ts again) and finds one new issue.
+      round === 1 ? submit([ROUNDING], "Adds tax to invoices.") : submit([ROUNDING, RATE_BUMP], "Raises the tax rate."),
+    );
+
+    // Round 1: full PR diff.
+    const first = await push(shard, H1, "opened");
+    const r1 = await waitForReview(shard, first.reviewId);
+    expect(r1.review).toMatchObject({ status: "completed", verdict: "request_changes", findingsPosted: 1, diffMode: "full" });
+    expect(github.reviewsFor(H1)).toHaveLength(1);
+    expect(github.reviewsFor(H1)[0]!.comments.map((c) => c.path)).toEqual(["src/billing/invoice.ts"]);
+
+    // Round 2: a normal push on top of H1.
+    round = 2;
+    repo.head = H2;
+    const partsBefore = llm.parts().length;
+    const second = await push(shard, H2, "synchronize");
+    expect(second).toMatchObject({ status: "enqueued", superseded: 0, priorReviewId: first.reviewId });
+    const r2 = await waitForReview(shard, second.reviewId);
+
+    expect(r2.review).toMatchObject({
+      status: "completed",
+      diffMode: "incremental",
+      priorReviewId: first.reviewId,
+      priorHeadSha: H1,
+      filesChanged: 2,
+      verdict: "request_changes",
+      findingsPosted: 1,
+    });
+    // Only the delta was fetched and reviewed: compare H1...H2, no second full PR diff.
+    expect(github.compareCalls(`${H1}...${H2}`).map((c) => (c.accept.includes("diff") ? "diff" : "json"))).toEqual(["json", "diff"]);
+    expect(github.prDiffFetches()).toHaveLength(1);
+    expect(r2.parts.flatMap((p: any) => p.files).sort()).toEqual(["src/billing/invoice.ts", "src/billing/tax.ts"]);
+    const round2Parts = llm.parts().slice(partsBefore);
+    expect(round2Parts).toHaveLength(1);
+    expect(round2Parts[0]!.user).toContain("RATE = 0.21");
+    expect(round2Parts[0]!.user).not.toContain("decodeURIComponent(path)");
+
+    // The repeat is not re-posted; the new finding is.
+    const posted = github.reviewsFor(H2);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.comments.map((c) => c.path)).toEqual(["src/billing/tax.ts"]);
+    expect(posted[0]!.event).toBe("REQUEST_CHANGES"); // the carried-forward high finding is still open
+    const body = posted[0]!.body;
+    expect(body).toContain("**Scope:** incremental");
+    expect(body).toContain("### Carried-forward open findings from earlier rounds");
+    expect(body).toContain("`src/billing/invoice.ts:5` — Tax is added to totals without rounding");
+    expect(body).toContain("already posted in an earlier round not re-posted");
+    expect(body).toContain("```mermaid\nflowchart LR");
+    expect(body).toContain('n0["billing/invoice.ts +1/-1"]');
+    expect(body).toContain("n0 --> n1"); // invoice.ts imports tax.ts
+
+    const repeat = r2.findings.find((f: any) => f.title === ROUNDING.title);
+    expect(repeat).toMatchObject({ status: "dismissed" });
+    expect(repeat.groupKey).toBe(`repeat:${r1.findings.find((f: any) => f.status === "posted")._id}`);
+    expect(r2.findings.find((f: any) => f.title === RATE_BUMP.title)).toMatchObject({ status: "posted" });
+
+    const trace = await r2Json(r2.review.r2TraceKey);
+    expect(trace.diagnostics.incremental).toEqual({ fromSha: H1, toSha: H2 });
+    expect(trace.diagnostics.incrementalFallback).toBeUndefined();
+    expect(trace.prepare.diffSource).toBe("incremental");
+    expect(trace.prepare.imports).toEqual({ "src/billing/invoice.ts": ["src/billing/tax.ts"] });
+  });
+
+  it("a force-push falls back cleanly to the full PR diff", async () => {
+    const shard = "org:incremental-force";
+    const repo: FakeRepo = {
+      head: H1,
+      prDiffs: { [H1]: INVOICE_DIFF, [H3]: INVOICE_DIFF + ROUTES_DIFF },
+      compares: { [`${H1}...${H3}`]: { status: "diverged", diff: DELTA_TAX } },
+    };
+    const { github } = await setup(shard, repo, () => submit([]));
+
+    const first = await push(shard, H1, "opened");
+    expect((await waitForReview(shard, first.reviewId)).review).toMatchObject({ status: "completed", verdict: "approve" });
+
+    repo.head = H3;
+    const second = await push(shard, H3, "synchronize");
+    expect(second).toMatchObject({ status: "enqueued", priorReviewId: first.reviewId });
+    const r2 = await waitForReview(shard, second.reviewId);
+    expect(r2.review).toMatchObject({ status: "completed", verdict: "approve", diffMode: "full", priorHeadSha: H1, filesChanged: 2 });
+
+    // Ancestry was checked, the delta was never fetched, and the full PR diff was reviewed.
+    expect(github.compareCalls(`${H1}...${H3}`).map((c) => (c.accept.includes("diff") ? "diff" : "json"))).toEqual(["json"]);
+    expect(github.prDiffFetches()).toHaveLength(2);
+    expect(r2.parts.flatMap((p: any) => p.files).sort()).toEqual(["src/api/routes.ts", "src/billing/invoice.ts"]);
+
+    const trace = await r2Json(r2.review.r2TraceKey);
+    expect(trace.diagnostics.incrementalFallback).toBe("force_push");
+    expect(trace.diagnostics.incremental).toBeUndefined();
+    expect(trace.prepare.diffSource).toBe("pull_request");
+    expect(github.reviewsFor(H3)[0]!.body).toContain("full PR diff reviewed: the last reviewed commit is no longer an ancestor");
+
+    // A vanished old head (404 on compare) is a force-push too.
+    repo.head = H2;
+    repo.prDiffs[H2] = INVOICE_DIFF;
+    const third = await push(shard, H2, "synchronize");
+    const r3 = await waitForReview(shard, third.reviewId);
+    expect(r3.review).toMatchObject({ status: "completed", diffMode: "full", priorHeadSha: H3 });
+    expect((await r2Json(r3.review.r2TraceKey)).diagnostics.incrementalFallback).toBe("force_push");
+  });
+
+  it("a leaked credential is reported as a masked, proven critical finding even when the model finds nothing", async () => {
+    const shard = "org:incremental-secret";
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: SECRET_DIFF + ROUTES_DIFF }, compares: {} };
+    const { github, llm } = await setup(shard, repo, () => submit([], "Adds configuration."));
+
+    const first = await push(shard, H1, "opened");
+    const r1 = await waitForReview(shard, first.reviewId);
+    expect(llm.parts().length).toBeGreaterThan(0);
+    expect(r1.review).toMatchObject({ status: "completed", verdict: "request_changes", findingsPosted: 1 });
+
+    expect(r1.findings).toHaveLength(1);
+    const secret = r1.findings[0];
+    expect(secret).toMatchObject({
+      path: "src/config.ts",
+      line: 1,
+      severity: "critical",
+      category: "security",
+      confidence: 0.99,
+      critiqueGrade: "proven",
+      status: "posted",
+    });
+    expect(secret.body).toContain("`ghp_****...****`");
+
+    // Never graded by the model, never echoed raw anywhere: rows, GitHub payloads, R2 traces.
+    expect(llm.calls.filter((c) => c.kind === "critique")).toEqual([]);
+    expect(JSON.stringify(r1)).not.toContain(LEAKED);
+    expect(JSON.stringify(github.calls.map((c) => c.body))).not.toContain(LEAKED);
+    const review = github.reviewsFor(H1)[0]!;
+    expect(review.event).toBe("REQUEST_CHANGES");
+    expect(review.comments).toHaveLength(1);
+    expect(review.comments[0]).toMatchObject({ path: "src/config.ts", line: 1 });
+    expect(review.comments[0]!.body).toContain("🛑 Critical");
+    expect(review.comments[0]!.body).toContain("verified");
+    const trace = await r2Json(r1.review.r2TraceKey);
+    expect(trace.diagnostics.secretsDetected).toBe(1);
+    expect(JSON.stringify(trace)).not.toContain(LEAKED);
+  });
+});

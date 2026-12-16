@@ -88,6 +88,8 @@ type NewReview = {
   baseSha: string;
   headSha: string;
   trigger: ReviewTrigger;
+  priorReviewId?: Id<"reviews">;
+  priorHeadSha?: string;
 };
 
 function startReview(ctx: MutationCtx, args: NewReview) {
@@ -127,7 +129,16 @@ export const enqueue = mutation({
 export type WebhookEnqueueSkipReason = "repo_disabled" | "auto_review_off" | "duplicate_head_sha";
 
 export type WebhookEnqueueResult =
-  | { status: "enqueued"; repoId: Id<"repositories">; reviewId: Id<"reviews">; workflowId: string }
+  | {
+      status: "enqueued";
+      repoId: Id<"repositories">;
+      reviewId: Id<"reviews">;
+      workflowId: string;
+      /** In-flight reviews of older heads canceled by this push. */
+      superseded: number;
+      /** The completed review this follow-up round builds on (incremental diff, carried-forward findings). */
+      priorReviewId?: Id<"reviews">;
+    }
   | { status: "skipped"; reason: WebhookEnqueueSkipReason; repoId: Id<"repositories">; reviewId?: Id<"reviews"> };
 
 /**
@@ -137,6 +148,10 @@ export type WebhookEnqueueResult =
  * - automatic triggers (`opened` / `synchronize`) need `autoReview` and skip a `(repoId, headSha)` that already has
  *   an active, completed or failed review (a re-sent event never retries a failed review on its own);
  * - `mention` (an explicit `@prunae review`) ignores `autoReview` and only skips while a review is still active.
+ *
+ * On `synchronize` (new commits pushed) the PR's still-active reviews of older heads are superseded: their workflows
+ * are canceled and the rows marked `canceled`. The new review records the most recent completed review of the PR
+ * (`priorReviewId` / `priorHeadSha`) so `prepare` can review only the commits pushed since.
  */
 export const enqueueFromWebhook = internalMutation({
   args: {
@@ -178,7 +193,50 @@ export const enqueueFromWebhook = internalMutation({
     );
     if (blocking) return { status: "skipped", reason: "duplicate_head_sha", repoId, reviewId: blocking._id };
 
-    return { status: "enqueued", repoId, ...startReview(ctx, { ...pr, repoId }) };
+    if (pr.trigger !== "synchronize") {
+      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId }) };
+    }
+
+    const ofPr = ctx.db
+      .query("reviews")
+      .withIndex("by_repo_pr", (q) => q.eq("repoId", repoId).eq("prNumber", pr.prNumber))
+      .collect();
+    const prior = ofPr
+      .filter((r) => r.status === "completed" && r.headSha !== pr.headSha)
+      .sort((a, b) => (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt) || b.startedAt - a.startedAt)[0];
+    // Superseded first: the older heads' workflows stop before the new review starts.
+    const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && r.headSha !== pr.headSha);
+    for (const review of superseded) {
+      if (review.workflowId) workflow.cancel(ctx, review.workflowId);
+      ctx.db.patch(review._id, {
+        status: "canceled",
+        completedAt: ctx.now,
+        error: `superseded by a push of ${pr.headSha.slice(0, 12)}`,
+      });
+    }
+    const started = startReview(ctx, {
+      ...pr,
+      repoId,
+      ...(prior ? { priorReviewId: prior._id, priorHeadSha: prior.headSha } : {}),
+    });
+    for (const review of superseded) ctx.db.patch(review._id, { supersededBy: started.reviewId });
+    return {
+      status: "enqueued",
+      repoId,
+      superseded: superseded.length,
+      ...(prior ? { priorReviewId: prior._id } : {}),
+      ...started,
+    };
+  },
+});
+
+/** Status of a review's workflow (`running` / `completed` / `failed` / `canceled`), or `null` when it has none. */
+export const workflowState = internalQuery({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review?.workflowId) return null;
+    return workflow.status(ctx, review.workflowId)?.status ?? null;
   },
 });
 
@@ -305,8 +363,9 @@ export const recordPrepared = internalMutation({
     parts: v.array(v.object({ partIndex: v.number(), files: v.array(v.string()) })),
     githubCheckRunId: v.optional(v.number()),
     prTitle: v.optional(v.string()),
+    diffMode: v.optional(v.union(v.literal("full"), v.literal("incremental"))),
   },
-  handler: (ctx, { reviewId, r2DiffKey, filesChanged, parts, githubCheckRunId, prTitle }) => {
+  handler: (ctx, { reviewId, r2DiffKey, filesChanged, parts, githubCheckRunId, prTitle, diffMode }) => {
     const review = ctx.db.get(reviewId);
     if (!review) return null;
     for (const part of partsOf(ctx, reviewId)) ctx.db.delete(part._id);
@@ -329,6 +388,7 @@ export const recordPrepared = internalMutation({
       filesSkipped: 0,
       ...(githubCheckRunId !== undefined ? { githubCheckRunId } : {}),
       ...(prTitle !== undefined && prTitle !== review.prTitle ? { prTitle } : {}),
+      ...(diffMode !== undefined ? { diffMode } : {}),
       ...(review.status !== "canceled" ? { status: "reviewing" as const } : {}),
     });
     return null;
@@ -436,6 +496,54 @@ export const recordDraftFindings = internalMutation({
 });
 
 /**
+ * Deterministic secret-scanner hits (`@freecorps/prunae-core` `scanDiffForSecrets`), drafted before any LLM call and
+ * pre-graded `proven` so self-critique leaves them alone. Idempotent: a re-run `prepare` never drafts a hit twice.
+ */
+export const recordSecretFindings = internalMutation({
+  args: {
+    reviewId: v.id("reviews"),
+    findings: v.array(
+      v.object({
+        path: v.string(),
+        line: v.number(),
+        severity: vSeverity,
+        category: v.string(),
+        confidence: v.number(),
+        title: v.string(),
+        body: v.string(),
+      }),
+    ),
+  },
+  handler: (ctx, { reviewId, findings }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review) return 0;
+    const existing = findingsOf(ctx, reviewId);
+    let inserted = 0;
+    for (const f of findings) {
+      if (existing.some((e) => e.path === f.path && e.line === f.line && e.title === f.title)) continue;
+      ctx.db.insert("findings", {
+        reviewId,
+        repoId: review.repoId,
+        prNumber: review.prNumber,
+        path: f.path,
+        line: f.line,
+        severity: f.severity,
+        category: f.category,
+        confidence: f.confidence,
+        title: f.title,
+        body: f.body,
+        critiqueGrade: "proven",
+        groupKey: `secret:${f.path}:${f.line}`,
+        status: "draft",
+        createdAt: ctx.now,
+      });
+      inserted += 1;
+    }
+    return inserted;
+  },
+});
+
+/**
  * The reviewing stage is over: parts that never reported (a crashed step) are failed, and the review's file counts
  * are derived from its parts. A file is skipped when any part holding it failed, reviewed otherwise.
  */
@@ -522,16 +630,25 @@ export const draftFindings = internalQuery({
   handler: (ctx, { reviewId }) => findingsOf(ctx, reviewId).filter((f) => f.status === "draft"),
 });
 
-/** What the publishing step reads: the review, its parts and its surviving `draft` findings. */
+/**
+ * What the publishing step reads: the review, its parts, its surviving `draft` findings and the PR's findings still
+ * open from earlier rounds (`posted` by another review of the same PR; `resolved` / `dismissed` ones are closed).
+ */
 export const publishInputs = internalQuery({
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) => {
     const review = ctx.db.get(reviewId);
     if (!review) return null;
+    const priorOpen = ctx.db
+      .query("findings")
+      .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
+      .collect()
+      .filter((f) => f.reviewId !== reviewId && f.status === "posted");
     return {
       review,
       parts: partsOf(ctx, reviewId),
       findings: findingsOf(ctx, reviewId).filter((f) => f.status === "draft"),
+      priorOpen,
     };
   },
 });

@@ -148,6 +148,8 @@ export type WebhookDispatch =
       status: "enqueued";
       reviewId: Id<"reviews">;
       workflowId: string;
+      /** In-flight reviews of older heads canceled by this push (`synchronize`). */
+      superseded?: number;
     }
   | {
       kind: "review";
@@ -307,6 +309,7 @@ async function enqueueReview(
     status: "enqueued",
     reviewId: result.reviewId,
     workflowId: result.workflowId,
+    ...(result.superseded > 0 ? { superseded: result.superseded } : {}),
   };
 }
 

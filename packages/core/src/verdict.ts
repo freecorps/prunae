@@ -3,9 +3,10 @@
  *
  * Verdict, in order of precedence:
  * - `partial`          any changed file went unread (a failed part): an incomplete review never approves;
- * - `request_changes`  any posted finding is `critical` or `high`;
- * - `comment`          posted findings are all `medium` / `low` / `info`;
- * - `approve`          nothing posted and every file was read.
+ * - `request_changes`  any posted finding, or any still-open finding carried forward from an earlier round, is
+ *                      `critical` or `high`;
+ * - `comment`          posted (or carried-forward) findings are all `medium` / `low` / `info`;
+ * - `approve`          nothing posted, nothing still open from earlier rounds, and every file was read.
  *
  * Formatters are deliberately low-noise: one severity badge, the defect in a sentence, the explanation, an optional
  * committable suggestion, and the other locations of the same root cause. Nothing else.
@@ -20,14 +21,21 @@ export interface VerdictInput {
   findings: readonly { severity: Severity }[];
   /** Files that could not be reviewed (failed parts). */
   filesSkipped: number;
+  /** Findings posted in earlier rounds of the same PR that are still open (not re-posted by this review). */
+  carriedForward?: readonly { severity: Severity }[];
 }
 
 export interface VerdictResult {
   verdict: Verdict;
-  /** Posted `critical` + `high` findings. */
+  /** Posted `critical` + `high` findings, plus still-open blocking findings carried forward from earlier rounds. */
   blocking: number;
+  /** Findings posted by this review. */
   total: number;
   counts: SeverityCounts;
+  /** Still-open findings carried forward from earlier rounds (present only when there are any). */
+  carried?: number;
+  /** Of `carried`, how many are `critical` / `high`. */
+  carriedBlocking?: number;
 }
 
 export const BLOCKING_SEVERITIES: readonly Severity[] = ["critical", "high"];
@@ -39,11 +47,24 @@ export function emptySeverityCounts(): SeverityCounts {
 export function computeVerdict(input: VerdictInput): VerdictResult {
   const counts = emptySeverityCounts();
   for (const f of input.findings) counts[f.severity] += 1;
-  const blocking = counts.critical + counts.high;
+  const carried = input.carriedForward ?? [];
+  const carriedBlocking = carried.filter((f) => BLOCKING_SEVERITIES.includes(f.severity)).length;
+  const blocking = counts.critical + counts.high + carriedBlocking;
   const total = input.findings.length;
   const verdict: Verdict =
-    input.filesSkipped > 0 ? "partial" : blocking > 0 ? "request_changes" : total > 0 ? "comment" : "approve";
-  return { verdict, blocking, total, counts };
+    input.filesSkipped > 0
+      ? "partial"
+      : blocking > 0
+        ? "request_changes"
+        : total > 0 || carried.length > 0
+          ? "comment"
+          : "approve";
+  const result: VerdictResult = { verdict, blocking, total, counts };
+  if (carried.length > 0) {
+    result.carried = carried.length;
+    result.carriedBlocking = carriedBlocking;
+  }
+  return result;
 }
 
 /** GitHub review event. A `partial` review is posted as a plain comment (its summary says what was not read). */
@@ -86,8 +107,9 @@ export function formatSeverityCounts(counts: SeverityCounts): string {
 /** One-line check-run title, e.g. `Changes requested · 3 findings (1 high, 2 medium)`. */
 export function verdictTitle(result: VerdictResult): string {
   const label = VERDICT_LABELS[result.verdict];
-  if (result.total === 0) return label;
-  return `${label} · ${result.total} finding${result.total === 1 ? "" : "s"} (${formatSeverityCounts(result.counts)})`;
+  const carried = result.carried !== undefined && result.carried > 0 ? ` · ${result.carried} still open from earlier rounds` : "";
+  if (result.total === 0) return `${label}${carried}`;
+  return `${label} · ${result.total} finding${result.total === 1 ? "" : "s"} (${formatSeverityCounts(result.counts)})${carried}`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -206,6 +228,12 @@ export interface ReviewSummaryInput {
   skippedFiles?: readonly string[];
   /** A short walkthrough of the change. */
   walkthrough?: string;
+  /** Deterministic blast-radius section (Mermaid diagram + changed-files table), rendered after the walkthrough. */
+  blastRadius?: string;
+  /** Set when only the commits pushed since an earlier reviewed head were reviewed. */
+  incremental?: { fromSha: string; toSha: string };
+  /** Findings posted in earlier rounds that are still open; listed, never re-posted. */
+  carriedForward?: readonly SummaryFinding[];
   /** Operational notes (stages left out, verification that ran out of time…), shown collapsed. */
   diagnostics?: readonly string[];
   /** Cap on summary-only findings listed. Default 30. */
@@ -242,14 +270,25 @@ export function formatReviewSummary(input: ReviewSummaryInput): string {
   if (input.filesExcluded !== undefined && input.filesExcluded > 0) coverage.push(`${input.filesExcluded} excluded by filters`);
   const findingsLine =
     verdict.total === 0
-      ? "**Findings:** none"
+      ? `**Findings:** ${input.incremental || (input.carriedForward?.length ?? 0) > 0 ? "none new" : "none"}`
       : `**Findings:** ${verdict.total} (${formatSeverityCounts(verdict.counts)}), ${input.inlineCount} as inline comment${input.inlineCount === 1 ? "" : "s"}`;
-  sections.push(`${coverage.join(" · ")}\n${findingsLine}`);
+  const head = [coverage.join(" · "), findingsLine];
+  if (input.incremental) {
+    head.unshift(
+      `**Scope:** incremental — only the commits pushed since ${inlineCode(input.incremental.fromSha.slice(0, 7))} (last reviewed) up to ${inlineCode(input.incremental.toSha.slice(0, 7))}`,
+    );
+  }
+  sections.push(head.join("\n"));
 
   const walkthrough = input.walkthrough?.trim();
   if (walkthrough) sections.push(walkthrough);
+  const blastRadius = input.blastRadius?.trim();
+  if (blastRadius) sections.push(blastRadius);
 
   const max = Math.max(1, input.maxListed ?? 30);
+  if (input.carriedForward && input.carriedForward.length > 0) {
+    sections.push(findingList("Carried-forward open findings from earlier rounds", input.carriedForward, max));
+  }
   if (input.unanchored && input.unanchored.length > 0) sections.push(findingList("Outside the diff", input.unanchored, max));
   if (input.overflow && input.overflow.length > 0) sections.push(findingList("More findings", input.overflow, max));
 
