@@ -542,10 +542,15 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   }
 
   const filtered = filterDiffFiles(files, runtime.filter ?? {});
+  // An inconsistent manifest cannot veto a usable diff. Review every available hunk,
+  // keep genuinely absent files pending, and leave the overall verdict partial.
+  if (coverage.unknown) {
+    for (const file of filtered.kept) pending.delete(diffFilePath(file));
+  }
   const skipped = filtered.skipped.filter(s => !pending.has(diffFilePath(s.file)));
   const eligible = filtered.kept.filter(f => !pending.has(diffFilePath(f)));
   const selected = new Set(retry);
-  const canResume = selected.size && !coverage.unknown && [...selected].every(path => pending.has(path) || eligible.some(f => diffFilePath(f) === path));
+  const canResume = selected.size > 0 && !coverage.unknown && [...selected].every(path => pending.has(path) || eligible.some(f => diffFilePath(f) === path));
   const kept = canResume ? eligible.filter(f => selected.has(diffFilePath(f))) : eligible;
   const carried = eligible.length - kept.length;
   const parts: ReviewPart[] = kept.length > 0 ? chunkDiffFiles(kept, runtime.chunk ?? {}) : [];
@@ -686,7 +691,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     ...(incremental ? { incremental } : {}),
     ...(incrementalFallback ? { incrementalFallback } : {}),
     secretsDetected: secrets.length,
-    coverage: { missing: coverage.missing, unknown: coverage.unknown, carried },
+    coverage: { missing: [...pending], unknown: coverage.unknown, carried },
     imports,
     reviewedPaths,
     excluded,
@@ -1345,7 +1350,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     ...(walkthrough !== undefined ? { walkthrough } : {}),
     diagnostics: [
       ...(unknown ? ["GitHub file coverage could not be confirmed. Run @prunae review."] : []),
-      ...(failedFiles.size ? ["Run @prunae review-rest to retry incomplete coverage."] : []),
+      ...(!unknown && failedFiles.size ? ["Run @prunae review-rest to retry incomplete coverage."] : []),
       ...(prepared?.coverage?.carried ? [`${prepared.coverage.carried} file(s) already reviewed at this revision.`] : []),
       ...(files.some((file) => /(^|\/)(AGENTS\.md|REVIEW\.md|\.prunae\.ya?ml)$/.test(diffFilePath(file)))
         ? ["Policy changes apply after merge. This review uses instructions from the PR base."] : []),
