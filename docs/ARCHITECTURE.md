@@ -98,8 +98,9 @@ Because `workerd` does not run native C extensions or subprocesses, Prunae build
 1. **GitHub API + R2 snapshot cache:** Fetches touched head/base files and repo tree once per `(repo, headSha)` and
    caches files in R2 so lookups across parts and critique batches never repeat GitHub calls.
 2. **Enclosing scope & symbol extraction:**
-   - TypeScript/JavaScript/TSX: lightweight AST parsing via the TypeScript compiler API (pure JS, runs in `workerd`).
-   - Other languages (Python, Go, Rust, Java, etc.): fast deterministic structural/regex extractors in `packages/core`.
+   - Pure-TS, zero-dependency lexer + structural brace/indentation extractors in `packages/core/src/symbols.ts`
+     supporting TypeScript/JavaScript/TSX, Python, Go, Rust, and Java (keeps the Cloudflare Worker bundle tiny while
+     preserving exact line numbers and extracting 1 MB files in ~100 ms).
 3. **Related tests & instructions:** Automatically locates sibling/mirror test files not touched by the PR and loads
    hierarchical instruction files (`AGENTS.md`, `.prunae.yaml`, per-directory `REVIEW.md`).
 4. **Semantic memory (v1/v2):** Learned rules and indexed repository summaries are queried via Ember's `.vectorIndex()`
