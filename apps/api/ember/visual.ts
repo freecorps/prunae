@@ -15,6 +15,7 @@ import { diffFilePath, parseUnifiedDiff } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, internalQuery, query } from "./_generated/server";
+import { emptyConfig } from "../src/checks/runner.ts";
 import { bucketOf, describeError, githubForRepo, loadPrunaeConfig } from "./githubAccess";
 import {
   browserRenderingConfig,
@@ -182,7 +183,7 @@ export const run = internalAction({
 
     try {
       const github = await githubForRepo(ctx, repo);
-      const prunae = review ? await loadPrunaeConfig(bucket, github, repo, review.baseSha) : { visual: null };
+      const prunae = review ? await loadPrunaeConfig(bucket, github, repo, review.baseSha) : emptyConfig();
       let changedFiles: string[] = [];
       if (review?.r2DiffKey) {
         const diff = await bucket.get(review.r2DiffKey);

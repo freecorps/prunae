@@ -42,7 +42,8 @@ const DISMISSAL =
 /** Feedback a thread reply carries on its finding: an explicit dismissal, or nothing. */
 export function classifyReplyFeedback(body: string): "dismiss" | null {
   const text = stripCode(body);
-  if (/\?\s*$/.test(text) || /(?:not|never|n't|não|nao|nunca)\s+(?:(?:a|um|é|e|the|foi|is|an|o)\s+){0,3}(?:false positive|falso positivo|por design|comportamento esperado|intentional|by design|expected behaviou?r)/i.test(text)) return null;
+  if (/(?:not|never|n't|não|nao|nunca)\s+(?:(?:a|um|é|e|the|foi|is|an|o)\s+){0,3}(?:false positive|falso positivo|por design|comportamento esperado|intentional|by design|expected behaviou?r)/i.test(text)) return null;
+  if (/^(?:is (?:this|it|that)|could (?:this|it)|would (?:this|it)|será que|isso é|é )[^.!?]*\?/i.test(text.trim())) return null;
   return DISMISSAL.test(text) || /(?:falso positivo|já (?:é )?valida|por design|comportamento esperado|no change needed|caller already validates)/i.test(text) ? "dismiss" : null;
 }
 
@@ -454,6 +455,7 @@ export function buildVerificationPrompt(input: VerificationPromptInput): string 
     input.reply.trim(),
     "</reply>",
     "",
+    input.dispute ? "<fix_diff>Original reviewed revision. Later commits are outside this dispute.</fix_diff>" :
     input.fixDiff.trim() !== ""
       ? `<fix_diff from="${input.originalSha.slice(0, 12)}" to="${input.headSha.slice(0, 12)}">\n${input.fixDiff.trim()}\n</fix_diff>`
       : `<fix_diff>No commits were pushed since the review (${input.headSha.slice(0, 12)}): judge the code as it stands.</fix_diff>`,
@@ -520,7 +522,7 @@ export function guardVerdict(verdict: ParsedVerdict, context: GuardContext): Par
   if (verdict.verdict !== "fixed") return { ...verdict, guarded: false };
   for (const ref of context.references ?? []) {
     const window = context.windows.find(w => w.path === ref.path);
-    if (context.deletedPaths?.has(ref.path)) continue;
+    if (context.deletedPaths?.has(ref.path) && ref.line === undefined) continue;
     if (!window || window.status !== "ok" || !window.ranges.some(r =>
       ref.line === undefined || (r.startLine <= ref.line && r.endLine >= (ref.endLine ?? ref.line)))) {
       return { guarded: true, verdict: "unverifiable", explanation: "Could not verify the cited code in " + ref.path + "." };

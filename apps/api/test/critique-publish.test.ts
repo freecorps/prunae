@@ -674,7 +674,7 @@ describe("critique → publish workflow", () => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("critique and publication building blocks", () => {
-  it("parses grades strictly: unknown ids and grades are skipped, the first grade wins", () => {
+  it("parses grades strictly: unknown ids and grades are skipped, duplicate grades are withheld", () => {
     const ids = new Set(["F1", "F2", "F3"]);
     const parsed = parseCritiqueGrades(
       '```json\n{"grades":[{"id":"F1","grade":"Proven","reason":"line 5"},{"id":"F1","grade":"dismissed"},{"id":"F9","grade":"likely"},{"id":"F2","grade":"maybe"}],}\n```',

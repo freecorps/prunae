@@ -6,7 +6,7 @@ export function focusQuestions(diff: string): string[] {
     questions.push("Which early exit skips cleanup, rollback or release? Trace the resource owner on that exit.");
   if (/\b(?:function|def|func|fn|interface|export|type|class)\s+\w+/.test(changed))
     questions.push("Which unchanged caller would receive a different value or lose a required guarantee?");
-  if (/\b(?:await|Promise|retry|status|state|lock)\b/.test(changed))
+  if (/\b(?:await|Promise|retry|lock|mutex|transaction)\b/.test(changed))
     questions.push("Can a retry or concurrent transition repeat a side effect or commit stale state?");
   return questions.slice(0, 2);
 }
@@ -15,8 +15,9 @@ export function focusQuestions(diff: string): string[] {
 export function missingPaths(claim: string): string[] {
   const paths = new Set<string>();
   for (const sentence of claim.split(/[\n!?]|\.\s+/)) {
-    const match = /(?:^|[\s`'"])((?:[\w.-]+\/)+[\w.-]+\.[\w]+)[`'"]?\s+(?:does not exist|doesn't exist|is missing|is absent)\s*([.,;:]|$)/i.exec(sentence);
-    if (match?.[1] && !match[1].split("/").some(x => x === ".." || x === ".")) paths.add(match[1]);
+    const match = /(?:^|[\s`'"])((?:[\w.-]+\/)+[\w.-]+)[`'"]?\s+(?:does not exist|doesn't exist|is missing|is absent|was not found|is not present)\s*(?:[.,;:]|$)/i.exec(sentence);
+    const path = match?.[1]?.replace(/^\.\//, "");
+    if (path && !path.split("/").some(x => x === ".." || x === ".")) paths.add(path);
   }
   return [...paths].slice(0, 3);
 }

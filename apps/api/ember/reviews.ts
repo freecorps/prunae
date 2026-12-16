@@ -285,15 +285,18 @@ export const enqueueFromWebhook = internalMutation({
       .withIndex("by_repo_sha", (q) => q.eq("repoId", repoId).eq("headSha", pr.headSha))
       .collect();
     const blocking = sameHead.find(
-      (r) => ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed")),
+      (r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha &&
+        (ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed"))),
     );
     if (blocking) return { status: "skipped", reason: "duplicate_head_sha", repoId, reviewId: blocking._id };
 
     if (pr.trigger !== "synchronize") {
       const previous = rest ? sameHead.filter((r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha && r.status === "completed")
         .sort((a,b) => b.startedAt - a.startedAt)[0] : null;
+      // A pending set is valid only on the same PR, head, base and comparison interval.
       const resumeFrom = previous?.verdict === "partial" ? previous._id : null;
-      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId, ...(resumeFrom ? { resumeFrom } : {}) }) };
+      const priorHeadSha = resumeFrom && previous?.diffMode === "incremental" ? previous.priorHeadSha : null;
+      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId, ...(resumeFrom ? { resumeFrom } : {}), ...(priorHeadSha ? { priorHeadSha } : {}) }) };
     }
 
     const ofPr = ctx.db
@@ -304,9 +307,9 @@ export const enqueueFromWebhook = internalMutation({
       .filter((r) => r.status === "completed" && r.headSha !== pr.headSha)
       .sort((a, b) => (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt) || b.startedAt - a.startedAt)[0];
     // Never use partial coverage as a baseline, even if the next push touches different files.
-    const prior = latest?.verdict !== "partial" && !latest?.error ? latest : undefined;
+    const prior = latest?.baseSha === pr.baseSha && latest.verdict && latest.verdict !== "partial" && !latest.error ? latest : undefined;
     // Superseded first: the older heads' workflows stop before the new review starts.
-    const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && r.headSha !== pr.headSha);
+    const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && (r.headSha !== pr.headSha || r.baseSha !== pr.baseSha));
     for (const review of superseded) {
       if (review.workflowId) workflow.cancel(ctx, review.workflowId);
       if (review.githubCheckRunId) ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId: review._id });
@@ -320,7 +323,7 @@ export const enqueueFromWebhook = internalMutation({
       ...pr,
       repoId,
       ...(prior ? { priorReviewId: prior._id } : {}),
-      ...(prior && prior.baseSha === pr.baseSha ? { priorHeadSha: prior.headSha } : {}),
+      ...(prior ? { priorHeadSha: prior.headSha } : {}),
     });
     for (const review of superseded) ctx.db.patch(review._id, { supersededBy: started.reviewId });
     return {
