@@ -110,6 +110,20 @@ function personalOrg(user: PrunaeUser): PrunaeOrg {
   return { id: `personal_${user.id}`, slug: "personal", name: "Personal", shard: `org:${user.id}`, role: "owner" };
 }
 
+function defaultOrgSlug(user: PrunaeUser): string {
+  const base = (user.name || user.email.split("@")[0] || "workspace")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28);
+  const suffix =
+    user.id
+      .replace(/[^a-zA-Z0-9]/g, "")
+      .toLowerCase()
+      .slice(-6) || "org";
+  return `${base || "workspace"}-${suffix}`;
+}
+
 interface AuthApi {
   getSession(): Promise<PrunaeSession | null>;
   signInEmail(input: EmailCredentials): Promise<AuthResult>;
@@ -153,13 +167,28 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
     }
   };
 
+  const createDefaultOrg = async (user: PrunaeUser): Promise<PrunaeOrg | null> => {
+    try {
+      const name = user.name.trim() || "Personal";
+      const slug = defaultOrgSlug(user);
+      const res = await request("/organization/create", { method: "POST", body: { name, slug } });
+      if (!res.ok) return null;
+      const json = await readJson(res);
+      return toOrg(json);
+    } catch {
+      return null;
+    }
+  };
+
   const listOrgs = async (user: PrunaeUser): Promise<PrunaeOrg[]> => {
     try {
       const res = await request("/organization/list");
       if (!res.ok) return [personalOrg(user)];
       const json = await readJson(res);
       const orgs = Array.isArray(json) ? json.map(toOrg).filter((o): o is PrunaeOrg => o !== null) : [];
-      return orgs.length > 0 ? orgs : [personalOrg(user)];
+      if (orgs.length > 0) return orgs;
+      const created = await createDefaultOrg(user);
+      return created ? [created] : [personalOrg(user)];
     } catch {
       return [personalOrg(user)];
     }
@@ -175,7 +204,17 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
       const user = toUser(body.user);
       if (!user) return null;
       const orgs = await listOrgs(user);
-      return { mode: "live", user, orgs, activeOrgId: asString(body.session?.activeOrganizationId) ?? null };
+      let activeOrgId = asString(body.session?.activeOrganizationId) ?? null;
+      const firstReal = orgs.find((o) => !o.id.startsWith("personal_"));
+      if (firstReal && (!activeOrgId || !orgs.some((o) => o.id === activeOrgId))) {
+        try {
+          await request("/organization/set-active", { method: "POST", body: { organizationId: firstReal.id } });
+          activeOrgId = firstReal.id;
+        } catch {
+          // Leave activeOrgId as-is; UI still renders without crashing.
+        }
+      }
+      return { mode: "live", user, orgs, activeOrgId };
     },
     signInEmail: (input) =>
       mutate(
@@ -331,9 +370,13 @@ export function PrunaeEmberProvider({
     (orgId: string) => {
       setActiveOrgId(orgId);
       writeStored(ACTIVE_ORG_KEY, orgId);
-      if (session?.mode === "live" && !orgId.startsWith("personal_")) void api.setActiveOrganization(orgId);
+      if (session?.mode === "live" && !orgId.startsWith("personal_")) {
+        void api.setActiveOrganization(orgId).then(() => {
+          client?.setAuth(() => api.token());
+        });
+      }
     },
-    [api, session?.mode],
+    [api, client, session?.mode],
   );
 
   const completeLiveSignIn = useCallback(

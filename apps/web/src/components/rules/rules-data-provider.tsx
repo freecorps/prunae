@@ -13,7 +13,7 @@ import type { RuleRow } from "@/lib/use-rules-data";
 export function RulesDataProvider({ children }: { children: ReactNode }) {
   const { session, client, activeOrg } = useSession();
   if (session?.mode === "live") {
-    if (client && activeOrg) {
+    if (client && activeOrg && !activeOrg.id.startsWith("personal_")) {
       return (
         <LiveRulesData key={activeOrg.shard} shard={activeOrg.shard}>
           {children}

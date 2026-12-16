@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@freecorps/ember-react";
+import { useMutation, useQueryState } from "@freecorps/ember-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useSession } from "@/lib/session";
 import {
@@ -26,7 +26,7 @@ const SIMULATION_STEP_MS = 3200;
 export function ReviewsDataProvider({ children }: { children: ReactNode }) {
   const { session, client, activeOrg } = useSession();
   if (session?.mode === "live") {
-    if (client && activeOrg) {
+    if (client && activeOrg && !activeOrg.id.startsWith("personal_")) {
       return (
         <LiveReviewsData key={activeOrg.shard} shard={activeOrg.shard}>
           {children}
@@ -43,10 +43,13 @@ export function ReviewsDataProvider({ children }: { children: ReactNode }) {
  * ----------------------------------------------------------------------------------------------------------------- */
 
 function LiveReviewsData({ shard, children }: { shard: string; children: ReactNode }) {
-  const repoDocs = useQuery(LIVE_REFS.reposList, {}, { shard });
+  const repoState = useQueryState(LIVE_REFS.reposList, {}, { shard });
+  const repoDocs = repoState.status === "success" ? repoState.data : undefined;
   const [reviewsByRepo, setReviewsByRepo] = useState<Record<string, LiveReviewDoc[]>>({});
   const [watched, setWatched] = useState<string | null>(null);
-  const detailValue = useQuery(LIVE_REFS.reviewsGet, watched ? { reviewId: watched } : "skip", { shard });
+  const detailState = useQueryState(LIVE_REFS.reviewsGet, watched ? { reviewId: watched } : "skip", { shard });
+  const detailValue =
+    detailState.status === "success" ? detailState.data : detailState.status === "error" ? null : undefined;
   const upsert = useMutation(LIVE_REFS.reposUpsert, { shard });
   const feedback = useMutation(LIVE_REFS.findingFeedback, { shard });
 
@@ -74,7 +77,7 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
   const value = useMemo<ReviewsDataValue>(
     () => ({
       mode: "live",
-      loading: repoDocs === undefined,
+      loading: repoState.status === "loading",
       repositories,
       reviews,
       detailFor: (reviewId) => (reviewId === watched ? detail : undefined),
@@ -95,7 +98,7 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
       },
       sendFeedback: async (findingId, kind: FindingFeedback) => (await feedback.safe({ findingId, feedback: kind })).ok,
     }),
-    [repoDocs, repositories, reviews, watched, detail, upsert, feedback],
+    [repoState.status, repositories, reviews, watched, detail, upsert, feedback],
   );
 
   return (
@@ -118,7 +121,8 @@ function RepoReviewsSubscription({
   shard: string;
   onValue: (repoId: string, docs: LiveReviewDoc[]) => void;
 }) {
-  const docs = useQuery(LIVE_REFS.reviewsListByRepo, { repoId }, { shard });
+  const state = useQueryState(LIVE_REFS.reviewsListByRepo, { repoId }, { shard });
+  const docs = state.status === "success" ? state.data : undefined;
   useEffect(() => {
     if (docs) onValue(repoId, docs);
   }, [docs, onValue, repoId]);

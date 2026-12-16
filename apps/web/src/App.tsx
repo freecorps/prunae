@@ -1,11 +1,12 @@
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Component, lazy, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { SignInView } from "@/components/auth/sign-in-view";
 import { PrunaeMark } from "@/components/brand/prunae-mark";
 import { CostsDataProvider } from "@/components/costs/costs-data-provider";
 import { AppShell } from "@/components/layout/app-shell";
 import { ReviewsDataProvider } from "@/components/reviews/reviews-data-provider";
 import { RulesDataProvider } from "@/components/rules/rules-data-provider";
+import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PrunaeEmberProvider, type PrunaeEmberProviderProps } from "@/lib/ember";
@@ -64,9 +65,73 @@ function AuthGate() {
         exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_OUT } }}
         transition={{ duration: 0.2, ease: EASE_OUT }}
       >
-        {status === "loading" ? <BootScreen /> : status === "signed-out" ? <SignInView /> : <Workspace />}
+        {status === "loading" ? (
+          <BootScreen />
+        ) : status === "signed-out" ? (
+          <SignInView />
+        ) : (
+          <WorkspaceBoundary>
+            <Workspace />
+          </WorkspaceBoundary>
+        )}
       </motion.div>
     </AnimatePresence>
+  );
+}
+
+interface BoundaryState {
+  error: Error | null;
+}
+
+class WorkspaceBoundary extends Component<{ children: ReactNode }, BoundaryState> {
+  override state: BoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): BoundaryState {
+    return { error };
+  }
+
+  override componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Prunae workspace error:", error, info.componentStack);
+  }
+
+  override render() {
+    if (!this.state.error) return this.props.children;
+    return <WorkspaceCrashFallback error={this.state.error} onRetry={() => this.setState({ error: null })} />;
+  }
+}
+
+function WorkspaceCrashFallback({ error, onRetry }: { error: Error; onRetry: () => void }) {
+  const { signOut } = useSession();
+  return (
+    <div className="flex min-h-svh items-center justify-center bg-background p-6 text-foreground">
+      <div className="w-full max-w-md space-y-4 rounded-xl border border-border bg-card p-6">
+        <div className="flex items-center gap-2.5">
+          <PrunaeMark size="sm" />
+          <h1 className="text-[15px] font-semibold tracking-tight">Something went wrong</h1>
+        </div>
+        <p className="text-[13px] leading-relaxed text-muted-foreground">
+          The workspace hit an unexpected error while loading your organization data.
+        </p>
+        <p className="rounded-md border border-border bg-background px-3 py-2 font-mono text-[11.5px] text-muted-foreground break-words">
+          {error.message || "Unknown error"}
+        </p>
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void signOut().then(() => window.location.reload());
+            }}
+          >
+            Sign out
+          </Button>
+          <Button type="button" size="sm" onClick={onRetry}>
+            Try again
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }
 

@@ -34,7 +34,7 @@ export function CostsDataProvider({ children }: { children: ReactNode }) {
   const { session, client, activeOrg } = useSession();
   const orgKey = activeOrg?.id ?? "none";
   if (session?.mode === "live") {
-    if (client && activeOrg) {
+    if (client && activeOrg && !activeOrg.id.startsWith("personal_")) {
       return (
         <LiveCostsData key={activeOrg.shard} shard={activeOrg.shard} orgKey={orgKey}>
           {children}
