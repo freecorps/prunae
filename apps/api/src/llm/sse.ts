@@ -310,6 +310,13 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
     }
   }
 
+  /** After recovery, streams the prose that followed the markup so live text ends where the final text does. */
+  private streamRecoveredTail(finalText: string): void {
+    const sent = this.text.slice(0, this.streamed);
+    if (!this.holding || !finalText.startsWith(sent) || finalText.length <= sent.length) return;
+    this.onDelta?.({ type: "text", text: finalText.slice(sent.length) });
+  }
+
   finish(): LlmCompletion {
     if (!this.done && this.rawFinish === undefined) throw incomplete("OpenAI-compatible");
     this.streamText(true);
@@ -317,7 +324,10 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
     let text = this.text;
     // Some DeepSeek-compatible gateways stream the model's native tool-call markup as content.
     const recovered = toolCalls.length === 0 ? recoverDsmlToolCalls(text) : null;
-    if (recovered) ({ toolCalls, text } = recovered);
+    if (recovered) {
+      ({ toolCalls, text } = recovered);
+      this.streamRecoveredTail(text);
+    }
     let finishReason = mapOpenAiFinish(this.rawFinish ?? "stop");
     // Several compatible providers report "stop" even when the turn ends in tool calls.
     if (finishReason === "stop" && toolCalls.length > 0) finishReason = "tool_calls";

@@ -23,6 +23,7 @@ const PARAMETER = new RegExp(
   "gi",
 );
 const BLOCK = new RegExp(`<${TAG}(?:function_|tool_)?calls\\s*>[\\s\\S]*?<\\/${TAG}(?:function_|tool_)?calls\\s*>`, "gi");
+const WRAPPER = new RegExp(`<\\/?${TAG}(?:function_|tool_)?calls\\s*>`, "gi");
 
 /** `true` when `text` contains DSML tool-call markup. */
 export function hasDsmlMarkup(text: string): boolean {
@@ -46,6 +47,8 @@ export function streamableLength(text: string): { length: number; markup: boolea
 function parameterValue(raw: string, isString: string | undefined): unknown {
   if (isString === "true") return raw;
   const trimmed = raw.trim();
+  // Untyped values stay text unless they are clearly structured or numeric, so prose like "true" is never coerced.
+  if (isString === undefined && !/^(?:[[{]|-?\d+(?:\.\d+)?$)/.test(trimmed)) return raw;
   try {
     return JSON.parse(trimmed);
   } catch {
@@ -76,6 +79,7 @@ export function recoverDsmlToolCalls(text: string): RecoveredToolCalls | null {
     toolCalls.push({ id: `dsml_${toolCalls.length}`, name: name.trim(), arguments: JSON.stringify(args) });
   }
   if (!toolCalls.length) return null;
-  const rest = text.replace(BLOCK, "").replace(INVOKE, "").trim();
+  // A wrapper whose closing tag never arrived must not leave markup behind.
+  const rest = text.replace(BLOCK, "").replace(INVOKE, "").replace(WRAPPER, "").trim();
   return { toolCalls, text: rest };
 }

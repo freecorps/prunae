@@ -687,6 +687,31 @@ describe("DSML tool-call recovery", () => {
     expect(streamableLength("ok <｜DSML｜invoke")).toEqual({ length: 3, markup: true });
   });
 
+  it("streams prose that follows recovered markup so live text matches the final text", async () => {
+    const block = '<｜DSML｜function_calls>\n<｜DSML｜invoke name="read_file">\n<｜DSML｜parameter name="path" string="true">a.ts</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>';
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { content: "Before.\n" + block.slice(0, 40) } }] }),
+          data({ choices: [{ index: 0, delta: { content: block.slice(40) + "\nAfter." } }] }),
+          data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    expect(result.toolCalls).toEqual([{ id: "dsml_0", name: "read_file", arguments: '{"path":"a.ts"}' }]);
+    expect(result.text).toBe("Before.\n\nAfter.");
+    expect(deltas.map((d) => (d.type === "text" ? d.text : "")).join("")).toBe(result.text);
+  });
+
+  it("drops a wrapper whose closing tag never arrived and never coerces untyped prose", () => {
+    const text = '<｜DSML｜function_calls>\n<｜DSML｜invoke name="submit_verdict">\n<｜DSML｜parameter name="verdict">fixed</｜DSML｜parameter>\n<｜DSML｜parameter name="explanation">true</｜DSML｜parameter>\n<｜DSML｜parameter name="line">12</｜DSML｜parameter>\n</｜DSML｜invoke>';
+    const recovered = recoverDsmlToolCalls(text)!;
+    expect(recovered.text).toBe("");
+    expect(JSON.parse(recovered.toolCalls[0]!.arguments)).toEqual({ verdict: "fixed", explanation: "true", line: 12 });
+  });
+
   it("leaves plain text and truncated markup alone", () => {
     expect(recoverDsmlToolCalls("No tools here.")).toBeNull();
     expect(recoverDsmlToolCalls('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="search_files">')).toBeNull();
