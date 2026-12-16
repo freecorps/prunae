@@ -1,7 +1,7 @@
 import { cleanup, render } from "@testing-library/react";
 import { MotionGlobalConfig } from "motion/react";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
-import { App } from "../src/App.tsx";
+import { App, type AppProps } from "../src/App.tsx";
 import type { PrunaeEmberProviderProps } from "../src/lib/ember.tsx";
 import { PREVIEW_ORGS, PREVIEW_USER, type PrunaeSession } from "../src/lib/session.ts";
 
@@ -29,8 +29,13 @@ export function useCleanPage(): void {
 }
 
 /** Renders the full app against a fake API (every call 404s unless the test passes its own `fetch`). */
-export function renderApp(auth: Omit<PrunaeEmberProviderProps, "children"> = {}) {
-  return render(<App auth={{ baseUrl: BASE_URL, client: null, fetch: fakeAuthServer({}).fetch, ...auth }} />);
+export function renderApp(
+  auth: Omit<PrunaeEmberProviderProps, "children"> = {},
+  appProps: Omit<AppProps, "auth"> = {},
+) {
+  return render(
+    <App {...appProps} auth={{ baseUrl: BASE_URL, client: null, fetch: fakeAuthServer({}).fetch, ...auth }} />,
+  );
 }
 
 type Route = (init: RequestInit | undefined) => { status?: number; body: unknown };

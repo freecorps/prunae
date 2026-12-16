@@ -28,19 +28,30 @@ const CostsModelsView = lazy(() =>
 // Quality Lab (backtest simulator, scorecards) and the @prunae chat (AI Elements, Streamdown, Shiki) load on demand.
 const QualityView = lazy(() => import("@/views/quality-view").then((module) => ({ default: module.QualityView })));
 const ChatView = lazy(() => import("@/views/chat-view").then((module) => ({ default: module.ChatView })));
+// Hosted marketing landing page: opt-in only via `VITE_ENABLE_LANDING=true`, never fetched by self-hosted builds.
+const LandingView = lazy(() => import("@/views/landing-view").then((module) => ({ default: module.LandingView })));
+
+const DEFAULT_ENABLE_LANDING = import.meta.env.VITE_ENABLE_LANDING === "true";
+
+function isSignInHash(hash: string): boolean {
+  const normalized = hash.replace(/^#\/?/, "").toLowerCase();
+  return normalized === "signin" || normalized === "login";
+}
 
 export interface AppProps {
   /** Auth/Ember provider options (tests inject `fetch`, `initialSession`, `client`). */
   auth?: Omit<PrunaeEmberProviderProps, "children">;
+  /** Show the public landing page to signed-out visitors. Default: `VITE_ENABLE_LANDING === "true"` (off for self-hosters). */
+  enableLanding?: boolean;
 }
 
-export function App({ auth }: AppProps) {
+export function App({ auth, enableLanding = DEFAULT_ENABLE_LANDING }: AppProps) {
   return (
     <MotionConfig reducedMotion="user">
       <ThemeProvider>
         <TooltipProvider delayDuration={400} skipDelayDuration={150}>
           <PrunaeEmberProvider {...auth}>
-            <AuthGate />
+            <AuthGate enableLanding={enableLanding} />
           </PrunaeEmberProvider>
           <ThemedToaster />
         </TooltipProvider>
@@ -54,12 +65,38 @@ function ThemedToaster() {
   return <Toaster position="bottom-right" theme={theme} />;
 }
 
-function AuthGate() {
+function AuthGate({ enableLanding }: { enableLanding: boolean }) {
   const { status } = useSession();
+  const [showSignIn, setShowSignIn] = useState(() =>
+    typeof window === "undefined" ? false : isSignInHash(window.location.hash),
+  );
+
+  useEffect(() => {
+    if (!enableLanding || typeof window === "undefined") return;
+    const onHashChange = () => setShowSignIn(isSignInHash(window.location.hash));
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [enableLanding]);
+
+  const showLanding = status === "signed-out" && enableLanding && !showSignIn;
+  const gateKey = status === "signed-out" ? (showLanding ? "landing" : "sign-in") : status;
+
+  const openSignIn = () => {
+    if (typeof window !== "undefined") window.location.hash = "#/signin";
+    setShowSignIn(true);
+  };
+
+  const openLanding = () => {
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    }
+    setShowSignIn(false);
+  };
+
   return (
     <AnimatePresence mode="wait" initial={false}>
       <motion.div
-        key={status}
+        key={gateKey}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_OUT } }}
@@ -67,8 +104,12 @@ function AuthGate() {
       >
         {status === "loading" ? (
           <BootScreen />
+        ) : showLanding ? (
+          <Suspense fallback={<BootScreen />}>
+            <LandingView onSignIn={openSignIn} />
+          </Suspense>
         ) : status === "signed-out" ? (
-          <SignInView />
+          <SignInView onBack={enableLanding ? openLanding : undefined} />
         ) : (
           <WorkspaceBoundary>
             <Workspace />
