@@ -1208,16 +1208,22 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     };
   });
 
-  const notices: string[] = [];
+  let skippedRechecks = 0;
   for (const { f, line } of rechecks) {
     const text = texts.get(f.path);
-    if (!text) { notices.push("Kept a previous finding open because its head file was unavailable."); continue; }
+    if (!text) {
+      skippedRechecks++;
+      continue;
+    }
     items.push({
       recheck: true,
       draft: { id: f._id, path: f.path, line, severity: f.severity, category: f.category, confidence: f.confidence, title: f.title, body: f.body },
       material: { hunk: hunkExcerpt(diffFiles.get(f.path), line, undefined), surrounding: surroundingExcerpt(text, line, undefined), lookups: "" },
     });
   }
+  const notices = skippedRechecks
+    ? [`Kept ${skippedRechecks} previous finding${skippedRechecks === 1 ? "" : "s"} open because the head file was unavailable.`]
+    : [];
   if (!items.length) return emptyCritique(0, notices);
   const outcome: CritiqueOutcome = await runCritique(record.pr, items, {
     complete: completer(ctx, models.critiqueEndpoint, reviewId),

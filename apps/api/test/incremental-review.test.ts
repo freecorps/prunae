@@ -645,6 +645,33 @@ describe("incremental follow-up reviews", () => {
     expect((await r2Json(r3.review.r2TraceKey)).diagnostics.incrementalFallback).toBe("force_push");
   });
 
+  it("reports one missing-head notice for two rechecks and keeps both findings open", async () => {
+    const shard = "org:recheck-unavailable";
+    const path = "src/billing/unavailable.ts";
+    const original = INVOICE_DIFF.replaceAll(ROUNDING.path, path);
+    const delta = [
+      `diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`,
+      "@@ -2 +2 @@", '-import { computeTax } from "./tax";', '+import { roundedTax } from "./tax";',
+      "@@ -5 +5 @@", "-  const total = amount + computeTax(amount);", "+  const total = amount + roundedTax(amount);", "",
+    ].join("\n");
+    const repo: FakeRepo = {
+      head: H1, prDiffs: { [H1]: original, [H2]: original.replaceAll("computeTax", "roundedTax") },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: delta } },
+    };
+    const findings = [
+      { ...ROUNDING, path },
+      { ...ROUNDING, path, line: 2, title: "Missing export", body: "The module lacks computeTax.", evidence: 'import { computeTax } from "./tax";' },
+    ];
+    const { github } = await setup(shard, repo, () => submit(repo.head === H1 ? findings : []));
+    const first = await push(shard, H1, "opened");
+    await waitForReview(shard, first.reviewId);
+    repo.head = H2;
+    await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    expect(github.reviewsFor(H2)[0]!.body.match(/head file was unavailable/g)).toHaveLength(1);
+    const prior = await waitForReview(shard, first.reviewId);
+    expect(prior.findings.map((f: { status: string }) => f.status)).toEqual(["posted", "posted"]);
+  });
+
   it.each([5, 6])("resolves a carried issue only when the verifier points to an actual replacement (line %i)", async line => {
     const shard = "org:recheck-" + line;
     const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 },
