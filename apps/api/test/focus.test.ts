@@ -27,6 +27,8 @@ it("corroborates root filenames and explicit extensionless paths without matchin
   expect(missingPaths("The file src/config is absent.")).toEqual(["src/config"]);
   expect(missingPaths("The path `./config` is missing.")).toEqual(["config"]);
   expect(missingPaths("The file .env is missing.")).toEqual([".env"]);
+  expect(missingPaths("The file v1.2/config is missing. ./build/Dockerfile does not exist.")).toEqual(["v1.2/config", "build/Dockerfile"]);
+  expect(missingPaths("See ./build/Dockerfile. It does not exist.")).toEqual([]);
   expect(missingPaths("The property `user.name` is missing.")).toEqual([]);
   expect(missingPaths("The symbol status is absent.")).toEqual([]);
   expect(missingPaths("The file src/../config is missing.")).toEqual([]);

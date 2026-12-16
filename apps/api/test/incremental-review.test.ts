@@ -678,8 +678,8 @@ describe("incremental follow-up reviews", () => {
 
   it("reuses only the matching clean part after a force push, still publishing a new review", async () => {
     const shard = "org:rebase-clean";
-    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H3]: INVOICE_DIFF },
-      compares: { [`${H1}...${H3}`]: { status: "diverged" } } };
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H3]: INVOICE_DIFF, [H2]: INVOICE_DIFF },
+      compares: { [`${H1}...${H3}`]: { status: "diverged" }, [`${H3}...${H2}`]: { status: "diverged" } } };
     const { github, llm } = await setup(shard, repo, () => submit([]));
     await waitForReview(shard, (await push(shard, H1, "opened")).reviewId);
     repo.head = H3;
@@ -687,6 +687,13 @@ describe("incremental follow-up reviews", () => {
     expect(latest.review.status).toBe("completed");
     expect(llm.calls.filter(c => c.kind === "part")).toHaveLength(1);
     expect(github.reviewsFor(H3)[0]?.body).toContain("clean part(s) reused");
+
+    // A cache hit did not run the model, so the next rebase needs a fresh read.
+    repo.head = H2;
+    const third = await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    expect(third.review).toMatchObject({ status: "completed", priorReviewId: latest.review._id, priorHeadSha: H3 });
+    expect(llm.calls.filter(c => c.kind === "part")).toHaveLength(2);
+    expect(github.reviewsFor(H2)[0]?.body).not.toContain("clean part(s) reused");
   });
 
   it("a leaked credential is reported as a masked, proven critical finding even when the model finds nothing", async () => {
