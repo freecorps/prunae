@@ -29,6 +29,20 @@ export function hasDsmlMarkup(text: string): boolean {
   return MARKUP.test(text);
 }
 
+/** A trailing `<…` that could still grow into a DSML tag once more text arrives. */
+const PARTIAL_OPENER = /<\/?(?:[｜|]+\s*(?:D(?:S(?:M(?:L\s*[｜|]*)?)?)?)?)?$/i;
+
+/**
+ * How much of streamed `text` can be shown live: everything before the first DSML tag, minus a trailing fragment
+ * that may be the start of one. Text after markup is never safe, since `recoverDsmlToolCalls` decides its fate.
+ */
+export function streamableLength(text: string): { length: number; markup: boolean } {
+  const markup = MARKUP.exec(text);
+  if (markup) return { length: markup.index, markup: true };
+  const partial = PARTIAL_OPENER.exec(text);
+  return { length: partial ? partial.index : text.length, markup: false };
+}
+
 function parameterValue(raw: string, isString: string | undefined): unknown {
   if (isString === "true") return raw;
   const trimmed = raw.trim();

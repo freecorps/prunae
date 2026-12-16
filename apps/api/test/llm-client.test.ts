@@ -14,6 +14,7 @@ import {
   redactHeaders,
   resolveReasoningLevel,
   SseParser,
+  streamableLength,
   streamLlm,
   type FetchLike,
   type LlmEndpointConfig,
@@ -231,7 +232,8 @@ describe("OpenAI-compatible streaming", () => {
 
   it("recovers tool calls a gateway streamed as DSML text", async () => {
     const markup = [
-      "Looking it up.\n<｜DSML｜function_calls>\n",
+      "Looking it up.\n<｜",
+      "DSML｜function_calls>\n",
       '<｜DSML｜invoke name="read_file">\n<｜DSML｜parameter name="path" string="true">src/a.ts</｜DSML｜parameter>\n',
       '<｜DSML｜parameter name="startLine" string="false">10</｜DSML｜parameter>\n</｜DSML｜invoke>\n',
       '<｜DSML｜invoke name="search_files">\n<｜DSML｜parameter name="pattern" string="true">a|b</｜DSML｜parameter>\n</｜DSML｜invoke>\n',
@@ -245,7 +247,10 @@ describe("OpenAI-compatible streaming", () => {
           data("[DONE]"),
         ]).response,
     );
-    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest());
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    // Live listeners get the prose, never the markup (even when its opener is split across chunks).
+    expect(deltas.map((d) => (d.type === "text" ? d.text : "")).join("")).toBe("Looking it up.\n");
     expect(result.toolCalls).toEqual([
       { id: "dsml_0", name: "read_file", arguments: '{"path":"src/a.ts","startLine":10}' },
       { id: "dsml_1", name: "search_files", arguments: '{"pattern":"a|b"}' },
@@ -662,6 +667,24 @@ describe("DSML tool-call recovery", () => {
       toolCalls: [{ id: "dsml_0", name: "submit_verdict", arguments: '{"verdict":"fixed","explanation":"src/a.ts:4 clamps it.","lines":[3,4]}' }],
       text: "",
     });
+  });
+
+  it("releases a held-back angle bracket that never became markup", async () => {
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { content: "use a <" } }] }),
+          data({ choices: [{ index: 0, delta: { content: "|" } }] }),
+          data({ choices: [{ index: 0, delta: { content: "" }, finish_reason: "stop" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    expect(result.text).toBe("use a <|");
+    expect(deltas.map((d) => (d.type === "text" ? d.text : "")).join("")).toBe("use a <|");
+    expect(streamableLength("ok <｜DS")).toEqual({ length: 3, markup: false });
+    expect(streamableLength("ok <｜DSML｜invoke")).toEqual({ length: 3, markup: true });
   });
 
   it("leaves plain text and truncated markup alone", () => {

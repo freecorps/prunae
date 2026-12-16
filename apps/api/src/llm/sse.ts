@@ -3,7 +3,7 @@
  * streams into one `LlmCompletion`.
  */
 import { classifyStreamError, LlmError, parseError } from "./errors.ts";
-import { recoverDsmlToolCalls } from "./textToolCalls.ts";
+import { recoverDsmlToolCalls, streamableLength } from "./textToolCalls.ts";
 import type { LlmCompletion, LlmFinishReason, LlmStreamDelta, LlmToolCall, TokenUsage } from "./types.ts";
 
 export interface SseEvent {
@@ -210,6 +210,9 @@ function finalizeToolCalls(slots: Iterable<ToolSlot>): LlmToolCall[] {
 export class OpenAiStreamAccumulator implements StreamAccumulator {
   onDelta: ((delta: LlmStreamDelta) => void) | undefined;
   private text = "";
+  /** Text already forwarded to `onDelta`; DSML markup and a possible partial opener are held back. */
+  private streamed = 0;
+  private holding = false;
   private reasoning = "";
   private readonly tools = new Map<number, ToolSlot>();
   private lastToolIndex = -1;
@@ -249,7 +252,7 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
     const content = str(delta.content);
     if (content) {
       this.text += content;
-      this.onDelta?.({ type: "text", text: content });
+      this.streamText(false);
     }
     const reasoning = str(delta.reasoning_content) ?? str(delta.reasoning);
     if (reasoning) {
@@ -294,8 +297,22 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
     }
   }
 
+  /** Forwards new text, but never DSML tool-call markup (recovered into tool calls by `finish`). */
+  private streamText(final: boolean): void {
+    if (this.holding) return;
+    // Everything before `streamed` was already cleared, so only the unsent tail can hold markup.
+    const safe = streamableLength(this.text.slice(this.streamed));
+    this.holding = safe.markup;
+    const end = final && !safe.markup ? this.text.length : this.streamed + safe.length;
+    if (end > this.streamed) {
+      this.onDelta?.({ type: "text", text: this.text.slice(this.streamed, end) });
+      this.streamed = end;
+    }
+  }
+
   finish(): LlmCompletion {
     if (!this.done && this.rawFinish === undefined) throw incomplete("OpenAI-compatible");
+    this.streamText(true);
     let toolCalls = finalizeToolCalls(this.tools.values());
     let text = this.text;
     // Some DeepSeek-compatible gateways stream the model's native tool-call markup as content.
