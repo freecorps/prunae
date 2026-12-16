@@ -1,9 +1,19 @@
 import { httpRouter } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
-import { httpAction } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { httpAction, type ActionCtx } from "./_generated/server";
+import type { WebhookEnqueueSkipReason } from "./reviews";
+import { getGitHubAppAuth, GitHubAuthError } from "../src/github/auth.ts";
+import { createInstallationClient, GitHubApiError } from "../src/github/client.ts";
+import { isPrunaeBot, parsePrunaeMention, type PrunaeCommand } from "../src/github/mentions.ts";
 import { verifyGitHubSignature } from "../src/github/signature.ts";
 
 const http = httpRouter();
+
+/** The global directory shard: installations, repository routes, webhook deliveries. */
+const GLOBAL_SHARD = "global:main";
+/** Tenant shard of an organization / user account. */
+const orgShard = (orgShardKey: string) => `org:${orgShardKey}`;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -11,6 +21,472 @@ function json(body: unknown, status = 200): Response {
     headers: { "content-type": "application/json; charset=utf-8" },
   });
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Payload readers: GitHub JSON is `unknown` until narrowed field by field.
+// ---------------------------------------------------------------------------------------------------------------
+
+type Json = { readonly [key: string]: unknown };
+
+function obj(value: unknown): Json | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : null;
+}
+function str(o: Json | null, key: string): string | null {
+  const value = o?.[key];
+  return typeof value === "string" ? value : null;
+}
+function num(o: Json | null, key: string): number | null {
+  const value = o?.[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+function login(o: Json | null, key: string): string | null {
+  return str(obj(o?.[key]), "login");
+}
+
+type RepoRef = { githubRepoId: number; fullName: string };
+
+function repoRefs(value: unknown): RepoRef[] {
+  if (!Array.isArray(value)) return [];
+  const refs: RepoRef[] = [];
+  for (const item of value) {
+    const o = obj(item);
+    const githubRepoId = num(o, "id");
+    const fullName = str(o, "full_name");
+    if (githubRepoId !== null && fullName) refs.push({ githubRepoId, fullName });
+  }
+  return refs;
+}
+
+type InstallationInfo = {
+  githubInstallationId: number;
+  accountLogin: string;
+  accountType: "Organization" | "User";
+  suspended: boolean;
+};
+
+function installationInfo(payload: Json): InstallationInfo | null {
+  const installation = obj(payload.installation);
+  const account = obj(installation?.account);
+  const githubInstallationId = num(installation, "id");
+  const accountLogin = str(account, "login");
+  if (githubInstallationId === null || !accountLogin) return null;
+  return {
+    githubInstallationId,
+    accountLogin,
+    accountType: str(account, "type") === "User" ? "User" : "Organization",
+    suspended: installation?.suspended_at !== null && installation?.suspended_at !== undefined,
+  };
+}
+
+/** `repository` + `installation` of a repository-scoped event. */
+type RepoContext = { githubRepoId: number; fullName: string; defaultBranch: string | null; installationId: number | null };
+
+function repoContext(payload: Json): RepoContext | null {
+  const repository = obj(payload.repository);
+  const githubRepoId = num(repository, "id");
+  const fullName = str(repository, "full_name");
+  if (githubRepoId === null || !fullName) return null;
+  return {
+    githubRepoId,
+    fullName,
+    defaultBranch: str(repository, "default_branch"),
+    installationId: num(obj(payload.installation), "id"),
+  };
+}
+
+type PullRequestInfo = {
+  number: number;
+  title: string;
+  author: string;
+  baseSha: string;
+  headSha: string;
+  draft: boolean;
+};
+
+function pullRequestInfo(value: unknown): PullRequestInfo | null {
+  const pr = obj(value);
+  const number = num(pr, "number");
+  const headSha = str(obj(pr?.head), "sha");
+  const baseSha = str(obj(pr?.base), "sha");
+  if (number === null || !headSha || !baseSha) return null;
+  return {
+    number,
+    title: str(pr, "title") ?? "",
+    author: login(pr, "user") ?? "unknown",
+    baseSha,
+    headSha,
+    draft: pr?.draft === true,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Dispatch results (returned in the webhook response body; useful for tests and delivery logs)
+// ---------------------------------------------------------------------------------------------------------------
+
+export type ReviewSkipReason =
+  | WebhookEnqueueSkipReason
+  | "unknown_repository"
+  | "installation_suspended"
+  | "pr_metadata_unavailable"
+  | "pr_closed";
+
+export type WebhookDispatch =
+  | { kind: "ignored"; reason: string }
+  | {
+      kind: "installation";
+      action: string;
+      orgShardKey: string;
+      routed: number;
+      repositoriesUpserted: number;
+      repositoriesDisabled: number;
+    }
+  | {
+      kind: "review";
+      orgShardKey: string;
+      prNumber: number;
+      trigger: "opened" | "synchronize" | "mention";
+      status: "enqueued";
+      reviewId: Id<"reviews">;
+      workflowId: string;
+    }
+  | {
+      kind: "review";
+      orgShardKey: string | null;
+      prNumber: number;
+      status: "skipped";
+      reason: ReviewSkipReason;
+    }
+  | { kind: "pull_request_closed"; orgShardKey: string; prNumber: number; canceled: number }
+  | { kind: "chat"; seam: "chat:handleComment"; status: "deferred"; request: ChatCommentRequest };
+
+/**
+ * A comment that addresses Prunae: an `@prunae` mention that is not `review`, or a reply in a thread rooted at a
+ * Prunae finding. This is the typed hand-off to the PR chat agent (Epic 5, freecorps/prunae#19), which will run on
+ * `org:<orgShardKey>` with `@freecorps/ember-agent`.
+ */
+export interface ChatCommentRequest {
+  orgShardKey: string;
+  githubInstallationId: number;
+  repository: { githubRepoId: number; fullName: string };
+  prNumber: number;
+  source: "issue_comment" | "pull_request_review_comment";
+  trigger: "mention" | "thread_reply";
+  command: PrunaeCommand;
+  comment: { id: number; author: string; body: string; inReplyToId: number | null; path: string | null };
+  /** Set when the comment replies to a posted Prunae finding. */
+  finding: { findingId: Id<"findings">; reviewId: Id<"reviews"> } | null;
+}
+
+/**
+ * Seam for Epic 5 (`chat:handleComment`). Until the chat agent lands, requests are acknowledged and reported back as
+ * `deferred` so deliveries stay idempotent and observable.
+ */
+async function handleChatComment(_ctx: ActionCtx, request: ChatCommentRequest): Promise<WebhookDispatch> {
+  return { kind: "chat", seam: "chat:handleComment", status: "deferred", request };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// installation / installation_repositories
+// ---------------------------------------------------------------------------------------------------------------
+
+async function onInstallation(ctx: ActionCtx, action: string, payload: Json): Promise<WebhookDispatch> {
+  const info = installationInfo(payload);
+  if (!info) return { kind: "ignored", reason: "malformed_payload" };
+  const global = ctx.onShard(GLOBAL_SHARD);
+  const listed = repoRefs(payload.repositories);
+
+  if (action === "deleted") {
+    const removed = await global.runMutation(internal.installations.removeInstallation, {
+      githubInstallationId: info.githubInstallationId,
+      accountLogin: info.accountLogin,
+    });
+    const githubRepoIds = [...new Set([...removed.githubRepoIds, ...listed.map((r) => r.githubRepoId)])];
+    const { disabled } = await ctx
+      .onShard(orgShard(removed.orgShardKey))
+      .runMutation(internal.repos.disableByGithubIds, { githubRepoIds });
+    return {
+      kind: "installation",
+      action,
+      orgShardKey: removed.orgShardKey,
+      routed: 0,
+      repositoriesUpserted: 0,
+      repositoriesDisabled: disabled,
+    };
+  }
+
+  if (action !== "created" && action !== "suspend" && action !== "unsuspend" && action !== "new_permissions_accepted") {
+    return { kind: "ignored", reason: `unhandled_action:${action}` };
+  }
+
+  const suspended = action === "suspend" ? true : action === "unsuspend" ? false : info.suspended;
+  const { orgShardKey, routed } = await global.runMutation(internal.installations.syncInstallation, {
+    ...info,
+    suspended,
+    repositories: listed,
+  });
+  // Only a new installation (re-)enables its repositories; suspend/unsuspend keep dashboard settings untouched
+  // (the installation's `suspended` flag gates reviews instead).
+  const { upserted } =
+    action === "created" && listed.length > 0
+      ? await ctx.onShard(orgShard(orgShardKey)).runMutation(internal.repos.syncInstalled, { repositories: listed })
+      : { upserted: 0 };
+  return { kind: "installation", action, orgShardKey, routed, repositoriesUpserted: upserted, repositoriesDisabled: 0 };
+}
+
+async function onInstallationRepositories(ctx: ActionCtx, action: string, payload: Json): Promise<WebhookDispatch> {
+  if (action !== "added" && action !== "removed") return { kind: "ignored", reason: `unhandled_action:${action}` };
+  const info = installationInfo(payload);
+  if (!info) return { kind: "ignored", reason: "malformed_payload" };
+
+  const added = repoRefs(payload.repositories_added);
+  const removed = repoRefs(payload.repositories_removed);
+  const { orgShardKey } = await ctx.onShard(GLOBAL_SHARD).runMutation(internal.installations.syncInstallationRepos, {
+    githubInstallationId: info.githubInstallationId,
+    accountLogin: info.accountLogin,
+    accountType: info.accountType,
+    added,
+    removed,
+  });
+
+  const org = ctx.onShard(orgShard(orgShardKey));
+  const { upserted } =
+    added.length > 0 ? await org.runMutation(internal.repos.syncInstalled, { repositories: added }) : { upserted: 0 };
+  const { disabled } =
+    removed.length > 0
+      ? await org.runMutation(internal.repos.disableByGithubIds, { githubRepoIds: removed.map((r) => r.githubRepoId) })
+      : { disabled: 0 };
+  return {
+    kind: "installation",
+    action,
+    orgShardKey,
+    routed: added.length,
+    repositoriesUpserted: upserted,
+    repositoriesDisabled: disabled,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// pull_request
+// ---------------------------------------------------------------------------------------------------------------
+
+type Route = { orgShardKey: string; githubInstallationId: number; suspended: boolean };
+
+async function resolveRoute(ctx: ActionCtx, repo: RepoContext): Promise<Route | null> {
+  return ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepository, {
+    fullName: repo.fullName,
+    ...(repo.installationId !== null ? { githubInstallationId: repo.installationId } : {}),
+  });
+}
+
+async function enqueueReview(
+  ctx: ActionCtx,
+  route: Route,
+  repo: RepoContext,
+  pr: PullRequestInfo,
+  trigger: "opened" | "synchronize" | "mention",
+): Promise<WebhookDispatch> {
+  const result = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.reviews.enqueueFromWebhook, {
+    githubRepoId: repo.githubRepoId,
+    fullName: repo.fullName,
+    ...(repo.defaultBranch ? { defaultBranch: repo.defaultBranch } : {}),
+    prNumber: pr.number,
+    prTitle: pr.title,
+    prAuthor: pr.author,
+    baseSha: pr.baseSha,
+    headSha: pr.headSha,
+    trigger,
+  });
+  if (result.status === "skipped") {
+    return { kind: "review", orgShardKey: route.orgShardKey, prNumber: pr.number, status: "skipped", reason: result.reason };
+  }
+  return {
+    kind: "review",
+    orgShardKey: route.orgShardKey,
+    prNumber: pr.number,
+    trigger,
+    status: "enqueued",
+    reviewId: result.reviewId,
+    workflowId: result.workflowId,
+  };
+}
+
+const PR_TRIGGERS: Readonly<Record<string, "opened" | "synchronize">> = {
+  opened: "opened",
+  reopened: "opened",
+  ready_for_review: "opened",
+  synchronize: "synchronize",
+};
+
+async function onPullRequest(ctx: ActionCtx, action: string, payload: Json): Promise<WebhookDispatch> {
+  const trigger = PR_TRIGGERS[action];
+  if (!trigger && action !== "closed") return { kind: "ignored", reason: `unhandled_action:${action}` };
+
+  const repo = repoContext(payload);
+  const pr = pullRequestInfo(payload.pull_request);
+  if (!repo || !pr) return { kind: "ignored", reason: "malformed_payload" };
+  if (isPrunaeBot(login(payload, "sender")) || isPrunaeBot(pr.author)) {
+    return { kind: "ignored", reason: "self_triggered" };
+  }
+  // Drafts are reviewed once they are marked ready (`ready_for_review`).
+  if (trigger && action !== "ready_for_review" && pr.draft) return { kind: "ignored", reason: "draft" };
+
+  const route = await resolveRoute(ctx, repo);
+  if (!route) {
+    return { kind: "review", orgShardKey: null, prNumber: pr.number, status: "skipped", reason: "unknown_repository" };
+  }
+
+  if (!trigger) {
+    const { canceled } = await ctx
+      .onShard(orgShard(route.orgShardKey))
+      .runMutation(internal.reviews.cancelActiveForPullRequest, { githubRepoId: repo.githubRepoId, prNumber: pr.number });
+    return { kind: "pull_request_closed", orgShardKey: route.orgShardKey, prNumber: pr.number, canceled };
+  }
+
+  if (route.suspended) {
+    return {
+      kind: "review",
+      orgShardKey: route.orgShardKey,
+      prNumber: pr.number,
+      status: "skipped",
+      reason: "installation_suspended",
+    };
+  }
+  return enqueueReview(ctx, route, repo, pr, trigger);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// issue_comment / pull_request_review_comment
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * `issue_comment` payloads carry no head/base SHA, so `@prunae review` there reads the PR from GitHub with the App's
+ * installation token. `null` when the App credentials are not configured or GitHub refuses.
+ */
+async function fetchPullRequest(
+  ctx: ActionCtx,
+  route: Route,
+  repo: RepoContext,
+  prNumber: number,
+): Promise<(PullRequestInfo & { closed: boolean }) | null> {
+  const [owner, name] = repo.fullName.split("/");
+  if (!owner || !name) return null;
+  try {
+    const auth = getGitHubAppAuth({
+      ...(ctx.env.GITHUB_APP_ID !== undefined ? { GITHUB_APP_ID: ctx.env.GITHUB_APP_ID } : {}),
+      ...(ctx.env.GITHUB_APP_PRIVATE_KEY !== undefined ? { GITHUB_APP_PRIVATE_KEY: ctx.env.GITHUB_APP_PRIVATE_KEY } : {}),
+    });
+    const pr = await createInstallationClient(auth, route.githubInstallationId).getPullRequest(owner, name, prNumber);
+    return {
+      number: pr.number,
+      title: pr.title,
+      author: pr.author?.login ?? "unknown",
+      baseSha: pr.base.sha,
+      headSha: pr.head.sha,
+      draft: pr.draft,
+      closed: pr.state === "closed",
+    };
+  } catch (error) {
+    if (error instanceof GitHubAuthError || error instanceof GitHubApiError) {
+      console.warn(`prunae: PR metadata unavailable for ${repo.fullName}#${prNumber}: ${error.name}`);
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function onComment(
+  ctx: ActionCtx,
+  source: "issue_comment" | "pull_request_review_comment",
+  action: string,
+  payload: Json,
+): Promise<WebhookDispatch> {
+  if (action !== "created") return { kind: "ignored", reason: `unhandled_action:${action}` };
+
+  const comment = obj(payload.comment);
+  const commentId = num(comment, "id");
+  const body = str(comment, "body") ?? "";
+  const author = login(comment, "user");
+  const repo = repoContext(payload);
+  if (commentId === null || !author || !repo) return { kind: "ignored", reason: "malformed_payload" };
+  if (isPrunaeBot(author) || isPrunaeBot(login(payload, "sender"))) return { kind: "ignored", reason: "self_triggered" };
+
+  // issue_comment fires for issues too; only PR conversations matter. Review comments always belong to a PR.
+  let prNumber: number | null;
+  let pr: PullRequestInfo | null = null;
+  if (source === "issue_comment") {
+    const issue = obj(payload.issue);
+    if (!obj(issue?.pull_request)) return { kind: "ignored", reason: "not_a_pull_request" };
+    prNumber = num(issue, "number");
+  } else {
+    pr = pullRequestInfo(payload.pull_request);
+    prNumber = pr?.number ?? null;
+  }
+  if (prNumber === null) return { kind: "ignored", reason: "malformed_payload" };
+
+  const inReplyToId = num(comment, "in_reply_to_id");
+  const command = parsePrunaeMention(body);
+  if (!command && inReplyToId === null) return { kind: "ignored", reason: "no_mention" };
+
+  const route = await resolveRoute(ctx, repo);
+  if (!route) return { kind: "review", orgShardKey: null, prNumber, status: "skipped", reason: "unknown_repository" };
+  if (route.suspended) {
+    return { kind: "review", orgShardKey: route.orgShardKey, prNumber, status: "skipped", reason: "installation_suspended" };
+  }
+
+  if (command?.kind === "review") {
+    const target = pr ?? (await fetchPullRequest(ctx, route, repo, prNumber));
+    if (!target) {
+      return { kind: "review", orgShardKey: route.orgShardKey, prNumber, status: "skipped", reason: "pr_metadata_unavailable" };
+    }
+    if ("closed" in target && target.closed) {
+      return { kind: "review", orgShardKey: route.orgShardKey, prNumber, status: "skipped", reason: "pr_closed" };
+    }
+    return enqueueReview(ctx, route, repo, target, "mention");
+  }
+
+  // A reply without a mention only matters inside a thread rooted at a Prunae finding.
+  const finding =
+    inReplyToId === null
+      ? null
+      : await ctx.onShard(orgShard(route.orgShardKey)).runQuery(internal.reviews.findPostedFinding, {
+          githubRepoId: repo.githubRepoId,
+          prNumber,
+          githubCommentId: inReplyToId,
+        });
+  if (!command && !finding) return { kind: "ignored", reason: "no_mention" };
+
+  return handleChatComment(ctx, {
+    orgShardKey: route.orgShardKey,
+    githubInstallationId: route.githubInstallationId,
+    repository: { githubRepoId: repo.githubRepoId, fullName: repo.fullName },
+    prNumber,
+    source,
+    trigger: command ? "mention" : "thread_reply",
+    command: command ?? { kind: "chat", instruction: body.trim() },
+    comment: { id: commentId, author, body, inReplyToId, path: str(comment, "path") },
+    finding: finding ? { findingId: finding.findingId, reviewId: finding.reviewId } : null,
+  });
+}
+
+async function dispatch(ctx: ActionCtx, event: string, action: string, payload: Json): Promise<WebhookDispatch> {
+  switch (event) {
+    case "installation":
+      return onInstallation(ctx, action, payload);
+    case "installation_repositories":
+      return onInstallationRepositories(ctx, action, payload);
+    case "pull_request":
+      return onPullRequest(ctx, action, payload);
+    case "issue_comment":
+    case "pull_request_review_comment":
+      return onComment(ctx, event, action, payload);
+    default:
+      return { kind: "ignored", reason: `unhandled_event:${event}` };
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------------------------------------------
 
 http.route({
   path: "/status",
@@ -40,15 +516,20 @@ http.route({
       return json({ error: "missing_delivery_id" }, 400);
     }
 
-    let payload: Record<string, unknown>;
+    let parsed: unknown;
     try {
-      payload = JSON.parse(rawBody) as Record<string, unknown>;
+      parsed = JSON.parse(rawBody);
     } catch {
       return json({ error: "invalid_json" }, 400);
     }
+    const payload = obj(parsed);
+    if (!payload) {
+      return json({ error: "invalid_json" }, 400);
+    }
 
-    const action = typeof payload.action === "string" ? payload.action : undefined;
-    const dedupe = await ctx.runMutation(internal.installations.recordWebhookDelivery, {
+    const action = str(payload, "action") ?? undefined;
+    const global = ctx.onShard(GLOBAL_SHARD);
+    const dedupe = await global.runMutation(internal.installations.recordWebhookDelivery, {
       deliveryId,
       event,
       ...(action !== undefined ? { action } : {}),
@@ -58,9 +539,21 @@ http.route({
       return json({ accepted: true, duplicate: true, event, deliveryId }, 200);
     }
 
-    // Event dispatch (installation, pull_request, issue_comment, pull_request_review_comment)
-    // is tracked in Epic 1.
-    return json({ accepted: true, duplicate: false, event, deliveryId }, 202);
+    let result: WebhookDispatch;
+    try {
+      result = await dispatch(ctx, event, action ?? "", payload);
+    } catch (error) {
+      // Let GitHub's redelivery run the event again instead of being deduplicated as already handled.
+      await global.runMutation(internal.installations.forgetWebhookDelivery, { deliveryId });
+      console.error(
+        `prunae: webhook ${event}${action ? `.${action}` : ""} (${deliveryId}) dispatch failed: ${
+          error instanceof Error ? error.name : "Error"
+        }`,
+      );
+      return json({ error: "dispatch_failed", event, deliveryId }, 500);
+    }
+
+    return json({ accepted: true, duplicate: false, event, deliveryId, dispatch: result }, 202);
   }),
 });
 

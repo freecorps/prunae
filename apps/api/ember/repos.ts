@@ -1,5 +1,8 @@
 import { v } from "@freecorps/ember-server";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+
+/** Defaults for a repository Prunae learns about from a webhook (overridable from the dashboard). */
+export const REPO_DEFAULTS = { defaultBranch: "main", autoReview: true, timeBudgetSeconds: 300 } as const;
 
 export const list = query({
   args: {},
@@ -31,7 +34,7 @@ export const upsert = mutation({
       defaultBranch: args.defaultBranch,
       enabled: args.enabled,
       autoReview: args.autoReview,
-      timeBudgetSeconds: args.timeBudgetSeconds ?? 300,
+      timeBudgetSeconds: args.timeBudgetSeconds ?? REPO_DEFAULTS.timeBudgetSeconds,
       updatedAt: ctx.now,
     };
 
@@ -40,5 +43,76 @@ export const upsert = mutation({
       return existing._id;
     }
     return ctx.db.insert("repositories", doc);
+  },
+});
+
+/**
+ * Makes sure an installed repository has an enabled row on this org shard. Existing rows keep their settings
+ * (`autoReview`, instructions, models, budget); only identity fields, `enabled` and a known default branch change.
+ */
+export function ensureInstalledRepository(
+  ctx: MutationCtx,
+  repo: { githubRepoId: number; fullName: string; defaultBranch?: string },
+) {
+  const [owner = repo.fullName, name = repo.fullName] = repo.fullName.split("/");
+  const existing = ctx.db
+    .query("repositories")
+    .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", repo.githubRepoId))
+    .first();
+
+  if (existing) {
+    ctx.db.patch(existing._id, {
+      owner,
+      name,
+      fullName: repo.fullName.toLowerCase(),
+      enabled: true,
+      ...(repo.defaultBranch !== undefined ? { defaultBranch: repo.defaultBranch } : {}),
+      updatedAt: ctx.now,
+    });
+    return { repoId: existing._id, created: false };
+  }
+
+  const repoId = ctx.db.insert("repositories", {
+    githubRepoId: repo.githubRepoId,
+    owner,
+    name,
+    fullName: repo.fullName.toLowerCase(),
+    defaultBranch: repo.defaultBranch ?? REPO_DEFAULTS.defaultBranch,
+    enabled: true,
+    autoReview: REPO_DEFAULTS.autoReview,
+    timeBudgetSeconds: REPO_DEFAULTS.timeBudgetSeconds,
+    updatedAt: ctx.now,
+  });
+  return { repoId, created: true };
+}
+
+/** `installation(.created|_repositories.added)` on `org:<key>`: upserts the installed repositories (enabled). */
+export const syncInstalled = internalMutation({
+  args: { repositories: v.array(v.object({ githubRepoId: v.number(), fullName: v.string() })) },
+  handler: (ctx, { repositories }) => {
+    let created = 0;
+    for (const repo of repositories) {
+      if (ensureInstalledRepository(ctx, repo).created) created++;
+    }
+    return { upserted: repositories.length, created };
+  },
+});
+
+/** `installation.deleted` / `installation_repositories.removed` on `org:<key>`: disables (never deletes) rows. */
+export const disableByGithubIds = internalMutation({
+  args: { githubRepoIds: v.array(v.number()) },
+  handler: (ctx, { githubRepoIds }) => {
+    let disabled = 0;
+    for (const githubRepoId of githubRepoIds) {
+      const existing = ctx.db
+        .query("repositories")
+        .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", githubRepoId))
+        .first();
+      if (existing?.enabled) {
+        ctx.db.patch(existing._id, { enabled: false, updatedAt: ctx.now });
+        disabled++;
+      }
+    }
+    return { disabled };
   },
 });

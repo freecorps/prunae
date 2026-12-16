@@ -1,0 +1,548 @@
+import { SELF } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { signGitHubPayload } from "../src/github/signature.ts";
+import {
+  hasPrunaeMention,
+  isPrunaeBot,
+  parsePrunaeMention,
+  stripMarkdownCode,
+} from "../src/github/mentions.ts";
+
+const BASE = "http://prunae.test";
+const WEBHOOK_SECRET = "whsec_test_prunae";
+const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
+
+let deliverySeq = 0;
+
+async function deliver(event: string, payload: unknown, deliveryId = `wh-${Date.now()}-${++deliverySeq}`) {
+  const body = JSON.stringify(payload);
+  const res = await SELF.fetch(`${BASE}/webhooks/github`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-github-event": event,
+      "x-github-delivery": deliveryId,
+      "x-hub-signature-256": await signGitHubPayload(WEBHOOK_SECRET, body),
+    },
+    body,
+  });
+  return { status: res.status, body: (await res.json()) as any, deliveryId };
+}
+
+/** Reads a table of a shard through Ember's admin data API. */
+async function rows(shard: string, table: string): Promise<any[]> {
+  const url = `${BASE}/api/_ember/data/list?shard=${encodeURIComponent(shard)}&table=${table}&limit=200`;
+  const res = await SELF.fetch(url, { headers: ADMIN });
+  const body = (await res.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return body.value.page ?? body.value.rows ?? body.value;
+}
+
+/** Runs any (also internal) function on a shard through Ember's admin run API. */
+async function run(fn: string, args: unknown, shard: string): Promise<any> {
+  const res = await SELF.fetch(`${BASE}/api/_ember/run`, {
+    method: "POST",
+    headers: ADMIN,
+    body: JSON.stringify({ fn, args, shard }),
+  });
+  const body = (await res.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return body.value;
+}
+
+function account(login: string, type: "Organization" | "User" = "Organization") {
+  return { login, id: 9000, type };
+}
+
+function repo(id: number, fullName: string) {
+  return { id, node_id: `R_${id}`, name: fullName.split("/")[1], full_name: fullName, private: false };
+}
+
+function installationCreated(installationId: number, login: string, repos: ReturnType<typeof repo>[]) {
+  return {
+    action: "created",
+    installation: { id: installationId, account: account(login), suspended_at: null },
+    repositories: repos,
+    sender: { login: "hhs0001", type: "User" },
+  };
+}
+
+function pullRequestEvent(
+  action: string,
+  opts: {
+    installationId: number;
+    repoId: number;
+    fullName: string;
+    number: number;
+    headSha: string;
+    draft?: boolean;
+    author?: string;
+    sender?: string;
+  },
+) {
+  return {
+    action,
+    number: opts.number,
+    pull_request: {
+      number: opts.number,
+      title: `PR #${opts.number}`,
+      state: action === "closed" ? "closed" : "open",
+      draft: opts.draft ?? false,
+      user: { login: opts.author ?? "octocat", type: "User" },
+      head: { ref: "feature", sha: opts.headSha },
+      base: { ref: "main", sha: "base0000" },
+    },
+    repository: { ...repo(opts.repoId, opts.fullName), default_branch: "main" },
+    installation: { id: opts.installationId },
+    sender: { login: opts.sender ?? opts.author ?? "octocat", type: "User" },
+  };
+}
+
+describe("installation directory sync", () => {
+  it("installation.created + installation_repositories.added/removed sync global:main and org:<key>", async () => {
+    const created = await deliver(
+      "installation",
+      installationCreated(1001, "Acme-Corp", [repo(501, "Acme-Corp/api"), repo(502, "Acme-Corp/web")]),
+    );
+    expect(created.status).toBe(202);
+    expect(created.body.dispatch).toMatchObject({
+      kind: "installation",
+      action: "created",
+      orgShardKey: "acme-corp",
+      routed: 2,
+      repositoriesUpserted: 2,
+    });
+
+    const installations = (await rows("global:main", "installations")).filter((i) => i.githubInstallationId === 1001);
+    expect(installations).toHaveLength(1);
+    expect(installations[0]).toMatchObject({
+      accountLogin: "acme-corp",
+      accountType: "Organization",
+      orgShardKey: "acme-corp",
+      suspended: false,
+    });
+
+    let routes = (await rows("global:main", "repoDirectory")).filter((r) => r.githubInstallationId === 1001);
+    expect(routes.map((r) => r.fullName).sort()).toEqual(["acme-corp/api", "acme-corp/web"]);
+    expect(routes.every((r) => r.orgShardKey === "acme-corp")).toBe(true);
+
+    let repos = await rows("org:acme-corp", "repositories");
+    expect(repos.map((r) => r.fullName).sort()).toEqual(["acme-corp/api", "acme-corp/web"]);
+    expect(repos.every((r) => r.enabled && r.autoReview)).toBe(true);
+    expect(repos.find((r) => r.githubRepoId === 501)).toMatchObject({ owner: "Acme-Corp", name: "api" });
+
+    // Tenant rows never land on the global directory shard.
+    expect(await rows("global:main", "repositories")).toEqual([]);
+
+    const added = await deliver("installation_repositories", {
+      action: "added",
+      installation: { id: 1001, account: account("Acme-Corp") },
+      repository_selection: "selected",
+      repositories_added: [repo(503, "Acme-Corp/docs")],
+      repositories_removed: [],
+      sender: { login: "hhs0001", type: "User" },
+    });
+    expect(added.body.dispatch).toMatchObject({ kind: "installation", action: "added", repositoriesUpserted: 1 });
+
+    const removed = await deliver("installation_repositories", {
+      action: "removed",
+      installation: { id: 1001, account: account("Acme-Corp") },
+      repository_selection: "selected",
+      repositories_added: [],
+      repositories_removed: [repo(502, "Acme-Corp/web")],
+      sender: { login: "hhs0001", type: "User" },
+    });
+    expect(removed.body.dispatch).toMatchObject({ kind: "installation", action: "removed", repositoriesDisabled: 1 });
+
+    routes = (await rows("global:main", "repoDirectory")).filter((r) => r.githubInstallationId === 1001);
+    expect(routes.map((r) => r.fullName).sort()).toEqual(["acme-corp/api", "acme-corp/docs"]);
+
+    repos = await rows("org:acme-corp", "repositories");
+    expect(repos.map((r) => [r.fullName, r.enabled]).sort()).toEqual([
+      ["acme-corp/api", true],
+      ["acme-corp/docs", true],
+      ["acme-corp/web", false],
+    ]);
+  });
+
+  it("installation.suspend / unsuspend / deleted keep the directory and repositories in sync", async () => {
+    await deliver("installation", installationCreated(1002, "Globex", [repo(601, "Globex/core")]));
+
+    await deliver("installation", {
+      action: "suspend",
+      installation: { id: 1002, account: account("Globex"), suspended_at: "2026-12-01T00:00:00Z" },
+    });
+    let inst = (await rows("global:main", "installations")).find((i) => i.githubInstallationId === 1002);
+    expect(inst.suspended).toBe(true);
+
+    await deliver("installation", {
+      action: "unsuspend",
+      installation: { id: 1002, account: account("Globex"), suspended_at: null },
+    });
+    inst = (await rows("global:main", "installations")).find((i) => i.githubInstallationId === 1002);
+    expect(inst.suspended).toBe(false);
+
+    const deleted = await deliver("installation", {
+      action: "deleted",
+      installation: { id: 1002, account: account("Globex") },
+      repositories: [repo(601, "Globex/core")],
+    });
+    expect(deleted.body.dispatch).toMatchObject({ kind: "installation", orgShardKey: "globex", repositoriesDisabled: 1 });
+    expect((await rows("global:main", "installations")).some((i) => i.githubInstallationId === 1002)).toBe(false);
+    expect((await rows("global:main", "repoDirectory")).some((r) => r.githubInstallationId === 1002)).toBe(false);
+    const repos = await rows("org:globex", "repositories");
+    expect(repos).toHaveLength(1);
+    expect(repos[0].enabled).toBe(false);
+  });
+});
+
+describe("pull_request dispatch", () => {
+  const base = { installationId: 2001, repoId: 701, fullName: "Initech/tps", number: 7 };
+
+  it("enqueues reviews on the org shard, skipping drafts and duplicate head SHAs", async () => {
+    await deliver("installation", installationCreated(2001, "Initech", [repo(701, "Initech/tps")]));
+
+    const opened = await deliver("pull_request", pullRequestEvent("opened", { ...base, headSha: "head0001" }));
+    expect(opened.status).toBe(202);
+    expect(opened.body.dispatch).toMatchObject({
+      kind: "review",
+      orgShardKey: "initech",
+      prNumber: 7,
+      trigger: "opened",
+      status: "enqueued",
+    });
+    expect(opened.body.dispatch.reviewId).toBeTruthy();
+    expect(opened.body.dispatch.workflowId).toBeTruthy();
+
+    // Same head again (e.g. a reopened PR or a re-sent event): already reviewed / in flight.
+    const again = await deliver("pull_request", pullRequestEvent("synchronize", { ...base, headSha: "head0001" }));
+    expect(again.body.dispatch).toMatchObject({ kind: "review", status: "skipped", reason: "duplicate_head_sha" });
+
+    const pushed = await deliver("pull_request", pullRequestEvent("synchronize", { ...base, headSha: "head0002" }));
+    expect(pushed.body.dispatch).toMatchObject({ kind: "review", trigger: "synchronize", status: "enqueued" });
+
+    // Drafts are ignored on opened / synchronize, then reviewed when marked ready.
+    const draft = { ...base, number: 8, draft: true };
+    const draftOpened = await deliver("pull_request", pullRequestEvent("opened", { ...draft, headSha: "draft001" }));
+    expect(draftOpened.body.dispatch).toEqual({ kind: "ignored", reason: "draft" });
+    const draftPushed = await deliver("pull_request", pullRequestEvent("synchronize", { ...draft, headSha: "draft002" }));
+    expect(draftPushed.body.dispatch).toEqual({ kind: "ignored", reason: "draft" });
+    const ready = await deliver(
+      "pull_request",
+      pullRequestEvent("ready_for_review", { ...draft, draft: false, headSha: "draft002" }),
+    );
+    expect(ready.body.dispatch).toMatchObject({ kind: "review", prNumber: 8, trigger: "opened", status: "enqueued" });
+
+    const repoRow = (await rows("org:initech", "repositories")).find((r) => r.githubRepoId === 701);
+    const reviews = (await rows("org:initech", "reviews")).filter((r) => r.repoId === repoRow._id);
+    expect(reviews.map((r) => [r.prNumber, r.headSha, r.trigger]).sort()).toEqual([
+      [7, "head0001", "opened"],
+      [7, "head0002", "synchronize"],
+      [8, "draft002", "opened"],
+    ]);
+    expect(await rows("global:main", "reviews")).toEqual([]);
+
+    // Self-triggered events are ignored.
+    const bot = await deliver(
+      "pull_request",
+      pullRequestEvent("synchronize", { ...base, headSha: "head0003", sender: "Prunae[bot]" }),
+    );
+    expect(bot.body.dispatch).toEqual({ kind: "ignored", reason: "self_triggered" });
+
+    // Duplicate deliveries are acknowledged without dispatching again.
+    const replay = await deliver(
+      "pull_request",
+      pullRequestEvent("synchronize", { ...base, headSha: "head0004" }),
+      opened.deliveryId,
+    );
+    expect(replay.status).toBe(200);
+    expect(replay.body).toMatchObject({ accepted: true, duplicate: true });
+    expect(replay.body.dispatch).toBeUndefined();
+  });
+
+  it("skips suspended installations, disabled repositories, autoReview off and unknown repositories", async () => {
+    await deliver(
+      "installation",
+      installationCreated(2002, "Umbrella", [repo(801, "Umbrella/labs"), repo(802, "Umbrella/vault")]),
+    );
+    const pr = { installationId: 2002, repoId: 801, fullName: "Umbrella/labs", number: 1 };
+
+    // Disabled from the dashboard.
+    await run(
+      "repos:upsert",
+      { githubRepoId: 802, owner: "Umbrella", name: "vault", defaultBranch: "main", enabled: false, autoReview: true },
+      "org:umbrella",
+    );
+    const disabled = await deliver(
+      "pull_request",
+      pullRequestEvent("opened", { ...pr, repoId: 802, fullName: "Umbrella/vault", headSha: "v0000001" }),
+    );
+    expect(disabled.body.dispatch).toMatchObject({ kind: "review", status: "skipped", reason: "repo_disabled" });
+
+    // autoReview off: automatic triggers skip.
+    await run(
+      "repos:upsert",
+      { githubRepoId: 801, owner: "Umbrella", name: "labs", defaultBranch: "main", enabled: true, autoReview: false },
+      "org:umbrella",
+    );
+    const off = await deliver("pull_request", pullRequestEvent("opened", { ...pr, headSha: "l0000001" }));
+    expect(off.body.dispatch).toMatchObject({ kind: "review", status: "skipped", reason: "auto_review_off" });
+
+    // Suspended installation.
+    await run(
+      "repos:upsert",
+      { githubRepoId: 801, owner: "Umbrella", name: "labs", defaultBranch: "main", enabled: true, autoReview: true },
+      "org:umbrella",
+    );
+    await deliver("installation", {
+      action: "suspend",
+      installation: { id: 2002, account: account("Umbrella"), suspended_at: "2026-12-01T00:00:00Z" },
+    });
+    const suspended = await deliver("pull_request", pullRequestEvent("opened", { ...pr, headSha: "l0000002" }));
+    expect(suspended.body.dispatch).toMatchObject({
+      kind: "review",
+      orgShardKey: "umbrella",
+      status: "skipped",
+      reason: "installation_suspended",
+    });
+
+    const unknown = await deliver(
+      "pull_request",
+      pullRequestEvent("opened", { installationId: 9999, repoId: 999, fullName: "Nobody/x", number: 1, headSha: "x1" }),
+    );
+    expect(unknown.body.dispatch).toMatchObject({ kind: "review", status: "skipped", reason: "unknown_repository" });
+
+    const umbrellaReviews = await rows("org:umbrella", "reviews");
+    expect(umbrellaReviews).toEqual([]);
+  });
+
+  it("routes a repository missing from repoDirectory through its installation and cancels reviews on close", async () => {
+    await deliver("installation", installationCreated(2003, "Hooli", []));
+    const pr = { installationId: 2003, repoId: 901, fullName: "Hooli/nucleus", number: 3 };
+
+    const opened = await deliver("pull_request", pullRequestEvent("opened", { ...pr, headSha: "n0000001" }));
+    expect(opened.body.dispatch).toMatchObject({ kind: "review", orgShardKey: "hooli", status: "enqueued" });
+    const repos = await rows("org:hooli", "repositories");
+    expect(repos).toHaveLength(1);
+    expect(repos[0]).toMatchObject({ fullName: "hooli/nucleus", enabled: true, autoReview: true, defaultBranch: "main" });
+
+    const closed = await deliver("pull_request", pullRequestEvent("closed", { ...pr, headSha: "n0000001" }));
+    expect(closed.body.dispatch).toMatchObject({ kind: "pull_request_closed", orgShardKey: "hooli", prNumber: 3 });
+    expect(typeof closed.body.dispatch.canceled).toBe("number");
+  });
+});
+
+describe("comment dispatch", () => {
+  const installationId = 3001;
+  const repository = { ...repo(1101, "Wayne/batcave"), default_branch: "main" };
+
+  function issueComment(body: string, user = "bruce", extra: Record<string, unknown> = {}) {
+    return {
+      action: "created",
+      issue: { number: 12, title: "Gadgets", pull_request: { url: "https://api.github.com/repos/x/y/pulls/12" } },
+      comment: { id: Math.floor(Math.random() * 1e9), body, user: { login: user, type: "User" } },
+      repository,
+      installation: { id: installationId },
+      sender: { login: user, type: "User" },
+      ...extra,
+    };
+  }
+
+  function reviewComment(body: string, opts: { user?: string; inReplyToId?: number; headSha?: string } = {}) {
+    const user = opts.user ?? "bruce";
+    return {
+      action: "created",
+      comment: {
+        id: Math.floor(Math.random() * 1e9),
+        body,
+        path: "src/belt.ts",
+        user: { login: user, type: "User" },
+        ...(opts.inReplyToId !== undefined ? { in_reply_to_id: opts.inReplyToId } : {}),
+      },
+      pull_request: {
+        number: 12,
+        title: "Gadgets",
+        draft: false,
+        user: { login: "bruce", type: "User" },
+        head: { sha: opts.headSha ?? "w0000001" },
+        base: { sha: "wbase001" },
+      },
+      repository,
+      installation: { id: installationId },
+      sender: { login: user, type: "User" },
+    };
+  }
+
+  it("routes @prunae review, chat mentions and ignores bot comments, code and plain comments", async () => {
+    await deliver("installation", installationCreated(installationId, "Wayne", [repo(1101, "Wayne/batcave")]));
+
+    // Review comments carry the PR head: `@prunae review` enqueues a mention-triggered review.
+    const review = await deliver("pull_request_review_comment", reviewComment("@Prunae review please"));
+    expect(review.body.dispatch).toMatchObject({
+      kind: "review",
+      orgShardKey: "wayne",
+      prNumber: 12,
+      trigger: "mention",
+      status: "enqueued",
+    });
+    const reviews = await rows("org:wayne", "reviews");
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toMatchObject({ trigger: "mention", headSha: "w0000001", prNumber: 12 });
+
+    // Issue comments need the PR fetched from GitHub; without App credentials the request is recorded cleanly.
+    const fromConversation = await deliver("issue_comment", issueComment("hey @prunae review"));
+    expect(fromConversation.body.dispatch).toMatchObject({
+      kind: "review",
+      status: "skipped",
+      reason: "pr_metadata_unavailable",
+    });
+
+    const chat = await deliver("issue_comment", issueComment("@prunae why is `foo()` unsafe here?"));
+    expect(chat.status).toBe(202);
+    expect(chat.body.dispatch).toMatchObject({
+      kind: "chat",
+      seam: "chat:handleComment",
+      status: "deferred",
+      request: {
+        orgShardKey: "wayne",
+        githubInstallationId: installationId,
+        prNumber: 12,
+        source: "issue_comment",
+        trigger: "mention",
+        command: { kind: "chat", instruction: "why is unsafe here?" },
+        finding: null,
+      },
+    });
+
+    const ignore = await deliver("issue_comment", issueComment("@prunae ignore: generated code"));
+    expect(ignore.body.dispatch.request.command).toEqual({ kind: "ignore", reason: "generated code" });
+
+    const inCode = await deliver("issue_comment", issueComment("Run `@prunae review` or\n```\n@prunae review\n```"));
+    expect(inCode.body.dispatch).toEqual({ kind: "ignored", reason: "no_mention" });
+
+    const selfComment = await deliver("issue_comment", issueComment("@prunae review", "prunae[bot]"));
+    expect(selfComment.body.dispatch).toEqual({ kind: "ignored", reason: "self_triggered" });
+
+    const plainReply = await deliver("pull_request_review_comment", reviewComment("looks fine", { inReplyToId: 4242 }));
+    expect(plainReply.body.dispatch).toEqual({ kind: "ignored", reason: "no_mention" });
+
+    const issueOnly = await deliver("issue_comment", {
+      ...issueComment("@prunae review"),
+      issue: { number: 99, title: "Bug" },
+    });
+    expect(issueOnly.body.dispatch).toEqual({ kind: "ignored", reason: "not_a_pull_request" });
+
+    expect(await rows("org:wayne", "reviews")).toHaveLength(1);
+  });
+
+  it("routes replies in a prunae[bot] finding thread to the chat seam", async () => {
+    await deliver("installation", installationCreated(3002, "Stark", [repo(1201, "Stark/armor")]));
+    const opened = await deliver(
+      "pull_request",
+      pullRequestEvent("opened", { installationId: 3002, repoId: 1201, fullName: "Stark/armor", number: 5, headSha: "s1" }),
+    );
+    const { reviewId } = opened.body.dispatch;
+    const repoRow = (await rows("org:stark", "repositories"))[0];
+
+    // A posted Prunae finding whose inline comment id is 777.
+    await SELF.fetch(`${BASE}/api/_ember/data/insert`, {
+      method: "POST",
+      headers: ADMIN,
+      body: JSON.stringify({
+        shard: "org:stark",
+        table: "findings",
+        doc: {
+          reviewId,
+          repoId: repoRow._id,
+          prNumber: 5,
+          path: "src/repulsor.ts",
+          line: 10,
+          severity: "high",
+          category: "correctness",
+          confidence: 0.9,
+          title: "Unchecked power draw",
+          body: "…",
+          status: "posted",
+          githubCommentId: 777,
+          createdAt: Date.now(),
+        },
+      }),
+    }).then(async (res) => expect(((await res.json()) as any).ok).toBe(true));
+
+    const reply = await deliver("pull_request_review_comment", {
+      action: "created",
+      comment: { id: 778, in_reply_to_id: 777, body: "This is guarded upstream.", path: "src/repulsor.ts", user: { login: "tony" } },
+      pull_request: { number: 5, title: "Armor", user: { login: "tony" }, head: { sha: "s1" }, base: { sha: "b1" } },
+      repository: repo(1201, "Stark/armor"),
+      installation: { id: 3002 },
+      sender: { login: "tony" },
+    });
+    expect(reply.body.dispatch).toMatchObject({
+      kind: "chat",
+      status: "deferred",
+      request: {
+        source: "pull_request_review_comment",
+        trigger: "thread_reply",
+        command: { kind: "chat", instruction: "This is guarded upstream." },
+        comment: { id: 778, inReplyToId: 777, author: "tony", path: "src/repulsor.ts" },
+        finding: { reviewId },
+      },
+    });
+    expect(reply.body.dispatch.request.finding.findingId).toBeTruthy();
+  });
+});
+
+describe("@prunae mention parser", () => {
+  it("detects mentions case-insensitively on word boundaries", () => {
+    expect(hasPrunaeMention("@prunae help")).toBe(true);
+    expect(hasPrunaeMention("Hey @PRUNAE, thoughts?")).toBe(true);
+    expect(hasPrunaeMention("(@prunae)")).toBe(true);
+    expect(hasPrunaeMention("@prunae[bot] review")).toBe(true);
+    expect(hasPrunaeMention("mail me@prunae.dev")).toBe(false);
+    expect(hasPrunaeMention("@prunaebot review")).toBe(false);
+    expect(hasPrunaeMention("@prunae-dev review")).toBe(false);
+    expect(hasPrunaeMention("prunae review")).toBe(false);
+  });
+
+  it("ignores fenced code blocks, inline code and quoted replies", () => {
+    expect(hasPrunaeMention("```\n@prunae review\n```")).toBe(false);
+    expect(hasPrunaeMention("~~~ts\nconst x = '@prunae';\n~~~")).toBe(false);
+    expect(hasPrunaeMention("````\n```\n@prunae review\n```\n````")).toBe(false);
+    expect(hasPrunaeMention("```\nunclosed fence\n@prunae review")).toBe(false);
+    expect(hasPrunaeMention("use `@prunae review` to re-run")).toBe(false);
+    expect(hasPrunaeMention("use ``code with ` and @prunae`` here")).toBe(false);
+    expect(hasPrunaeMention("> @prunae review\n\nagreed")).toBe(false);
+    expect(hasPrunaeMention("```\ncode\n```\n@prunae review")).toBe(true);
+    expect(hasPrunaeMention("a stray ` backtick then @prunae review")).toBe(true);
+    expect(stripMarkdownCode("a `b` c")).toBe("a     c");
+  });
+
+  it("extracts review, ignore and chat commands", () => {
+    expect(parsePrunaeMention("@prunae review")).toEqual({ kind: "review" });
+    expect(parsePrunaeMention("@prunae: Review!")).toEqual({ kind: "review" });
+    expect(parsePrunaeMention("@prunae re-review")).toEqual({ kind: "review" });
+    expect(parsePrunaeMention("Could you @prunae review this?")).toEqual({ kind: "review" });
+    expect(parsePrunaeMention("@prunae ignore this file, it is generated")).toEqual({
+      kind: "ignore",
+      reason: "this file, it is generated",
+    });
+    expect(parsePrunaeMention("@prunae reviewers think otherwise")).toEqual({
+      kind: "chat",
+      instruction: "reviewers think otherwise",
+    });
+    expect(parsePrunaeMention("@prunae explain `parse()`\n```\n@prunae review\n```")).toEqual({
+      kind: "chat",
+      instruction: "explain",
+    });
+    expect(parsePrunaeMention("@prunae")).toEqual({ kind: "chat", instruction: "" });
+    expect(parsePrunaeMention("no mention here")).toBeNull();
+    expect(parsePrunaeMention("```\n@prunae review\n```")).toBeNull();
+  });
+
+  it("recognizes the prunae[bot] login case-insensitively", () => {
+    expect(isPrunaeBot("prunae[bot]")).toBe(true);
+    expect(isPrunaeBot("Prunae[Bot]")).toBe(true);
+    expect(isPrunaeBot("prunae")).toBe(false);
+    expect(isPrunaeBot(null)).toBe(false);
+  });
+});
