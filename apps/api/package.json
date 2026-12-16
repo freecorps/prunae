@@ -1,0 +1,33 @@
+{
+  "name": "@freecorps/prunae-api",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Prunae backend on Ember (Cloudflare Workers, SQLite Durable Objects, R2, Workflows, Workpool, Agent).",
+  "scripts": {
+    "codegen": "ember codegen",
+    "typecheck": "ember codegen && tsc -p tsconfig.json --noEmit",
+    "test": "ember codegen && tsc -p tsconfig.json --noEmit && vitest run",
+    "dev": "ember dev",
+    "deploy": "ember deploy --wait"
+  },
+  "dependencies": {
+    "@freecorps/ember-agent": "^0.11.0",
+    "@freecorps/ember-audit": "^0.11.0",
+    "@freecorps/ember-auth": "^0.11.0",
+    "@freecorps/ember-runtime": "^0.11.0",
+    "@freecorps/ember-server": "^0.11.0",
+    "@freecorps/ember-values": "^0.11.0",
+    "@freecorps/ember-webhooks": "^0.11.0",
+    "@freecorps/ember-workflows": "^0.11.0",
+    "@freecorps/ember-workpool": "^0.11.0",
+    "@freecorps/prunae-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.5.1",
+    "@cloudflare/workers-types": "^5.20261104.1",
+    "@freecorps/ember-cli": "^0.11.0",
+    "wrangler": "^4.157.0"
+  }
+}

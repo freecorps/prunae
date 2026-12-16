@@ -1,0 +1,23 @@
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { defineConfig } from "vitest/config";
+import { workerdSourceResolve } from "../../vitest.shared.mjs";
+
+export default defineConfig({
+  ...workerdSourceResolve,
+  plugins: [
+    cloudflareTest({
+      wrangler: { configPath: "./wrangler.test.jsonc" },
+      miniflare: {
+        bindings: {
+          EMBER_ADMIN_TOKEN: "admin-secret",
+          EMBER_PROJECT: "prunae",
+          EMBER_ENV: "test",
+          EMBER_PUBLIC_URL: "https://prunae.test",
+          GITHUB_APP_ID: "12345",
+          GITHUB_WEBHOOK_SECRET: "whsec_test_prunae",
+        },
+      },
+    }),
+  ],
+  test: { testTimeout: 20_000, hookTimeout: 20_000, fileParallelism: false },
+});

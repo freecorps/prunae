@@ -1,0 +1,23 @@
+import { defineApp, v } from "@freecorps/ember-server";
+import { workflows } from "@freecorps/ember-workflows";
+import { workpool } from "@freecorps/ember-workpool";
+import { agent } from "@freecorps/ember-agent";
+import { webhooks } from "@freecorps/ember-webhooks";
+import { audit } from "@freecorps/ember-audit";
+
+export default defineApp({
+  env: {
+    GITHUB_APP_ID: v.optional(v.string()),
+    GITHUB_APP_PRIVATE_KEY: v.optional(v.string()),
+    GITHUB_WEBHOOK_SECRET: v.optional(v.string()),
+    OPENAI_API_KEY: v.optional(v.string()),
+    ANTHROPIC_API_KEY: v.optional(v.string()),
+    OPENDESIGN_API_KEY: v.optional(v.string()),
+  },
+})
+  .use(workflows)
+  .use(workpool, { name: "llmPool" })
+  .use(workpool, { name: "githubPool" })
+  .use(agent, { config: { workersAi: false } })
+  .use(webhooks)
+  .use(audit, { config: { retainDays: 90 } });

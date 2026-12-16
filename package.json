@@ -1,0 +1,32 @@
+{
+  "name": "freecorps-prunae",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/freecorps/prunae.git"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "bun run --filter '@freecorps/prunae-api' dev",
+    "dev:web": "bun run --filter '@freecorps/prunae-web' dev",
+    "typecheck": "tsc -b packages/core/tsconfig.json && bun run --filter '@freecorps/prunae-api' typecheck && bun run --filter '@freecorps/prunae-web' typecheck",
+    "lint": "bun run --filter '@freecorps/prunae-web' check",
+    "test": "bun run --filter '@freecorps/prunae-core' test && bun run --filter '@freecorps/prunae-api' test && bun run --filter '@freecorps/prunae-web' test",
+    "build:web": "bun run --filter '@freecorps/prunae-web' build",
+    "check": "bun run typecheck && bun run lint && bun run test && bun run build:web"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

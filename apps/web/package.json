@@ -1,0 +1,36 @@
+{
+  "name": "@freecorps/prunae-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Reactive dashboard for Prunae (Vite+, React 19, Tailwind CSS, Ember React client).",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "check": "vp check",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@freecorps/ember-client": "^0.11.0",
+    "@freecorps/ember-react": "^0.11.0",
+    "lucide-react": "^0.552.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@freecorps/ember-server": "^0.11.0",
+    "@tailwindcss/vite": "^4.1.16",
+    "@testing-library/react": "^16.3.3",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "happy-dom": "^21.0.4",
+    "tailwindcss": "^4.1.16",
+    "typescript": "^5.9.3",
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+    "vite-plus": "1.4.0"
+  }
+}
