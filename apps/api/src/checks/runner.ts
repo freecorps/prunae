@@ -58,7 +58,9 @@ export interface PrunaeConfig {
   checks: NaturalLanguageCheck[];
   mergeGate: MergeGatePolicy;
   visual: VisualConfig | null;
-  /** Problems found while reading the file (the rest of it still applies). */
+  /** An unreadable policy or invalid document shape prevents gate evaluation. */
+  error?: string;
+  /** Individual entries may be invalid while the remaining checks still apply. */
   warnings: string[];
 }
 
@@ -74,7 +76,7 @@ function strings(value: YamlValue | undefined): string[] {
   return value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim());
 }
 
-/** Reads `.prunae.yaml`. A syntax error yields the default config plus a warning (the review never fails on it). */
+/** Reads `.prunae.yaml`. Syntax errors are distinct from recoverable check warnings. */
 export function parsePrunaeConfig(text: string | null | undefined): PrunaeConfig {
   const config = emptyConfig();
   if (!text || text.trim() === "") return config;
@@ -82,17 +84,17 @@ export function parsePrunaeConfig(text: string | null | undefined): PrunaeConfig
   try {
     root = parseYaml(text);
   } catch (error) {
-    config.warnings.push(error instanceof YamlError ? `.prunae.yaml: ${error.message}` : ".prunae.yaml could not be read");
+    config.error = error instanceof YamlError ? `.prunae.yaml: ${error.message}` : ".prunae.yaml could not be read";
     return config;
   }
   const doc = yamlObject(root);
   if (!doc) {
-    if (root !== null) config.warnings.push(".prunae.yaml: the top level must be a mapping");
+    if (root !== null) config.error = ".prunae.yaml: the top level must be a mapping";
     return config;
   }
 
   const checks = doc.checks;
-  if (checks !== undefined && checks !== null && !Array.isArray(checks)) config.warnings.push(".prunae.yaml: `checks` must be a list");
+  if (checks !== undefined && checks !== null && !Array.isArray(checks)) config.error = ".prunae.yaml: `checks` must be a list";
   const names = new Set<string>();
   (Array.isArray(checks) ? checks : []).forEach((item, k) => {
     const o = yamlObject(item);

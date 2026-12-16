@@ -22,6 +22,18 @@ it("requires a complete path before using absence as evidence", () => {
   expect(missingPaths("src/router.ts does not exist.")).toEqual(["src/router.ts"]);
 });
 
+it("corroborates root filenames and explicit extensionless paths without matching ordinary identifiers", () => {
+  expect(missingPaths("AuthService.ts does not exist. Dockerfile was not found.")).toEqual(["AuthService.ts", "Dockerfile"]);
+  expect(missingPaths("The file src/config is absent.")).toEqual(["src/config"]);
+  expect(missingPaths("The path `./config` is missing.")).toEqual(["config"]);
+  expect(missingPaths("The file .env is missing.")).toEqual([".env"]);
+  expect(missingPaths("The file v1.2/config is missing. ./build/Dockerfile does not exist.")).toEqual(["v1.2/config", "build/Dockerfile"]);
+  expect(missingPaths("See ./build/Dockerfile. It does not exist.")).toEqual([]);
+  expect(missingPaths("The property `user.name` is missing.")).toEqual([]);
+  expect(missingPaths("The symbol status is absent.")).toEqual([]);
+  expect(missingPaths("The file src/../config is missing.")).toEqual([]);
+});
+
 it("invalidates reuse on any change to context, policy or indentation", async () => {
   const digest = (ctx: string, model = "v1", diff = "+ a") => inputDigest(diff, ctx, [model]);
   const key = await digest("test");

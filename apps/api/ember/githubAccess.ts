@@ -53,7 +53,7 @@ export async function githubForRepo(ctx: ActionCtx, repo: Doc<"repositories">): 
 
 /**
  * The repository's `.prunae.yaml` (or `.yml`) at `sha`, read through the R2 snapshot cache (the tree first, so an
- * absent file costs no GitHub read). Any failure yields the default config with a warning.
+ * absent file costs no GitHub read). Read failures are reported separately from a confirmed absent file.
  */
 export async function loadPrunaeConfig(
   bucket: Bucket | null,
@@ -61,7 +61,7 @@ export async function loadPrunaeConfig(
   repo: Pick<Doc<"repositories">, "owner" | "name">,
   sha: string,
 ): Promise<PrunaeConfig> {
-  if (!bucket || !github) return { ...emptyConfig(), warnings: ["Policy source unavailable"] };
+  if (!bucket || !github) return { ...emptyConfig(), error: "Policy source unavailable" };
   try {
     const cache = new SnapshotCache({
       bucket,
@@ -82,8 +82,6 @@ export async function loadPrunaeConfig(
     }
     return emptyConfig();
   } catch (error) {
-    const config = emptyConfig();
-    config.warnings.push(`.prunae.yaml not read: ${describeError(error)}`);
-    return config;
+    return { ...emptyConfig(), error: `.prunae.yaml not read: ${describeError(error)}` };
   }
 }
