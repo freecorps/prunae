@@ -840,14 +840,19 @@ export const reviewPart = internalAction({
           !record.coverage.unknown && !record.coverage.missing.length;
         const pack = record.parts.find(p => p.partIndex === partIndex)?.context;
         const eligible = full && pack?.ok && !pack.diagnostics?.warnings.length && !pack.diagnostics?.truncatedSections.length;
-        const key = eligible ? await inputDigest(input.diff, input.context, [
-          PART_SYSTEM_PROMPT, "focus-v2", record.pr.baseSha, models.endpoint._id, models.endpoint.baseUrl, models.review,
+        // Bind each read to the head that produced it. On rebase, compare today's inputs
+        // against that exact prior head, allowing only the generated revision label to change.
+        const keyForHead = (sourceHead: string) => inputDigest(input.diff, input.context, [
+          PART_SYSTEM_PROMPT, "focus-v3", sourceHead, record.pr.baseSha,
+          models.endpoint._id, models.endpoint.provider, models.endpoint.baseUrl, models.review,
           models.reviewReasoning, record.pr.title, record.pr.description, record.pr.author,
           input.files, input.partIndex, input.totalParts,
-        ]) : null;
-        const prior = context.review.trigger === "synchronize" && context.review.priorReviewId;
+        ]);
+        const { trigger, priorReviewId, priorHeadSha } = context.review;
         const cacheKey = (id: string) => `${traceBase(org, id)}/clean/${partIndex}.json`;
-        const match = key && prior && await getJson<string>(bucket, cacheKey(prior)).catch(() => null) === key;
+        const cached = eligible && trigger === "synchronize" && priorReviewId && priorHeadSha
+          ? await getJson<string>(bucket, cacheKey(priorReviewId)).catch(() => null) : null;
+        const match = cached !== null && priorHeadSha !== undefined && cached === await keyForHead(priorHeadSha);
         outcome = match ? {
           partIndex, status: "completed", path: "reused", lookupCalls: 0, findings: [], hedged: false,
           degraded: false, durationMs: now() - started, warnings: [], calls: [], lookups: [],
@@ -875,9 +880,9 @@ export const reviewPart = internalAction({
           },
         );
         // Mint a key only for an actual model read. Never propagate hits across generations.
-        if (key && outcome.path === "one_turn" && outcome.status === "completed" && !outcome.degraded && !outcome.warnings.length &&
+        if (eligible && outcome.path === "one_turn" && outcome.status === "completed" && !outcome.degraded && !outcome.warnings.length &&
             !outcome.findings.length && !outcome.lookupCalls) {
-          await putJson(bucket, cacheKey(reviewId), key, false).catch(() => undefined);
+          await putJson(bucket, cacheKey(reviewId), await keyForHead(record.pr.headSha), false).catch(() => undefined);
         }
       }
     } catch (error) {

@@ -618,6 +618,26 @@ describe("incremental follow-up reviews", () => {
     expect(trace.prepare.imports).toEqual({ "src/billing/invoice.ts": ["src/billing/tax.ts"] });
   });
 
+  it("rejects a clean entry from the wrong revision even with identical review content", async () => {
+    const shard = "org:wrong-cache-head";
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: INVOICE_DIFF, [H3]: INVOICE_DIFF },
+      compares: { [`${H2}...${H3}`]: { status: "diverged" } } };
+    const { llm } = await setup(shard, repo, () => submit([]));
+    const cleanKey = (id: string) => `traces/wrong-cache-head/${id}/clean/0.json`;
+    const first = await push(shard, H1, "opened");
+    await waitForReview(shard, first.reviewId);
+    repo.head = H2;
+    const second = await push(shard, H2, "opened");
+    await waitForReview(shard, second.reviewId);
+    const stale = await r2Json(cleanKey(first.reviewId));
+    expect(await r2Json(cleanKey(second.reviewId))).not.toBe(stale);
+    await env.EMBER_FILES.put(cleanKey(second.reviewId), JSON.stringify(stale));
+    repo.head = H3;
+    const last = await waitForReview(shard, (await push(shard, H3, "synchronize")).reviewId);
+    expect(last.review.priorHeadSha).toBe(H2);
+    expect(llm.parts()).toHaveLength(3);
+  });
+
   it("a force-push falls back cleanly to the full PR diff", async () => {
     const shard = "org:incremental-force";
     const repo: FakeRepo = {
