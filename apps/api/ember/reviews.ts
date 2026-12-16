@@ -285,15 +285,18 @@ export const enqueueFromWebhook = internalMutation({
       .withIndex("by_repo_sha", (q) => q.eq("repoId", repoId).eq("headSha", pr.headSha))
       .collect();
     const blocking = sameHead.find(
-      (r) => ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed")),
+      (r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha &&
+        (ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed"))),
     );
     if (blocking) return { status: "skipped", reason: "duplicate_head_sha", repoId, reviewId: blocking._id };
 
     if (pr.trigger !== "synchronize") {
       const previous = rest ? sameHead.filter((r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha && r.status === "completed")
         .sort((a,b) => b.startedAt - a.startedAt)[0] : null;
+      // A pending set is valid only on the same PR, head, base and comparison interval.
       const resumeFrom = previous?.verdict === "partial" ? previous._id : null;
-      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId, ...(resumeFrom ? { resumeFrom } : {}) }) };
+      const priorHeadSha = resumeFrom && previous?.diffMode === "incremental" ? previous.priorHeadSha : null;
+      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId, ...(resumeFrom ? { resumeFrom } : {}), ...(priorHeadSha ? { priorHeadSha } : {}) }) };
     }
 
     const ofPr = ctx.db

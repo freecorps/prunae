@@ -510,12 +510,17 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   });
 
   const files = parseUnifiedDiff(diff);
-  if (!incremental) expected = await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
+  if (!incremental) {
+    expected = await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
+    if (!expected) warnings.push("GitHub file manifest unavailable. Coverage is unknown.");
+  }
   const coverage = reconcileCoverage(files, expected, incremental ? expected?.length ?? 0 : pull.changedFiles, runtime.filter);
   if ((incremental && (expected?.length ?? 0) >= 300) || pull.head.sha !== review.headSha) coverage.unknown = true;
+  // Recompute missing patches from the fresh response. Recovered patches can now join failed parts.
   const pending = new Set(coverage.missing);
   let retry: string[] | null = null;
-  if (review.resumeFrom) {
+  // If compare fell back to the whole PR, a delta-only pending list cannot limit coverage.
+  if (review.resumeFrom && (!review.priorHeadSha || incremental)) {
     retry = await getJson<string[]>(bucket, `${traceBase(org, review.resumeFrom)}/pending.json`).catch(() => null);
   }
 
@@ -600,8 +605,8 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
       if (built.ok) {
         const text = renderContextPack(built.value);
         const summary: ContextPackSummary = { ok: true, tokens: built.value.diagnostics.budgetUsed, timedOut: false, diagnostics: built.value.diagnostics };
-        const shown = new Set(built.value.sections.flatMap(s => s.blocks.filter(b => b.kind === "learned_rule").map(b => b.title)));
-        return { text, summary, rules: (partRules[i] ?? []).filter(r => shown.has(r.rule)).map(r => r.id) };
+        const shown = new Set(built.value.sections.flatMap(s => s.blocks.flatMap(b => b.ruleId ? [b.ruleId] : [])));
+        return { text, summary, rules: (partRules[i] ?? []).filter(r => shown.has(r.id)).map(r => r.id) };
       }
       return { text: "", summary: { ok: false, tokens: 0, timedOut: built.timedOut, error: built.error } satisfies ContextPackSummary };
     }),
@@ -810,7 +815,9 @@ export const reviewPart = internalAction({
         if (!input) throw new Error(`part ${partIndex} input missing from R2`);
         files = input.files;
         const shown = record.parts.find(p => p.partIndex === partIndex)?.learnedRules ?? [];
-        for (const r of context.learnedRules) if (shown.includes(r._id)) ruleIds.set(r.rule, r._id);
+        // An identical rule text in two scopes cannot be attributed to one of them.
+        const rendered = context.learnedRules.filter(r => shown.includes(r._id));
+        for (const r of rendered) if (!rendered.some(other => other._id !== r._id && other.rule === r.rule)) ruleIds.set(r.rule, r._id);
         await ctx.runMutation(internal.reviews.markPartRunning, { reviewId, partIndex });
 
         let source: SnapshotSource;
@@ -1289,7 +1296,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const failedFiles = new Set(inputs.parts.filter((p) => p.status === "failed").flatMap((p) => p.files));
   for (const path of prepared?.coverage?.missing ?? []) failedFiles.add(path);
   const unknown = !prepared || prepared.coverage?.unknown;
-  if (!unknown && failedFiles.size && !critiqued.ungraded && !prepared?.incremental) {
+  if (!unknown && failedFiles.size && !critiqued.ungraded) {
     await putJson(bucket, `${traceBase(org, reviewId)}/pending.json`, [...failedFiles]);
   }
   const findings: PublishFinding[] = inputs.findings.filter((f) => f.critiqueGrade !== undefined).map((f) => {
@@ -1378,7 +1385,10 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
       review.baseSha, review.headSha, review.githubCheckRunId).catch(() => false);
     if (!safe) {
       publication.event = "COMMENT";
-      publication.body += "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+      const notice = "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+      publication.body += notice;
+      publication.fallbackBody += notice;
+      publication.checkRun.summary += notice;
     }
   }
   if ((await loadContext(ctx, reviewId))?.review.status === "canceled") {
@@ -1696,12 +1706,12 @@ export const closeCheck = internalAction({
     const context = await loadContext(ctx, reviewId);
     if (!context?.review.githubCheckRunId) return null;
     const { repo, review } = context;
-    const github = await githubFor(ctx, repo);
-    await github.updateCheckRun?.(repo.owner, repo.name, context.review.githubCheckRunId, {
+    const github = await githubFor(ctx, repo).catch(() => null);
+    await github?.updateCheckRun?.(repo.owner, repo.name, context.review.githubCheckRunId, {
       status: "completed", conclusion: "neutral", completedAt: new Date().toISOString(),
       output: { title: review.status === "completed" ? "No eligible files" : "Review " + review.status,
         summary: "No approval was issued. Use @prunae review to request a full review." },
-    });
+    }).catch(() => console.warn("prunae: could not close the check for review", reviewId));
     return null;
   },
 });
