@@ -42,6 +42,27 @@ components freshly using Ember and FreeCorps conventions.
 - **Strict TypeScript:** `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`.
   Always omit optional object properties instead of passing `undefined`.
 
+## Web UI & Design Engineering (`apps/web`)
+
+- **Aesthetic:** Linear-inspired high-craft precision UI — dark mode first (with clean light mode), crisp monochrome
+  surface hierarchy, 1px hairline borders, Geist + Geist Mono with `tabular-nums` for tokens/costs/durations, subtle
+  warm ember accents (`--ember`), keyboard-first navigation (`cmdk` command palette, shortcuts), restrained tactile
+  micro-interactions.
+- **Component kit:**
+  - `apps/web/src/components/ui/` — shadcn/ui (`new-york` style, Radix UI, Tailwind v4, `sonner`, `cmdk`). Add new
+    primitives with `bunx shadcn@latest add <name> -y` (move from `apps/web/@/components/ui` into `src/components/ui`
+    if the CLI creates a literal `@/` folder).
+  - `apps/web/src/components/ai-elements/` — Vercel AI Elements (`shimmer`, `reasoning`, `chain-of-thought`, `tool`,
+    `code-block`, `conversation`, `message`, `sources`, `suggestion`, `task`) ready to customize for live PR review
+    stages, reasoning traces, tool lookups, diff evidence, and `@prunae` chat.
+  - `motion` (`motion/react`) for spring/layout transitions and `recharts` for cost/allowance/quality charts.
+- **Installed skills (`.claude/skills/`):** Emil Kowalski's design-engineering & animation skills (`emil-design-eng`,
+  `animate`, `choreograph`, `review-animations`, `animation-performance`, `animation-vocabulary`, `ask-sonner`,
+  `break-ui`, `find-animation-opportunities`, `gestures`, `improve-animations`, `pick-ui-library`, `prototype`,
+  `remove-animations`). Read and apply `emil-design-eng`, `animate`, and `animation-performance` before building or
+  polishing UI views — animations must feel purposeful, crisp (<250ms UI transitions, compositor-only properties), and
+  respect `prefers-reduced-motion`.
+
 ## Verification commands
 
 Before opening or updating a PR, run from the repository root:

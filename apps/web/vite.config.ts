@@ -33,10 +33,10 @@ export default defineConfig({
   },
   fmt: {
     printWidth: 120,
-    ignorePatterns: ["dist/**"],
+    ignorePatterns: ["dist/**", "src/components/ui/**", "src/components/ai-elements/**"],
   },
   lint: {
-    ignorePatterns: ["dist/**", "public/**"],
+    ignorePatterns: ["dist/**", "public/**", "src/components/ui/**", "src/components/ai-elements/**"],
     plugins: ["react", "typescript", "oxc", "jsx-a11y"],
     rules: {
       "react/rules-of-hooks": "error",
