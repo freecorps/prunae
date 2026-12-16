@@ -9,6 +9,7 @@ import {
   keepAfterCritique,
   parseCritiqueGrades,
   planCritiqueBatches,
+  replacementLine,
   type CritiqueDraft,
 } from "../src/review/critique.ts";
 import { matchCommentIds, planPublication } from "../src/review/publish.ts";
@@ -480,6 +481,22 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("critique → publish workflow", () => {
+  it("keeps distinct grades from split calls and withholds the disputed ID", async () => {
+    const shard = "org:critique-split";
+    const { reviewId } = await startReview(shard, INVOICE_DIFF, 60, {}, call => {
+      if (call.kind === "turn1") return submit([F.high, F.logIgnored]);
+      const items = critiqueItems(call.user);
+      const id = (title: string) => items.find(i => i.title === title)!.id;
+      return toolCalls([
+        { name: "submit_grades", args: { grades: [{ id: id(F.high.title), grade: "proven" }] } },
+        { name: "submit_grades", args: { grades: [{ id: id(F.high.title), grade: "dismissed" }, { id: id(F.logIgnored.title), grade: "proven" }] } },
+      ]);
+    });
+    const { review, findings } = await waitForReview(shard, reviewId);
+    expect(review).toMatchObject({ verdict: "partial", findingsPosted: 1 });
+    expect(findings.find((f: any) => f.title === F.logIgnored.title).status).toBe("posted");
+  });
+
   it("prepare → reviewing → critiquing → publishing → completed: grades, drops, dedupes, groups, caps and posts", async () => {
     const shard = "org:critique-publish";
     const { reviewId, github, llm } = await startReview(
@@ -674,6 +691,18 @@ describe("critique → publish workflow", () => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("critique and publication building blocks", () => {
+  it("pairs the actual replacement within a hunk and refuses ambiguous blocks", () => {
+    const diff = [
+      "diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts", "@@ -1,6 +1,7 @@",
+      "-a", "+b", " unchanged", "-c", "-d", "+e", "+  f", " separator", "-g", "+h", "+i", "",
+    ].join("\n");
+    const file = parseUnifiedDiff(diff)[0]!;
+    expect(replacementLine(file, 1)).toEqual({ line: 1, content: "b" });
+    expect(replacementLine(file, 2)).toBeNull();
+    expect(replacementLine(file, 4)).toEqual({ line: 4, content: "  f" });
+    expect(replacementLine(file, 6)).toBeNull();
+  });
+
   it("parses grades strictly: unknown ids and grades are skipped, duplicate grades are withheld", () => {
     const ids = new Set(["F1", "F2", "F3"]);
     const parsed = parseCritiqueGrades(

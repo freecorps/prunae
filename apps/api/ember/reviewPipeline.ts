@@ -67,6 +67,7 @@ import type { ReasoningLevel } from "../src/llm/types.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings, type ReviewBudgetPlan } from "../src/review/budget.ts";
 import {
   hunkExcerpt,
+  replacementLine,
   keepAfterCritique,
   lookupResultsFromCalls,
   runCritique,
@@ -512,12 +513,17 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   });
 
   const files = parseUnifiedDiff(diff);
-  if (!incremental) expected = await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
+  if (!incremental) {
+    expected = await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
+    if (!expected) warnings.push("GitHub file manifest unavailable. Coverage is unknown.");
+  }
   const coverage = reconcileCoverage(files, expected, incremental ? expected?.length ?? 0 : pull.changedFiles, runtime.filter);
   if ((incremental && (expected?.length ?? 0) >= 300) || pull.head.sha !== review.headSha) coverage.unknown = true;
+  // Recompute missing patches from the fresh response. Recovered patches can now join failed parts.
   const pending = new Set(coverage.missing);
   let retry: string[] | null = null;
-  if (review.resumeFrom) {
+  // If compare fell back to the whole PR, a delta-only pending list cannot limit coverage.
+  if (review.resumeFrom && (!review.priorHeadSha || incremental)) {
     retry = await getJson<string[]>(bucket, `${traceBase(org, review.resumeFrom)}/pending.json`).catch(() => null);
   }
 
@@ -602,8 +608,8 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
       if (built.ok) {
         const text = renderContextPack(built.value);
         const summary: ContextPackSummary = { ok: true, tokens: built.value.diagnostics.budgetUsed, timedOut: false, diagnostics: built.value.diagnostics };
-        const shown = new Set(built.value.sections.flatMap(s => s.blocks.filter(b => b.kind === "learned_rule").map(b => b.title)));
-        return { text, summary, rules: (partRules[i] ?? []).filter(r => shown.has(r.rule)).map(r => r.id) };
+        const shown = new Set(built.value.sections.flatMap(s => s.blocks.flatMap(b => b.ruleId ? [b.ruleId] : [])));
+        return { text, summary, rules: (partRules[i] ?? []).filter(r => shown.has(r.id)).map(r => r.id) };
       }
       return { text: "", summary: { ok: false, tokens: 0, timedOut: built.timedOut, error: built.error } satisfies ContextPackSummary };
     }),
@@ -812,7 +818,9 @@ export const reviewPart = internalAction({
         if (!input) throw new Error(`part ${partIndex} input missing from R2`);
         files = input.files;
         const shown = record.parts.find(p => p.partIndex === partIndex)?.learnedRules ?? [];
-        for (const r of context.learnedRules) if (shown.includes(r._id)) ruleIds.set(r.rule, r._id);
+        // An identical rule text in two scopes cannot be attributed to one of them.
+        const rendered = context.learnedRules.filter(r => shown.includes(r._id));
+        for (const r of rendered) if (!rendered.some(other => other._id !== r._id && other.rule === r.rule)) ruleIds.set(r.rule, r._id);
         await ctx.runMutation(internal.reviews.markPartRunning, { reviewId, partIndex });
 
         let source: SnapshotSource;
@@ -829,7 +837,7 @@ export const reviewPart = internalAction({
         const pack = record.parts.find(p => p.partIndex === partIndex)?.context;
         const eligible = full && pack?.ok && !pack.diagnostics?.warnings.length && !pack.diagnostics?.truncatedSections.length;
         const key = eligible ? await inputDigest(input.diff, input.context, [
-          PART_SYSTEM_PROMPT, "focus-v1", models.endpoint._id, models.endpoint.baseUrl, models.review,
+          PART_SYSTEM_PROMPT, "focus-v2", record.pr.baseSha, models.endpoint._id, models.endpoint.baseUrl, models.review,
           models.reviewReasoning, record.pr.title, record.pr.description, record.pr.author,
           input.files, input.partIndex, input.totalParts,
         ]) : null;
@@ -862,7 +870,8 @@ export const reviewPart = internalAction({
             ...(runtime.sleep ? { sleep: runtime.sleep } : {}),
           },
         );
-        if (key && (outcome.path === "one_turn" || outcome.path === "reused") && !outcome.warnings.length &&
+        // Mint a key only for an actual model read. Never propagate hits across generations.
+        if (key && outcome.path === "one_turn" && outcome.status === "completed" && !outcome.degraded && !outcome.warnings.length &&
             !outcome.findings.length && !outcome.lookupCalls) {
           await putJson(bucket, cacheKey(reviewId), key, false).catch(() => undefined);
         }
@@ -1130,10 +1139,9 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const rechecks = previous.flatMap(f => {
     const file = diffFiles.get(f.path);
     if (!file || file.status !== "modified" || drafts.some(d => d.path === f.path)) return [];
-    const hunk = file.hunks.find(h => h.lines.some(l => l.kind === "del" && l.oldLine === f.line));
-    const added = hunk?.lines.filter(l => l.kind === "add" && l.newLine && l.content.trim()) ?? [];
-    const line = added[0]?.newLine;
-    return line ? [{ f, line, added }] : [];
+    if (f.endLine !== undefined && f.endLine !== f.line) return [];
+    const replacement = replacementLine(file, f.line);
+    return replacement ? [{ f, ...replacement }] : [];
   }).slice(0, 3);
   if (!drafts.length && !rechecks.length) return emptyCritique(0);
 
@@ -1152,8 +1160,10 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
 
   // Head-side excerpts (R2 snapshot cache first, GitHub on a miss), bounded so a slow source never eats the critique.
   let source: SnapshotSource;
+  let github: ReviewGitHub | null = null;
   try {
-    source = toSnapshotSource(await githubFor(ctx, context.repo));
+    github = await githubFor(ctx, context.repo);
+    source = toSnapshotSource(github);
   } catch (error) {
     source = unavailableSource(describe(error));
   }
@@ -1198,16 +1208,17 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     };
   });
 
+  const notices: string[] = [];
   for (const { f, line } of rechecks) {
     const text = texts.get(f.path);
-    if (!text) continue;
+    if (!text) { notices.push("Kept a previous finding open because its head file was unavailable."); continue; }
     items.push({
       recheck: true,
       draft: { id: f._id, path: f.path, line, severity: f.severity, category: f.category, confidence: f.confidence, title: f.title, body: f.body },
       material: { hunk: hunkExcerpt(diffFiles.get(f.path), line, undefined), surrounding: surroundingExcerpt(text, line, undefined), lookups: "" },
     });
   }
-  if (!items.length) return emptyCritique(0);
+  if (!items.length) return emptyCritique(0, notices);
   const outcome: CritiqueOutcome = await runCritique(record.pr, items, {
     complete: completer(ctx, models.critiqueEndpoint, reviewId),
     budget,
@@ -1219,18 +1230,19 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
   });
 
-  const fixed = rechecks.filter(({ f, line, added }) => {
+  outcome.notices.push(...notices);
+  const fixed = rechecks.filter(({ f, line, content }) => {
     const grade = outcome.grades[f._id];
-    const at = grade?.fixedLine;
-    if (grade?.grade !== "dismissed" || !grade.reason || !at || at < line || at > line + 6) return false;
+    if (!grade || grade.grade !== "dismissed" || !grade.reason || grade.fixedLine !== line) return false;
+    // Unified diffs and fixedLine are one-based. Only normalize CRLF, since indentation can be semantic.
+    const at = line;
     const code = texts.get(f.path)?.split(/\r?\n/)[at - 1];
-    return added.some(l => l.newLine === at && l.content === code);
+    return content === code;
   });
   if (fixed.length) {
-    const github = await githubFor(ctx, context.repo).catch(() => null);
     const { owner, name } = context.repo;
     const pr = await github?.getPullRequest(owner, name, context.review.prNumber).catch(() => null);
-    if (pr?.head.sha === context.review.headSha) {
+    if (pr?.state === "open" && pr.head.sha === context.review.headSha && pr.base.sha === context.review.baseSha) {
       const closed = await ctx.runMutation(internal.reviews.resolveRechecked, { reviewId, ids: fixed.map(r => r.f._id) });
       if (closed.length && github?.listReviewThreads && github.resolveReviewThread) {
         const threads = await github.listReviewThreads(owner, name, context.review.prNumber).catch(() => []);
@@ -1252,7 +1264,8 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
       outcome.ungradedIds.push(d._id);
       outcome.notices.push("An absence claim could not be checked against the head tree.");
     }
-    return { findingId: d._id, grade, keep: keepAfterCritique(d.confidence, grade, policy) };
+    return { findingId: d._id, grade, keep: keepAfterCritique(d.confidence, grade, policy),
+      explanation: unknown ? "Incomplete head tree; file absence unverified" : disproved ? "The head tree contains the cited file" : undefined };
   });
   await ctx.runMutation(internal.reviews.recordCritique, {
     reviewId,
@@ -1264,7 +1277,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
       version: 1,
       reviewId,
       policy,
-      decisions: decisions.map((r) => ({ ...r, reason: r.grade !== outcome.grades[r.findingId]?.grade ? "Head tree check overrode the absence claim" : outcome.grades[r.findingId]?.reason })),
+      decisions: decisions.map((r) => ({ ...r, reason: r.explanation ?? outcome.grades[r.findingId]?.reason })),
       outcome,
     });
   } catch (error) {
@@ -1369,7 +1382,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const failedFiles = new Set(inputs.parts.filter((p) => p.status === "failed").flatMap((p) => p.files));
   for (const path of prepared?.coverage?.missing ?? []) failedFiles.add(path);
   const unknown = !prepared || prepared.coverage?.unknown;
-  if (!unknown && failedFiles.size && !critiqued.ungraded && !prepared?.incremental) {
+  if (!unknown && failedFiles.size && !critiqued.ungraded) {
     await putJson(bucket, `${traceBase(org, reviewId)}/pending.json`, [...failedFiles]);
   }
   const findings: PublishFinding[] = inputs.findings.filter((f) => f.critiqueGrade !== undefined).map((f) => {

@@ -285,15 +285,18 @@ export const enqueueFromWebhook = internalMutation({
       .withIndex("by_repo_sha", (q) => q.eq("repoId", repoId).eq("headSha", pr.headSha))
       .collect();
     const blocking = sameHead.find(
-      (r) => ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed")),
+      (r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha &&
+        (ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed"))),
     );
     if (blocking) return { status: "skipped", reason: "duplicate_head_sha", repoId, reviewId: blocking._id };
 
     if (pr.trigger !== "synchronize") {
       const previous = rest ? sameHead.filter((r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha && r.status === "completed")
         .sort((a,b) => b.startedAt - a.startedAt)[0] : null;
+      // A pending set is valid only on the same PR, head, base and comparison interval.
       const resumeFrom = previous?.verdict === "partial" ? previous._id : null;
-      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId, ...(resumeFrom ? { resumeFrom } : {}) }) };
+      const priorHeadSha = resumeFrom && previous?.diffMode === "incremental" ? previous.priorHeadSha : null;
+      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId, ...(resumeFrom ? { resumeFrom } : {}), ...(priorHeadSha ? { priorHeadSha } : {}) }) };
     }
 
     const ofPr = ctx.db
@@ -304,9 +307,9 @@ export const enqueueFromWebhook = internalMutation({
       .filter((r) => r.status === "completed" && r.headSha !== pr.headSha)
       .sort((a, b) => (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt) || b.startedAt - a.startedAt)[0];
     // Never use partial coverage as a baseline, even if the next push touches different files.
-    const prior = latest?.verdict !== "partial" && !latest?.error ? latest : undefined;
+    const prior = latest?.baseSha === pr.baseSha && latest.verdict && latest.verdict !== "partial" && !latest.error ? latest : undefined;
     // Superseded first: the older heads' workflows stop before the new review starts.
-    const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && r.headSha !== pr.headSha);
+    const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && (r.headSha !== pr.headSha || r.baseSha !== pr.baseSha));
     for (const review of superseded) {
       if (review.workflowId) workflow.cancel(ctx, review.workflowId);
       if (review.githubCheckRunId) ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId: review._id });
@@ -320,7 +323,7 @@ export const enqueueFromWebhook = internalMutation({
       ...pr,
       repoId,
       ...(prior ? { priorReviewId: prior._id } : {}),
-      ...(prior && prior.baseSha === pr.baseSha ? { priorHeadSha: prior.headSha } : {}),
+      ...(prior ? { priorHeadSha: prior.headSha } : {}),
     });
     for (const review of superseded) ctx.db.patch(review._id, { supersededBy: started.reviewId });
     return {
@@ -779,16 +782,25 @@ export const resolveRechecked = internalMutation({
   handler: (ctx, { reviewId, ids }) => {
     const review = ctx.db.get(reviewId);
     if (!review?.priorReviewId || review.status !== "critiquing" || review.diffMode !== "incremental") return [];
-    const closed: number[] = [];
+    // Snapshot the whole PR before patching so a second finding in the same thread
+    // keeps it open even when it came from a different review.
+    const open = ctx.db.query("findings").withIndex("by_repo_pr", q => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
+      .collect().filter(f => f.status === "posted");
+    const closed = new Set<Id<"findings">>();
     for (const id of ids.slice(0, 3)) {
       const finding = ctx.db.get(id);
       if (finding?.status !== "posted" || finding.reviewId !== review.priorReviewId || finding.repoId !== review.repoId || finding.prNumber !== review.prNumber) continue;
       ctx.db.patch(id, { status: "resolved", verification: "fixed", resolvedAt: ctx.now });
-      if (finding.githubCommentId !== undefined) closed.push(finding.githubCommentId);
+      closed.add(id);
     }
-    const stillOpen = ctx.db.query("findings").withIndex("by_repo_pr", q => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
-      .collect().filter(f => f.status === "posted");
-    return closed.filter(id => !stillOpen.some(f => f.githubCommentId === id));
+    const comments = new Set<number>();
+    for (const f of open) {
+      if (f.githubCommentId !== undefined && closed.has(f._id)) comments.add(f.githubCommentId);
+    }
+    for (const f of open) {
+      if (f.githubCommentId !== undefined && !closed.has(f._id)) comments.delete(f.githubCommentId);
+    }
+    return [...comments];
   },
 });
 

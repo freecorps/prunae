@@ -39,6 +39,7 @@ export type ContextSectionKind = (typeof CONTEXT_SECTION_KINDS)[number];
 export type ContextBlockKind = "instruction_file" | "learned_rule" | "enclosing" | "definition" | "call_site" | "test";
 
 export interface ContextBlock {
+  ruleId?: string;
   kind: ContextBlockKind;
   title: string;
   path?: string;
@@ -129,6 +130,7 @@ interface Variant {
 }
 
 interface Candidate {
+  ruleId?: string;
   section: ContextSectionKind;
   kind: ContextBlockKind;
   title: string;
@@ -445,6 +447,7 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
       section: "instructions",
       kind: "learned_rule",
       title: rule.rule,
+      ...(rule.id ? { ruleId: rule.id } : {}),
       variants: [{ heading: "", lang: "", fenced: false, excerpt: false, rows: [{ n: null, text: `- Learned rule${scope}: ${rule.rule.replace(/\s+/g, " ").trim()}${why}` }] }],
       trimmable: false,
       share: SHARES.learned_rule,
@@ -720,7 +723,7 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
       continue;
     }
     if (chosen.degraded) truncated.add(section.kind);
-    const block: ContextBlock = { kind: candidate.kind, title: candidate.title, excerpt: chosen.variant.excerpt, text: chosen.text, tokens: chosen.tokens };
+    const block: ContextBlock = { ...(candidate.ruleId ? { ruleId: candidate.ruleId } : {}), kind: candidate.kind, title: candidate.title, excerpt: chosen.variant.excerpt, text: chosen.text, tokens: chosen.tokens };
     if (candidate.path !== undefined) block.path = candidate.path;
     if (candidate.startLine !== undefined) block.startLine = candidate.startLine;
     if (candidate.endLine !== undefined) block.endLine = candidate.endLine;

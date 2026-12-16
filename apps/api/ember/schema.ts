@@ -1,3 +1,4 @@
+import { vBacktestConfig } from "../src/quality/config.ts";
 import { defineSchema, defineShard, defineTable, v } from "@freecorps/ember-server";
 
 const vSeverity = v.union(
@@ -50,14 +51,6 @@ const vFixVerdict = v.union(v.literal("fixed"), v.literal("still_open"), v.liter
  * inactive: a `pending` proposal, a `disabled` rule, or a `rejected` proposal kept for de-duplication and audit.
  */
 const vRuleStatus = v.union(v.literal("pending"), v.literal("active"), v.literal("disabled"), v.literal("rejected"));
-
-/** A Quality Lab backtest arm: the configuration one side of a paired replay ran with. */
-const vBacktestConfig = v.object({
-  label: v.string(),
-  model: v.string(),
-  reasoning: v.union(v.literal("none"), v.literal("low"), v.literal("medium"), v.literal("high")),
-  promptRevision: v.string(), pipeline: v.optional(v.union(v.literal("single"), v.literal("staged"))),
-});
 
 /** One arm's replay of one fixture, as its settle reports it (`error` when it failed). */
 const vBacktestArmResult = v.object({
@@ -229,8 +222,9 @@ export default defineSchema({
       completedAt: v.optional(v.number()),
       error: v.optional(v.string()),
       /** Follow-up round (`synchronize`): the most recent completed review of the PR when this one was enqueued. */
-      resumeFrom: v.optional(v.id("reviews")),
       priorReviewId: v.optional(v.id("reviews")),
+      /** Partial review of this same revision being resumed by review-rest. */
+      resumeFrom: v.optional(v.id("reviews")),
       priorHeadSha: v.optional(v.string()),
       /** `incremental` when only `priorHeadSha...headSha` was reviewed; `full` otherwise (set by `prepare`). */
       diffMode: v.optional(v.union(v.literal("full"), v.literal("incremental"))),

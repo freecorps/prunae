@@ -179,11 +179,12 @@ export function formatInlineComment(input: InlineCommentInput, options: InlineCo
   if (input.critiqueGrade === "proven") meta.push("verified");
   const parts = [`${icon} **${oneLine(input.title)}**\n\n<sub>${meta.filter(Boolean).join(" · ")}</sub>`];
   const body = input.body.trim();
-  const [impact = "", ...repair] = body.split(/\n\n\*\*Suggested fix\*\*\s*/);
+  const [impact = "", ...repair] = body.split(/\r?\n(?:\r?\n)*\*\*Suggested fix\*\*[ \t]*/);
   if (impact && oneLine(impact) !== oneLine(input.title)) {
     if (impact.length > 420) {
-      const lead = impact.match(/^(.{30,240}?[.!?])\s+(?=[A-Z])/u)?.[1];
-      if (lead && !/(?:[a-z]\.[a-z]|\d|Mr|Dr|etc|vs)\.$/i.test(lead) && (lead.match(/`/g)?.length ?? 0) % 2 === 0) {
+      // Fold only plain prose at an unambiguous boundary. Keep Markdown and abbreviations intact.
+      const lead = impact.match(/^([^\n`*_[<>]{30,240}?[.!?])\s+(?=[A-Z])/u)?.[1];
+      if (lead && !/(?:[a-z]\.[a-z]|\d|Mr|Dr|etc|vs)\.$/i.test(lead)) {
         parts.push(lead, `<details>\n<summary>Details</summary>\n\n${impact.slice(lead.length).trim()}\n\n</details>`);
       } else parts.push(impact);
     } else parts.push(impact);
