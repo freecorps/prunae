@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../src/review/budget.ts";
+import { CRITIQUE_SYSTEM_PROMPT } from "../src/review/critique.ts";
 import { DEGRADED_SYSTEM_PROMPT, PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
 import { parseSubmitReview } from "../src/review/tools.ts";
@@ -154,6 +155,7 @@ interface GitHubCall {
 
 function fakeGitHub(diff: string) {
   const calls: GitHubCall[] = [];
+  const reviewComments: { path: string; body: string }[] = [];
   const fetch: FetchLike = async (input, init) => {
     const url = new URL(input);
     const method = init.method ?? "GET";
@@ -204,6 +206,16 @@ function fakeGitHub(diff: string) {
     if (path === "/check-runs" && method === "POST") {
       return json({ id: 9001, name: "prunae/review", head_sha: HEAD, status: "in_progress", conclusion: null, html_url: null, details_url: null }, 201);
     }
+    if (path === `/pulls/${PR}/reviews` && method === "POST") {
+      const submitted = body as { event: string; body: string; comments?: { path: string; body: string }[] };
+      reviewComments.splice(0, reviewComments.length, ...(submitted.comments ?? []));
+      return json({ id: 777, node_id: "PRR_1", state: submitted.event === "APPROVE" ? "APPROVED" : "COMMENTED", body: submitted.body, commit_id: HEAD, html_url: "https://github.com/acme/app/pull/7#review-777", submitted_at: "2026-12-02T00:00:00Z" });
+    }
+    if (path === `/pulls/${PR}/reviews/777/comments`) {
+      return json(
+        reviewComments.map((c, i) => ({ id: 5001 + i, node_id: `PRRC_${i}`, body: c.body, path: c.path, in_reply_to_id: null, user: { login: "prunae[bot]", type: "Bot" }, html_url: "https://github.com/acme/app/pull/7#discussion", created_at: "2026-12-02T00:00:00Z" })),
+      );
+    }
     if (path === "/check-runs/9001" && method === "PATCH") {
       return json({ id: 9001, name: "prunae/review", head_sha: HEAD, status: "completed", conclusion: "neutral", html_url: null, details_url: null });
     }
@@ -223,7 +235,7 @@ const USAGE = {
   completion_tokens_details: { reasoning_tokens: 50 },
 };
 
-type CallKind = "turn1" | "turn2" | "degraded" | "system" | "security";
+type CallKind = "turn1" | "turn2" | "degraded" | "system" | "security" | "critique";
 type PartName = "billing" | "api" | null;
 
 interface LlmCall {
@@ -277,6 +289,13 @@ function submit(findings: unknown[], summary = "ok"): Response {
   return toolCalls([{ name: "submit_review", args: { findings, summary } }]);
 }
 
+/** Self-critique answer: every finding id in the batch gets `grade`. */
+function gradeAll(call: LlmCall, grade = "proven"): Response {
+  const user = call.messages.find((m) => m.role === "user")?.content ?? "";
+  const ids = [...user.matchAll(/<finding id="(F\d+)">/g)].map((m) => m[1]);
+  return toolCalls([{ name: "submit_grades", args: { grades: ids.map((id) => ({ id, grade, reason: "line 5 shows it" })) } }]);
+}
+
 /** Never answers; rejects when the client aborts (deadline or lost hedge). */
 function hang(signal: AbortSignal | null | undefined): Promise<Response> {
   return new Promise((_, reject) => {
@@ -299,11 +318,13 @@ function classify(body: any): Omit<LlmCall, "nth"> {
           ? "system"
           : system === SECURITY_PASS_PROMPT
             ? "security"
-            : (() => {
+            : system === CRITIQUE_SYSTEM_PROMPT
+              ? "critique"
+              : (() => {
                 throw new Error(`unknown prompt: ${system.slice(0, 60)}`);
               })();
   const part: PartName =
-    kind === "system" || kind === "security"
+    kind === "system" || kind === "security" || kind === "critique"
       ? null
       : user.includes("- src/billing/invoice.ts")
         ? "billing"
@@ -410,6 +431,7 @@ describe("staged review workflow", () => {
       timeBudgetSeconds: 60,
       runtime: { budget: { hedgeAfterSeconds: 0.15, minThinkingSeconds: 0.1, degradedCallSeconds: 2 } },
       script: (call, signal) => {
+        if (call.kind === "critique") return gradeAll(call);
         if (call.kind === "turn1" && call.nth === 1) return hang(signal); // the primary stalls: the hedge wins
         if (call.kind === "turn1") {
           return toolCalls([{ name: "submit_review", args: { findings: [billingFinding], summary: "Adds tax." } }], "key sk-live-0123456789abcdefghijkl");
@@ -421,15 +443,18 @@ describe("staged review workflow", () => {
     const { review, parts, findings } = await waitForReview(shard, reviewId);
     expect(review).toMatchObject({
       status: "completed",
-      verdict: "comment",
+      verdict: "request_changes",
       filesChanged: 2,
       filesReviewed: 1,
       filesSkipped: 0,
       githubCheckRunId: 9001,
-      totalInputTokens: 1000,
-      totalCachedTokens: 400,
-      totalOutputTokens: 200,
-      totalReasoningTokens: 50,
+      githubReviewId: 777,
+      findingsPosted: 1,
+      // Review part + one self-critique call.
+      totalInputTokens: 2000,
+      totalCachedTokens: 800,
+      totalOutputTokens: 400,
+      totalReasoningTokens: 100,
     });
     expect(parts).toHaveLength(1);
     expect(parts[0]).toMatchObject({
@@ -448,7 +473,9 @@ describe("staged review workflow", () => {
       path: "src/billing/invoice.ts",
       line: 5,
       severity: "high",
-      status: "draft",
+      status: "posted",
+      critiqueGrade: "proven",
+      githubCommentId: 5001,
       confidence: 0.9,
       r2EvidenceKey: `traces/staged-one-turn/${reviewId}/parts/0/trace.json`,
     });
@@ -457,7 +484,7 @@ describe("staged review workflow", () => {
     const turn1 = llm.of("turn1", "billing");
     expect(turn1).toHaveLength(2);
     expect(turn1[0]).toMatchObject({ reasoningEffort: "high", tools: ["read_file", "search_files", "find_usages", "submit_review"] });
-    expect(llm.calls.map((c) => c.kind)).toEqual(["turn1", "turn1"]);
+    expect(llm.calls.map((c) => c.kind)).toEqual(["turn1", "turn1", "critique"]);
     // The prompt carried the numbered diff and the Context Pack (the tax helper's definition).
     const user = turn1[0]!.messages[1]!.content!;
     expect(user).toContain("+import { computeTax }");
@@ -489,16 +516,16 @@ describe("staged review workflow", () => {
     expect(trace.parts[0].outcome).toMatchObject({ path: "one_turn", status: "completed" });
     expect(trace.parts[0].outcome.calls[0]).toMatchObject({ label: "part-0/turn1", ok: true, hedged: true, attempts: 2 });
 
-    // One ledger row: the hedge's losing stream is not billed twice.
+    // One ledger row per call: the hedge's losing stream is not billed twice.
     const usage = await ok("query", "usage:byReview", { reviewId }, shard);
-    expect(usage.totals).toMatchObject({ calls: 1, inputTokens: 1000 });
-    expect(usage.stages.map((s: any) => s.stage)).toEqual(["review_part"]);
+    expect(usage.totals).toMatchObject({ calls: 2, inputTokens: 2000 });
+    expect(usage.stages.map((s: any) => s.stage)).toEqual(["review_part", "critique"]);
 
-    // Check run opened in_progress and closed by the interim conclusion.
+    // Check run opened in_progress and finalized with the verdict.
     const checkCalls = github.calls.filter((c) => c.path.includes("check-runs"));
     expect(checkCalls.map((c) => c.method)).toEqual(["POST", "PATCH"]);
     expect(checkCalls[0]!.body).toMatchObject({ name: "prunae/review", head_sha: HEAD, status: "in_progress", external_id: reviewId });
-    expect(checkCalls[1]!.body).toMatchObject({ status: "completed", conclusion: "neutral" });
+    expect(checkCalls[1]!.body).toMatchObject({ status: "completed", conclusion: "action_required" });
   });
 
   it("two parts: Turn 1 lookups run in parallel against R2/GitHub, Turn 2 gets submit_review only; side passes run, a timed-out security pass is stage_left_out", async () => {
@@ -506,10 +533,13 @@ describe("staged review workflow", () => {
     const { reviewId, llm } = await startReview({
       shard,
       diff: INVOICE_DIFF + ROUTES_DIFF + LOCK_DIFF,
-      timeBudgetSeconds: 5,
-      runtime: { chunk: twoPartChunk, budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 0.5 } },
+      // Parts deadline at 3.5 s, self-critique until 9 s.
+      timeBudgetSeconds: 10,
+      runtime: { chunk: twoPartChunk, budget: { partsShare: 0.35, hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 0.5 } },
       script: (call, signal) => {
         switch (call.kind) {
+          case "critique":
+            return gradeAll(call);
           case "turn1":
             if (call.part === "api") return submit([], "Decodes paths.");
             return toolCalls([
@@ -540,15 +570,15 @@ describe("staged review workflow", () => {
     });
 
     const { review, parts, findings } = await waitForReview(shard, reviewId);
-    expect(review).toMatchObject({ status: "completed", verdict: "comment", filesChanged: 3, filesReviewed: 2, filesSkipped: 0 });
+    expect(review).toMatchObject({ status: "completed", verdict: "request_changes", filesChanged: 3, filesReviewed: 2, filesSkipped: 0 });
     expect(parts.map((p: any) => p.files)).toEqual([["src/api/routes.ts"], ["src/billing/invoice.ts"]]);
     const billing = parts.find((p: any) => p.files[0] === "src/billing/invoice.ts");
     const api = parts.find((p: any) => p.files[0] === "src/api/routes.ts");
     expect(billing).toMatchObject({ status: "completed", hedged: false, degraded: false, lookupCalls: 2, findingsDrafted: 1 });
     expect(api).toMatchObject({ status: "completed", lookupCalls: 0, findingsDrafted: 0 });
     expect(findings.map((f: any) => `${f.path}:${f.line}:${f.status}`).sort()).toEqual([
-      "src/api/routes.ts:2:draft",
-      "src/billing/invoice.ts:5:draft",
+      "src/api/routes.ts:2:posted",
+      "src/billing/invoice.ts:5:posted",
     ]);
 
     // Turn 2 was offered submit_review only and carried Turn 1's tool calls plus the deterministic results.
@@ -599,8 +629,8 @@ describe("staged review workflow", () => {
 
     const usage = await ok("query", "usage:byReview", { reviewId }, shard);
     const stages = Object.fromEntries(usage.stages.map((s: any) => [s.stage, s.calls]));
-    expect(stages).toEqual({ review_part: 3, system_pass: 1 });
-    expect(review.totalInputTokens).toBe(4000);
+    expect(stages).toEqual({ review_part: 3, system_pass: 1, critique: 1 });
+    expect(review.totalInputTokens).toBe(5000);
   });
 
   it("Turn 1 timeout degrades exactly once; a part whose degraded call also fails is failed and its files skipped", async () => {
@@ -608,9 +638,11 @@ describe("staged review workflow", () => {
     const { reviewId, llm } = await startReview({
       shard,
       diff: INVOICE_DIFF + ROUTES_DIFF,
-      timeBudgetSeconds: 5,
-      runtime: { chunk: twoPartChunk, budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 1 } },
+      // Parts deadline at 3.5 s, self-critique until 9 s.
+      timeBudgetSeconds: 10,
+      runtime: { chunk: twoPartChunk, budget: { partsShare: 0.35, hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 1 } },
       script: (call, signal) => {
+        if (call.kind === "critique") return gradeAll(call, "likely");
         if (call.kind === "system" || call.kind === "security") return submit([]);
         if (call.part === "billing") {
           if (call.kind === "turn1") return hang(signal); // runs into its deadline
@@ -653,7 +685,8 @@ describe("staged review workflow", () => {
 
     // The degraded finding was normalized (severity synonym, percent confidence) and saved as a draft.
     expect(findings).toHaveLength(1);
-    expect(findings[0]).toMatchObject({ path: "src/billing/invoice.ts", severity: "high", confidence: 0.85, status: "draft" });
+    // Self-critique graded it likely: posted, but the review stays partial (a file went unread), never approve.
+    expect(findings[0]).toMatchObject({ path: "src/billing/invoice.ts", severity: "high", confidence: 0.85, status: "posted", critiqueGrade: "likely" });
 
     const trace = JSON.parse(await r2Text(review.r2TraceKey));
     expect(trace.diagnostics.parts).toMatchObject({ total: 2, degraded: 1, failed: 1 });
@@ -680,7 +713,8 @@ describe("staged review workflow", () => {
       },
     });
     const { review, parts, findings } = await waitForReview(shard, reviewId);
-    expect(review).toMatchObject({ status: "completed", verdict: "comment", filesReviewed: 1, filesSkipped: 0 });
+    // Nothing found and every file read: approve.
+    expect(review).toMatchObject({ status: "completed", verdict: "approve", filesReviewed: 1, filesSkipped: 0, findingsPosted: 0 });
     expect(parts[0]).toMatchObject({ status: "degraded", degraded: true, lookupCalls: 0, findingsDrafted: 0 });
     expect(parts[0].error).toMatch(/turn1_parse_error/);
     expect(findings).toEqual([]);

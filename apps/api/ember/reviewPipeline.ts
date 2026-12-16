@@ -1,5 +1,5 @@
 /**
- * Durable staged review workflow (Epic 4, #16).
+ * Durable staged review workflow (Epic 4, #16 + #17).
  *
  * ```text
  * preparing  prepare: PR metadata + unified diff → R2 (r2DiffKey) → filter → chunk → Context Packs (bounded)
@@ -7,7 +7,11 @@
  * reviewing  Promise.all([part 0..N-1, system_pass (N ≥ 2), security_pass (N ≥ 2)])   ≤ 70% of the budget
  *            each part: Turn 1 → (lookups → Turn 2) → else exactly one degraded call; drafts + metrics persisted
  *            finalizeReviewing: file counts, diagnostics (stage_left_out), full trace → R2 (r2TraceKey)
- * ── seam ──  `afterReviewing`: self-critique, grouping, verdict and publishing land here (#17)
+ * critiquing critique: drafts + diff hunk + head excerpt + Turn 1 lookups → parallel batches of 6 (≤ 90% of the budget)
+ *            → critiqueGrade per draft; dismissed / low-confidence drafts → `dismissed`; ungraded drafts kept on confidence
+ * publishing publish: dedupe → group (Also at) → map onto the diff → cap inline comments → verdict
+ *            → GitHub review (inline comments + summary) → check run `completed` → finding/review rows; trace → R2
+ * completed
  * ```
  *
  * The handler only sequences steps; every effect is a step. Action steps never retry (`retry` unset), so a part is
@@ -21,6 +25,7 @@ import {
   filterDiffFiles,
   parseUnifiedDiff,
   renderReviewPart,
+  type DiffFile,
   type ReviewPart,
 } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
@@ -35,7 +40,17 @@ import { streamLlm } from "../src/llm/client.ts";
 import { LlmError } from "../src/llm/errors.ts";
 import type { LlmEndpointConfig } from "../src/llm/presets.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings, type ReviewBudgetPlan } from "../src/review/budget.ts";
+import {
+  hunkExcerpt,
+  keepAfterCritique,
+  lookupResultsFromCalls,
+  runCritique,
+  surroundingExcerpt,
+  type CritiqueItem,
+  type CritiqueOutcome,
+} from "../src/review/critique.ts";
 import { executeLookups } from "../src/review/lookups.ts";
+import { diagnosticNotes, matchCommentIds, planPublication, toReviewComments, type Publication, type PublishFinding } from "../src/review/publish.ts";
 import { buildPrMap, buildSecurityDigest } from "../src/review/prompts.ts";
 import {
   runReviewPart,
@@ -50,6 +65,7 @@ import {
   diffKey,
   getJson,
   orgKeyOfShard,
+  traceBase,
   partInputKey,
   partTraceKey,
   passInputKey,
@@ -766,58 +782,473 @@ export const finalizeReviewing = internalAction({
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// Seam for Epic 4 / #17 (self-critique → grouping → verdict → publish)
+// Stage 3: critiquing
 // ---------------------------------------------------------------------------------------------------------------
 
-/**
- * Interim conclusion until publishing lands: closes the `in_progress` check run as `neutral` so it never dangles.
- * #17 replaces this with the real verdict, summary and annotations.
- */
-export const concludeInterim = internalAction({
-  args: { reviewId: v.id("reviews"), partial: v.boolean(), findingsDrafted: v.number(), filesSkipped: v.number() },
-  handler: async (ctx, { reviewId, partial, findingsDrafted, filesSkipped }) => {
+const vCritiqueSummary = v.object({
+  drafts: v.number(),
+  graded: v.number(),
+  dismissed: v.number(),
+  filtered: v.number(),
+  kept: v.number(),
+  ungraded: v.number(),
+  batches: v.number(),
+  timedOutBatches: v.number(),
+  failedBatches: v.number(),
+  notices: v.array(v.string()),
+});
+
+/** What the critique step journals (small: per-finding results live on the rows and in R2). */
+export interface CritiqueStepSummary {
+  drafts: number;
+  graded: number;
+  /** Graded `dismissed` by the critic. */
+  dismissed: number;
+  /** Dropped by the confidence policy (unverified / ungraded below the bar). */
+  filtered: number;
+  kept: number;
+  ungraded: number;
+  batches: number;
+  timedOutBatches: number;
+  failedBatches: number;
+  notices: string[];
+}
+
+function emptyCritique(drafts: number, notices: string[] = []): CritiqueStepSummary {
+  return { drafts, graded: 0, dismissed: 0, filtered: 0, kept: drafts, ungraded: drafts, batches: 0, timedOutBatches: 0, failedBatches: 0, notices };
+}
+
+/** Stage trace of a part or side pass, as `reviewPart` / `sidePass` archived it. */
+interface StageTraceRecord {
+  outcome?: { findings?: DraftFinding[]; calls?: { messages: unknown[] }[]; summary?: string };
+}
+
+async function readDiffFiles(bucket: Bucket, key: string | undefined): Promise<DiffFile[]> {
+  if (key === undefined) return [];
+  const object = await bucket.get(key);
+  if (!object) return [];
+  return parseUnifiedDiff(await object.text());
+}
+
+function filesByPath(files: readonly DiffFile[]): Map<string, DiffFile> {
+  const map = new Map<string, DiffFile>();
+  for (const file of files) map.set(diffFilePath(file), file);
+  for (const file of files) if (!map.has(file.oldPath)) map.set(file.oldPath, file);
+  return map;
+}
+
+async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: ReviewBudgetPlan): Promise<CritiqueStepSummary> {
+  const now = nowFn();
+  const runtime = getReviewRuntime();
+  const context = await loadContext(ctx, reviewId);
+  if (!context) throw new Error("review not found");
+  if (context.review.status === "canceled") return emptyCritique(0, ["review canceled"]);
+  const drafts = await ctx.runQuery(internal.reviews.draftFindings, { reviewId });
+  if (drafts.length === 0) return emptyCritique(0);
+
+  const org = orgKeyOfShard(ctx.shard);
+  const bucket = bucketOf(ctx);
+  const models = requireModels(context);
+  const record = await loadPrepareRecord(ctx, bucket, reviewId);
+  const budget = new BudgetTracker(plan, now);
+  const diffFiles = filesByPath(await readDiffFiles(bucket, context.review.r2DiffKey));
+
+  // Evidence recorded by the reviewing stage: the reviewer's quoted proof and Turn 1 lookup results, per stage trace.
+  const traceKeys = [...new Set(drafts.flatMap((d) => (d.r2EvidenceKey !== undefined ? [d.r2EvidenceKey] : [])))];
+  const traces = new Map<string, StageTraceRecord | null>();
+  await Promise.all(
+    traceKeys.map(async (key) => {
+      try {
+        traces.set(key, await getJson<StageTraceRecord>(bucket, key));
+      } catch {
+        traces.set(key, null);
+      }
+    }),
+  );
+
+  // Head-side excerpts (R2 snapshot cache first, GitHub on a miss), bounded so a slow source never eats the critique.
+  let source: SnapshotSource;
+  try {
+    source = toSnapshotSource(await githubFor(ctx, context.repo));
+  } catch (error) {
+    source = unavailableSource(describe(error));
+  }
+  const cache = new SnapshotCache({ bucket, github: source, owner: context.repo.owner, repo: context.repo.name });
+  const excerptMs = Math.min(5_000, Math.max(500, budget.critiqueRemainingMs() / 4));
+  const texts = new Map<string, string | null>();
+  await Promise.all(
+    [...new Set(drafts.map((d) => d.path))].map(async (path) => {
+      const read = await withTimeout(cache.getText(record.pr.headSha, path), excerptMs);
+      texts.set(path, read.ok ? read.value : null);
+    }),
+  );
+
+  const items: CritiqueItem[] = drafts.map((d) => {
+    const trace = d.r2EvidenceKey !== undefined ? traces.get(d.r2EvidenceKey) : undefined;
+    const drafted = trace?.outcome?.findings?.find((f) => f.path === d.path && f.line === d.line && f.title === d.title);
+    const draft: CritiqueItem["draft"] = {
+      id: d._id,
+      path: d.path,
+      line: d.line,
+      severity: d.severity,
+      category: d.category,
+      confidence: d.confidence,
+      title: d.title,
+      body: d.body,
+    };
+    if (d.endLine !== undefined) draft.endLine = d.endLine;
+    if (d.suggestion !== undefined) draft.suggestion = d.suggestion;
+    if (drafted?.evidence !== undefined) draft.evidence = drafted.evidence;
+    if (drafted?.source !== undefined) draft.source = drafted.source;
+    if (drafted?.partIndex !== undefined) draft.partIndex = drafted.partIndex;
+    return {
+      draft,
+      material: {
+        hunk: hunkExcerpt(diffFiles.get(d.path), d.line, d.endLine),
+        surrounding: surroundingExcerpt(texts.get(d.path) ?? null, d.line, d.endLine),
+        lookups: lookupResultsFromCalls(trace?.outcome?.calls ?? []),
+      },
+    };
+  });
+
+  const outcome: CritiqueOutcome = await runCritique(record.pr, items, {
+    complete: completer(ctx, models.endpoint, reviewId),
+    budget,
+    model: models.review,
+    ...(runtime.critiqueBatchSize !== undefined ? { batchSize: runtime.critiqueBatchSize } : {}),
+    ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
+  });
+
+  const policy = { minConfidence: 0.5, highConfidence: 0.85, ...runtime.critiquePolicy };
+  const decisions = drafts.map((d) => {
+    const grade = outcome.grades[d._id]?.grade;
+    return { findingId: d._id, grade, keep: keepAfterCritique(d.confidence, grade, policy) };
+  });
+  await ctx.runMutation(internal.reviews.recordCritique, {
+    reviewId,
+    results: decisions.map((r) => ({ findingId: r.findingId, keep: r.keep, ...(r.grade !== undefined ? { critiqueGrade: r.grade } : {}) })),
+  });
+
+  try {
+    await putJson(bucket, `${traceBase(org, reviewId)}/critique.json`, {
+      version: 1,
+      reviewId,
+      policy,
+      decisions: decisions.map((r) => ({ ...r, reason: outcome.grades[r.findingId]?.reason })),
+      outcome,
+    });
+  } catch (error) {
+    outcome.notices.push(`critique trace not archived: ${describe(error)}`);
+  }
+
+  const status = (s: string) => outcome.batches.filter((b) => b.status === s).length;
+  return {
+    drafts: drafts.length,
+    graded: Object.keys(outcome.grades).length,
+    dismissed: decisions.filter((r) => r.grade === "dismissed").length,
+    filtered: decisions.filter((r) => !r.keep && r.grade !== "dismissed").length,
+    kept: decisions.filter((r) => r.keep).length,
+    ungraded: outcome.ungradedIds.length,
+    batches: outcome.batches.length,
+    timedOutBatches: status("timed_out") + status("skipped"),
+    failedBatches: status("failed") + status("unparseable"),
+    notices: outcome.notices,
+  };
+}
+
+export const critique = internalAction({
+  args: { reviewId: v.id("reviews"), plan: vPlan },
+  handler: async (ctx, { reviewId, plan }): Promise<CritiqueStepSummary> => {
     try {
-      const context = await loadContext(ctx, reviewId);
-      const checkRunId = context?.review.githubCheckRunId;
-      if (!context || checkRunId === undefined) return { checkRun: "none" as const };
-      const github = await githubFor(ctx, context.repo);
-      if (!github.updateCheckRun) return { checkRun: "none" as const };
-      await github.updateCheckRun(context.repo.owner, context.repo.name, checkRunId, {
-        status: "completed",
-        conclusion: "neutral",
-        completedAt: new Date(nowFn()()).toISOString(),
-        output: {
-          title: partial ? "Prunae review drafted (partial)" : "Prunae review drafted",
-          summary:
-            `${findingsDrafted} draft finding(s) await verification.` +
-            (filesSkipped > 0 ? ` ${filesSkipped} file(s) could not be reviewed in time.` : ""),
-        },
-      });
-      return { checkRun: "updated" as const };
+      return await critiqueReview(ctx, reviewId, plan);
     } catch (error) {
-      return { checkRun: "error" as const, error: describe(error) };
+      // Critique never sinks a review: its drafts move on ungraded and are judged on reviewer confidence.
+      let drafts = 0;
+      try {
+        drafts = (await ctx.runQuery(internal.reviews.draftFindings, { reviewId })).length;
+      } catch {
+        // keep 0
+      }
+      return emptyCritique(drafts, [`self-critique did not run: ${describe(error)}`]);
     }
   },
 });
 
-/**
- * Everything after the reviewing stage. Today: conclude, `completed` with verdict `partial` when a part failed.
- * #17 inserts `critiquing` (parallel self-critique batches until 90% of the budget) and `publishing` (dedupe, group,
- * verdict, GitHub review + check run) here, reading the `draft` findings and `reviewed.r2TraceKey`.
- */
-async function afterReviewing(step: WorkflowStep, reviewId: Id<"reviews">, reviewed: ReviewingResult) {
-  const partial = reviewed.failedParts > 0;
-  await step.runAction(
-    internal.reviewPipeline.concludeInterim,
-    { reviewId, partial, findingsDrafted: reviewed.findingsDrafted, filesSkipped: reviewed.filesSkipped },
-    { name: "conclude" },
+// ---------------------------------------------------------------------------------------------------------------
+// Stage 4: publishing
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface PublishStepSummary {
+  canceled: boolean;
+  verdict: Verdict;
+  findingsPosted: number;
+  inlineComments: number;
+  reviewPosted: boolean;
+  githubReviewId?: number;
+  checkRun: "updated" | "none" | "error";
+  error?: string;
+  warnings: string[];
+}
+
+type Verdict = Publication["verdict"]["verdict"];
+
+interface ArchivedTrace {
+  diagnostics?: ReviewDiagnostics;
+  parts?: ({ outcome?: { summary?: string } } | { missing: true })[];
+  sidePasses?: ({ kind?: string; status?: string; summary?: string } | { missing: true })[];
+}
+
+/** A short walkthrough: the whole-PR pass summary, else the parts' summaries. */
+function walkthroughOf(trace: ArchivedTrace | null): string | undefined {
+  if (!trace) return undefined;
+  const system = (trace.sidePasses ?? []).find(
+    (p): p is { kind?: string; status?: string; summary?: string } => "kind" in p && p.kind === "system_pass" && p.status === "completed",
   );
+  const pick = (text: string) => (text.length > 700 ? `${text.slice(0, 699)}…` : text);
+  if (system?.summary?.trim()) return pick(system.summary.trim());
+  const parts = (trace.parts ?? [])
+    .map((p) => ("outcome" in p ? p.outcome?.summary?.trim() : undefined))
+    .filter((t): t is string => t !== undefined && t !== "");
+  if (parts.length === 0) return undefined;
+  return pick(parts.slice(0, 3).join(" "));
+}
+
+function errorStatus(error: unknown): number | null {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : null;
+}
+
+async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued: CritiqueStepSummary): Promise<PublishStepSummary> {
+  const runtime = getReviewRuntime();
+  const now = nowFn();
+  const org = orgKeyOfShard(ctx.shard);
+  const context = await loadContext(ctx, reviewId);
+  const inputs = await ctx.runQuery(internal.reviews.publishInputs, { reviewId });
+  if (!context || !inputs) throw new Error("review not found");
+  const { review, repo } = context;
+  const base = { inlineComments: 0, reviewPosted: false, checkRun: "none" as const, warnings: [] as string[] };
+  if (review.status === "canceled") return { ...base, canceled: true, verdict: "partial", findingsPosted: 0 };
+
+  const bucket = bucketOf(ctx);
+  const warnings: string[] = [];
+  const files = await readDiffFiles(bucket, review.r2DiffKey);
+  const trace = review.r2TraceKey !== undefined ? await getJson<ArchivedTrace>(bucket, review.r2TraceKey).catch(() => null) : null;
+  const prepared = await getJson<PrepareRecord>(bucket, prepareTraceKey(org, reviewId)).catch(() => null);
+
+  const failedFiles = new Set(inputs.parts.filter((p) => p.status === "failed").flatMap((p) => p.files));
+  const findings: PublishFinding[] = inputs.findings.map((f) => {
+    const out: PublishFinding = {
+      id: f._id,
+      path: f.path,
+      line: f.line,
+      severity: f.severity,
+      category: f.category,
+      confidence: f.confidence,
+      title: f.title,
+      body: f.body,
+    };
+    if (f.endLine !== undefined) out.endLine = f.endLine;
+    if (f.suggestion !== undefined) out.suggestion = f.suggestion;
+    if (f.critiqueGrade !== undefined) out.critiqueGrade = f.critiqueGrade;
+    if (f.groupKey !== undefined) out.groupKey = f.groupKey;
+    return out;
+  });
+  const walkthrough = walkthroughOf(trace);
+  const filesExcluded = prepared?.excluded.length ?? 0;
+  const publication = planPublication({
+    findings,
+    files,
+    filesChanged: review.filesChanged,
+    filesReviewed: review.filesReviewed,
+    filesSkipped: review.filesSkipped,
+    filesExcluded,
+    skippedFiles: [...failedFiles].sort(),
+    ...(walkthrough !== undefined ? { walkthrough } : {}),
+    diagnostics: diagnosticNotes(trace?.diagnostics ?? null, {
+      critiqueNotices: critiqued.notices,
+      critique: { graded: critiqued.graded, dismissed: critiqued.dismissed, filtered: critiqued.filtered },
+    }),
+    ...(runtime.maxInlineComments !== undefined ? { maxInlineComments: runtime.maxInlineComments } : {}),
+  });
+  if (publication.duplicates.length > 0) warnings.push(`${publication.duplicates.length} duplicate draft(s) merged`);
+
+  let github: ReviewGitHub | null = null;
+  try {
+    github = await githubFor(ctx, repo);
+  } catch (error) {
+    warnings.push(`GitHub unavailable: ${describe(error)}`);
+  }
+
+  // Review: inline comments first; if GitHub rejects them (a line moved, a self-review event), everything folds into
+  // the summary and the review is posted as a plain comment.
+  let githubReviewId: number | undefined;
+  let postedWithComments = false;
+  let publishError: string | undefined;
+  if (github?.submitPullRequestReview) {
+    const attempts: { event: Publication["event"]; body: string; withComments: boolean }[] = [];
+    if (publication.comments.length > 0) attempts.push({ event: publication.event, body: publication.body, withComments: true });
+    else attempts.push({ event: publication.event, body: publication.body, withComments: false });
+    if (publication.comments.length > 0 || publication.event !== "COMMENT") {
+      attempts.push({ event: "COMMENT", body: publication.fallbackBody, withComments: false });
+    }
+    for (const attempt of attempts) {
+      try {
+        const posted = await github.submitPullRequestReview(repo.owner, repo.name, review.prNumber, {
+          event: attempt.event,
+          body: attempt.body,
+          commitId: review.headSha,
+          ...(attempt.withComments ? { comments: toReviewComments(publication.comments) } : {}),
+        });
+        githubReviewId = posted.id;
+        postedWithComments = attempt.withComments;
+        publishError = undefined;
+        break;
+      } catch (error) {
+        publishError = describe(error);
+        warnings.push(`review ${attempt.withComments ? "with inline comments" : attempt.event} rejected: ${publishError}`);
+        const status = errorStatus(error);
+        // Only a rejected payload is worth a simpler retry; auth/network failures would fail the same way.
+        if (status !== null && status !== 0 && status !== 422 && status !== 400) break;
+      }
+    }
+  } else if (github) {
+    publishError = "the GitHub adapter cannot submit reviews";
+    warnings.push(publishError);
+  } else {
+    publishError = "GitHub unavailable";
+  }
+  const reviewPosted = githubReviewId !== undefined;
+
+  // Comment ids, so replies in a thread route back to the finding (`findPostedFinding`).
+  const commentIds = new Map<string, number>();
+  if (reviewPosted && postedWithComments && github?.listPullRequestReviewComments) {
+    try {
+      const listed = await github.listPullRequestReviewComments(repo.owner, repo.name, review.prNumber, githubReviewId as number);
+      matchCommentIds(publication.comments, listed).forEach((id, i) => {
+        const comment = publication.comments[i];
+        if (id === undefined || !comment) return;
+        for (const findingId of comment.findingIds) commentIds.set(findingId, id);
+      });
+    } catch (error) {
+      warnings.push(`review comment ids not read: ${describe(error)}`);
+    }
+  }
+
+  // Check run: completed with the verdict, coverage and annotations.
+  let checkRun: PublishStepSummary["checkRun"] = "none";
+  if (review.githubCheckRunId !== undefined && github?.updateCheckRun) {
+    try {
+      const summary = reviewPosted
+        ? publication.checkRun.summary
+        : `${publication.checkRun.summary}\n\n> [!CAUTION]\n> The review could not be posted to the pull request: ${publishError ?? "unknown error"}`;
+      await github.updateCheckRun(repo.owner, repo.name, review.githubCheckRunId, {
+        status: "completed",
+        conclusion: publication.checkRun.conclusion,
+        completedAt: new Date(now()).toISOString(),
+        output: { title: publication.checkRun.title, summary: redactText(summary), annotations: publication.checkRun.annotations },
+      });
+      checkRun = "updated";
+    } catch (error) {
+      checkRun = "error";
+      warnings.push(`check run not finalized: ${describe(error)}`);
+    }
+  }
+
+  const { findingsPosted } = await ctx.runMutation(internal.reviews.recordPublication, {
+    reviewId,
+    verdict: publication.verdict.verdict,
+    ...(githubReviewId !== undefined ? { githubReviewId } : {}),
+    updates: publication.updates.map((u) => {
+      const commentId = commentIds.get(u.findingId);
+      const status = u.status === "dismissed" || reviewPosted ? u.status : undefined;
+      return {
+        findingId: u.findingId as Id<"findings">,
+        groupKey: u.groupKey,
+        ...(status !== undefined ? { status } : {}),
+        ...(commentId !== undefined ? { githubCommentId: commentId } : {}),
+      };
+    }),
+  });
+
+  try {
+    await putJson(bucket, `${traceBase(org, reviewId)}/publish.json`, {
+      version: 1,
+      reviewId,
+      verdict: publication.verdict,
+      event: publication.event,
+      counts: publication.counts,
+      duplicates: publication.duplicates,
+      body: publication.body,
+      comments: publication.comments.map((c) => ({ ...c, githubCommentId: commentIds.get(c.primaryId) })),
+      githubReviewId,
+      postedWithComments,
+      checkRun,
+      warnings,
+    });
+  } catch (error) {
+    warnings.push(`publish trace not archived: ${describe(error)}`);
+  }
+
+  const result: PublishStepSummary = {
+    canceled: false,
+    verdict: publication.verdict.verdict,
+    findingsPosted,
+    inlineComments: postedWithComments ? publication.comments.length : 0,
+    reviewPosted,
+    checkRun,
+    warnings: warnings.map((w) => w.slice(0, 500)),
+  };
+  if (githubReviewId !== undefined) result.githubReviewId = githubReviewId;
+  if (!reviewPosted && publishError !== undefined) result.error = publishError.slice(0, 1_000);
+  return result;
+}
+
+export const publish = internalAction({
+  args: { reviewId: v.id("reviews"), critique: vCritiqueSummary },
+  handler: (ctx, { reviewId, critique: critiqued }): Promise<PublishStepSummary> => publishReview(ctx, reviewId, critiqued),
+});
+
+/** Stages 3 and 4. A failed critique step degrades to ungraded drafts; a failed publish step fails the review. */
+async function afterReviewing(
+  step: WorkflowStep,
+  reviewId: Id<"reviews">,
+  plan: ReviewBudgetPlan,
+  reviewed: ReviewingResult,
+): Promise<ReviewWorkflowResult> {
+  await step.runMutation(internal.reviews.markStatus, { reviewId, status: "critiquing" });
+  let critiqued: CritiqueStepSummary;
+  try {
+    critiqued = await step.runAction(internal.reviewPipeline.critique, { reviewId, plan }, { name: "critique" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    critiqued = emptyCritique(reviewed.findingsDrafted, [`self-critique step failed: ${message}`.slice(0, 500)]);
+  }
+
+  await step.runMutation(internal.reviews.markStatus, { reviewId, status: "publishing" });
+  let published: PublishStepSummary;
+  try {
+    published = await step.runAction(internal.reviewPipeline.publish, { reviewId, critique: critiqued }, { name: "publish" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await step.runMutation(internal.reviews.markStatus, { reviewId, status: "failed", error: `publish_failed: ${message}` });
+    return { status: "failed", code: "publish_failed", error: message };
+  }
+  if (published.canceled) return { status: "canceled" };
+
   await step.runMutation(internal.reviews.markStatus, {
     reviewId,
     status: "completed",
-    verdict: partial ? "partial" : "comment",
+    verdict: published.verdict,
+    ...(published.error !== undefined ? { error: `publish: ${published.error}` } : {}),
   });
-  return { status: "completed" as const, partial, reviewed };
+  return {
+    status: "completed",
+    partial: published.verdict === "partial",
+    reviewed,
+    verdict: published.verdict,
+    findingsPosted: published.findingsPosted,
+    critique: critiqued,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -825,7 +1256,14 @@ async function afterReviewing(step: WorkflowStep, reviewId: Id<"reviews">, revie
 // ---------------------------------------------------------------------------------------------------------------
 
 export type ReviewWorkflowResult =
-  | { status: "completed"; partial: boolean; reviewed: ReviewingResult | null }
+  | {
+      status: "completed";
+      partial: boolean;
+      reviewed: ReviewingResult | null;
+      verdict?: Verdict;
+      findingsPosted?: number;
+      critique?: CritiqueStepSummary;
+    }
   | { status: "failed"; code: string; error: string }
   | { status: "canceled" };
 
@@ -880,7 +1318,7 @@ export const runReview = workflow.define({
       await step.runMutation(internal.reviews.markStatus, { reviewId, status: "failed", error: `finalize_failed: ${message}` });
       return { status: "failed", code: "finalize_failed", error: message };
     }
-    return afterReviewing(step, reviewId, reviewed);
+    return afterReviewing(step, reviewId, plan, reviewed);
   },
 });
 

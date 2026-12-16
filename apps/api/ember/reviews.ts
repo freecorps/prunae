@@ -250,7 +250,7 @@ export const vDraftFinding = v.object({
 
 const ACTIVE_PART_STATUSES: readonly Doc<"reviewParts">["status"][] = ["pending", "running"];
 
-function partsOf(ctx: { db: MutationCtx["db"] }, reviewId: Id<"reviews">) {
+function partsOf(ctx: { db: Pick<MutationCtx["db"], "query"> }, reviewId: Id<"reviews">) {
   return ctx.db
     .query("reviewParts")
     .withIndex("by_review", (q) => q.eq("reviewId", reviewId))
@@ -500,5 +500,102 @@ export const configurePipeline = internalMutation({
       updatedAt: ctx.now,
     });
     return null;
+  },
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Self-critique and publishing (`ember/reviewPipeline.ts`, Epic 4 / #17)
+// ---------------------------------------------------------------------------------------------------------------
+
+const vCritiqueGrade = v.union(v.literal("proven"), v.literal("likely"), v.literal("unverified"), v.literal("dismissed"));
+
+function findingsOf(ctx: { db: Pick<MutationCtx["db"], "query"> }, reviewId: Id<"reviews">) {
+  return ctx.db
+    .query("findings")
+    .withIndex("by_review", (q) => q.eq("reviewId", reviewId))
+    .collect();
+}
+
+/** The review's findings still in `draft` (not yet critiqued away or posted). */
+export const draftFindings = internalQuery({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => findingsOf(ctx, reviewId).filter((f) => f.status === "draft"),
+});
+
+/** What the publishing step reads: the review, its parts and its surviving `draft` findings. */
+export const publishInputs = internalQuery({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review) return null;
+    return {
+      review,
+      parts: partsOf(ctx, reviewId),
+      findings: findingsOf(ctx, reviewId).filter((f) => f.status === "draft"),
+    };
+  },
+});
+
+/**
+ * Self-critique results: the grade of every graded draft, and `dismissed` for drafts the policy drops. Only drafts are
+ * touched, so a re-run step never resurrects or re-grades a posted finding.
+ */
+export const recordCritique = internalMutation({
+  args: {
+    reviewId: v.id("reviews"),
+    results: v.array(v.object({ findingId: v.id("findings"), critiqueGrade: v.optional(vCritiqueGrade), keep: v.boolean() })),
+  },
+  handler: (ctx, { reviewId, results }) => {
+    let dismissed = 0;
+    for (const r of results) {
+      const finding = ctx.db.get(r.findingId);
+      if (!finding || finding.reviewId !== reviewId || finding.status !== "draft") continue;
+      ctx.db.patch(r.findingId, {
+        ...(r.critiqueGrade !== undefined ? { critiqueGrade: r.critiqueGrade } : {}),
+        ...(r.keep ? {} : { status: "dismissed" as const }),
+      });
+      if (!r.keep) dismissed += 1;
+    }
+    return { dismissed };
+  },
+});
+
+/**
+ * Publication outcome: per-finding status, root-cause group and GitHub comment id, then the review's GitHub review id,
+ * posted count and verdict. `status` is omitted for findings whose review could not be submitted (they stay drafts).
+ */
+export const recordPublication = internalMutation({
+  args: {
+    reviewId: v.id("reviews"),
+    verdict: v.union(v.literal("approve"), v.literal("comment"), v.literal("request_changes"), v.literal("partial")),
+    githubReviewId: v.optional(v.number()),
+    updates: v.array(
+      v.object({
+        findingId: v.id("findings"),
+        status: v.optional(v.union(v.literal("posted"), v.literal("dismissed"))),
+        groupKey: v.optional(v.string()),
+        githubCommentId: v.optional(v.number()),
+      }),
+    ),
+  },
+  handler: (ctx, { reviewId, verdict, githubReviewId, updates }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review) return { findingsPosted: 0 };
+    for (const u of updates) {
+      const finding = ctx.db.get(u.findingId);
+      if (!finding || finding.reviewId !== reviewId) continue;
+      ctx.db.patch(u.findingId, {
+        ...(u.status !== undefined ? { status: u.status } : {}),
+        ...(u.groupKey !== undefined ? { groupKey: u.groupKey } : {}),
+        ...(u.githubCommentId !== undefined ? { githubCommentId: u.githubCommentId } : {}),
+      });
+    }
+    const findingsPosted = findingsOf(ctx, reviewId).filter((f) => f.status === "posted").length;
+    ctx.db.patch(reviewId, {
+      verdict,
+      findingsPosted,
+      ...(githubReviewId !== undefined ? { githubReviewId } : {}),
+    });
+    return { findingsPosted };
   },
 });

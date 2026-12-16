@@ -13,12 +13,18 @@ import type { SnapshotSource } from "../context/snapshotCache.ts";
 import type { GitHubClient } from "../github/client.ts";
 import type { FetchLike } from "../llm/client.ts";
 import type { BudgetSettings } from "./budget.ts";
+import type { CritiquePolicy } from "./critique.ts";
 import type { LookupLimits } from "./lookups.ts";
 
-/** The GitHub surface the pipeline uses. Check-run methods are optional (an adapter without them skips the check). */
+/**
+ * The GitHub surface the pipeline uses. Check-run and review methods are optional: an adapter without them skips the
+ * check run, or publishing the review (findings are still graded, grouped and given a verdict).
+ */
 export type ReviewGitHub = SnapshotSource &
   Pick<GitHubClient, "getPullRequest" | "getPullRequestDiff"> &
-  Partial<Pick<GitHubClient, "compareCommitsDiff" | "createCheckRun" | "updateCheckRun">>;
+  Partial<
+    Pick<GitHubClient, "compareCommitsDiff" | "createCheckRun" | "updateCheckRun" | "submitPullRequestReview" | "listPullRequestReviewComments">
+  >;
 
 export interface ReviewGitHubRequest {
   owner: string;
@@ -45,6 +51,12 @@ export interface ReviewRuntime {
   maxOutputTokens?: number;
   /** Sleep used between refusal retries. */
   sleep?: (ms: number) => Promise<void>;
+  /** Drafts graded per self-critique call (default 6). */
+  critiqueBatchSize?: number;
+  /** Confidence floors of the self-critique filter. */
+  critiquePolicy?: Partial<CritiquePolicy>;
+  /** Inline comments per review before the rest move to the summary (default 15). */
+  maxInlineComments?: number;
 }
 
 const REGISTRY = Symbol.for("prunae.review.runtime");

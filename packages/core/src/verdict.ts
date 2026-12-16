@@ -1,0 +1,266 @@
+/**
+ * Review verdict and the Markdown Prunae posts to GitHub.
+ *
+ * Verdict, in order of precedence:
+ * - `partial`          any changed file went unread (a failed part): an incomplete review never approves;
+ * - `request_changes`  any posted finding is `critical` or `high`;
+ * - `comment`          posted findings are all `medium` / `low` / `info`;
+ * - `approve`          nothing posted and every file was read.
+ *
+ * Formatters are deliberately low-noise: one severity badge, the defect in a sentence, the explanation, an optional
+ * committable suggestion, and the other locations of the same root cause. Nothing else.
+ */
+import type { FindingLocation } from "./grouping.ts";
+import { SEVERITIES, type CritiqueGrade, type Severity, type Verdict } from "./types.ts";
+
+export type SeverityCounts = Record<Severity, number>;
+
+export interface VerdictInput {
+  /** Every finding the review posts (inline, overflow or summary-only), duplicates already removed. */
+  findings: readonly { severity: Severity }[];
+  /** Files that could not be reviewed (failed parts). */
+  filesSkipped: number;
+}
+
+export interface VerdictResult {
+  verdict: Verdict;
+  /** Posted `critical` + `high` findings. */
+  blocking: number;
+  total: number;
+  counts: SeverityCounts;
+}
+
+export const BLOCKING_SEVERITIES: readonly Severity[] = ["critical", "high"];
+
+export function emptySeverityCounts(): SeverityCounts {
+  return { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+}
+
+export function computeVerdict(input: VerdictInput): VerdictResult {
+  const counts = emptySeverityCounts();
+  for (const f of input.findings) counts[f.severity] += 1;
+  const blocking = counts.critical + counts.high;
+  const total = input.findings.length;
+  const verdict: Verdict =
+    input.filesSkipped > 0 ? "partial" : blocking > 0 ? "request_changes" : total > 0 ? "comment" : "approve";
+  return { verdict, blocking, total, counts };
+}
+
+/** GitHub review event. A `partial` review is posted as a plain comment (its summary says what was not read). */
+export function reviewEventFor(verdict: Verdict): "APPROVE" | "COMMENT" | "REQUEST_CHANGES" {
+  return verdict === "approve" ? "APPROVE" : verdict === "request_changes" ? "REQUEST_CHANGES" : "COMMENT";
+}
+
+/**
+ * Check-run conclusion: `success` for a clean review, `action_required` when a blocking finding was posted (also on a
+ * partial review), `neutral` otherwise.
+ */
+export function checkConclusionFor(result: Pick<VerdictResult, "verdict" | "blocking">): "success" | "neutral" | "action_required" {
+  if (result.verdict === "approve") return "success";
+  if (result.verdict === "request_changes" || result.blocking > 0) return "action_required";
+  return "neutral";
+}
+
+export const VERDICT_LABELS: Readonly<Record<Verdict, string>> = {
+  approve: "No issues found",
+  comment: "Comments",
+  request_changes: "Changes requested",
+  partial: "Partial review",
+};
+
+export const SEVERITY_BADGES: Readonly<Record<Severity, string>> = {
+  critical: "🛑 Critical",
+  high: "🔴 High",
+  medium: "🟠 Medium",
+  low: "🟡 Low",
+  info: "🔵 Info",
+};
+
+/** `2 high, 1 medium`; empty string when there are none. */
+export function formatSeverityCounts(counts: SeverityCounts): string {
+  return SEVERITIES.filter((s) => counts[s] > 0)
+    .map((s) => `${counts[s]} ${s}`)
+    .join(", ");
+}
+
+/** One-line check-run title, e.g. `Changes requested · 3 findings (1 high, 2 medium)`. */
+export function verdictTitle(result: VerdictResult): string {
+  const label = VERDICT_LABELS[result.verdict];
+  if (result.total === 0) return label;
+  return `${label} · ${result.total} finding${result.total === 1 ? "" : "s"} (${formatSeverityCounts(result.counts)})`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Markdown helpers
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Wraps code in a fence longer than any backtick run inside it. */
+export function fenceCode(code: string, info = ""): string {
+  const longestRun = Math.max(0, ...Array.from(code.matchAll(/`+/g), (m) => m[0].length));
+  const fence = "`".repeat(Math.max(3, longestRun + 1));
+  const body = code.endsWith("\n") ? code : `${code}\n`;
+  return `${fence}${info}\n${body}${fence}`;
+}
+
+/** Inline code span that survives backticks in the text. */
+export function inlineCode(text: string): string {
+  const longestRun = Math.max(0, ...Array.from(text.matchAll(/`+/g), (m) => m[0].length));
+  const ticks = "`".repeat(longestRun + 1);
+  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  return `${ticks}${pad}${text}${pad}${ticks}`;
+}
+
+/** `path:12` or `path:12-14`. */
+export function formatLocation(location: FindingLocation): string {
+  const range = location.endLine !== undefined && location.endLine > location.line ? `${location.line}-${location.endLine}` : `${location.line}`;
+  return `${location.path}:${range}`;
+}
+
+/** Collapses whitespace and cuts at a word boundary. */
+export function excerpt(text: string, max = 160): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  const cut = flat.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Inline comment
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface InlineCommentInput {
+  severity: Severity;
+  category: string;
+  title: string;
+  body: string;
+  critiqueGrade?: CritiqueGrade;
+  suggestion?: string;
+  /** Other locations of the same root cause. */
+  alsoAt?: readonly FindingLocation[];
+}
+
+export interface InlineCommentOptions {
+  /**
+   * Render `suggestion` as a committable ```` ```suggestion ```` block. Only correct when the comment sits exactly on
+   * the lines the suggestion replaces; otherwise it is shown as a plain code block. Default true.
+   */
+  committableSuggestion?: boolean;
+  /** At most this many `Also at` locations are listed; the rest are counted. Default 10. */
+  maxAlsoAt?: number;
+}
+
+export function formatInlineComment(input: InlineCommentInput, options: InlineCommentOptions = {}): string {
+  const meta = [`**${SEVERITY_BADGES[input.severity]}**`, oneLine(input.category)];
+  if (input.critiqueGrade === "proven") meta.push("verified");
+  const parts = [meta.filter((m) => m !== "").join(" · "), `**${oneLine(input.title)}**`];
+  const body = input.body.trim();
+  if (body !== "" && oneLine(body) !== oneLine(input.title)) parts.push(body);
+  if (input.suggestion !== undefined && input.suggestion.trim() !== "") {
+    parts.push(
+      options.committableSuggestion === false
+        ? `Suggested change:\n\n${fenceCode(input.suggestion)}`
+        : fenceCode(input.suggestion, "suggestion"),
+    );
+  }
+  const alsoAt = input.alsoAt ?? [];
+  if (alsoAt.length > 0) {
+    const max = Math.max(1, options.maxAlsoAt ?? 10);
+    const listed = alsoAt.slice(0, max).map((l) => inlineCode(formatLocation(l)));
+    const more = alsoAt.length - listed.length;
+    parts.push(`Also at: ${listed.join(", ")}${more > 0 ? `, and ${more} more` : ""}`);
+  }
+  return parts.join("\n\n");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review summary
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface SummaryFinding extends FindingLocation {
+  severity: Severity;
+  title: string;
+  body?: string;
+  /** Number of further locations of the same root cause. */
+  moreLocations?: number;
+}
+
+export interface ReviewSummaryInput {
+  verdict: VerdictResult;
+  filesChanged: number;
+  filesReviewed: number;
+  filesSkipped: number;
+  /** Files excluded by filters (lockfiles, generated, vendored…). */
+  filesExcluded?: number;
+  /** Findings posted as inline comments. */
+  inlineCount: number;
+  /** Anchored findings over the inline-comment cap. */
+  overflow?: readonly SummaryFinding[];
+  /** Findings whose location is outside the diff. */
+  unanchored?: readonly SummaryFinding[];
+  /** Paths that could not be reviewed. */
+  skippedFiles?: readonly string[];
+  /** A short walkthrough of the change. */
+  walkthrough?: string;
+  /** Operational notes (stages left out, verification that ran out of time…), shown collapsed. */
+  diagnostics?: readonly string[];
+  /** Cap on summary-only findings listed. Default 30. */
+  maxListed?: number;
+}
+
+function summaryFindingLine(f: SummaryFinding): string {
+  const more = f.moreLocations !== undefined && f.moreLocations > 0 ? ` (+${f.moreLocations} more location${f.moreLocations === 1 ? "" : "s"})` : "";
+  const head = `- **${SEVERITY_BADGES[f.severity]}** ${inlineCode(formatLocation(f))} — ${oneLine(f.title)}${more}`;
+  const detail = f.body !== undefined && f.body.trim() !== "" && oneLine(f.body) !== oneLine(f.title) ? `\n  ${excerpt(f.body)}` : "";
+  return head + detail;
+}
+
+function findingList(title: string, findings: readonly SummaryFinding[], max: number): string {
+  const listed = findings.slice(0, max).map(summaryFindingLine);
+  const rest = findings.length - listed.length;
+  if (rest > 0) listed.push(`- …and ${rest} more`);
+  return `### ${title}\n\n${listed.join("\n")}`;
+}
+
+/** The review body: verdict, coverage, findings that are not inline comments, unread files and diagnostics. */
+export function formatReviewSummary(input: ReviewSummaryInput): string {
+  const { verdict } = input;
+  const sections: string[] = [`## Prunae review: ${VERDICT_LABELS[verdict.verdict]}`];
+
+  if (verdict.verdict === "partial") {
+    sections.push(
+      `> [!WARNING]\n> Partial review: ${input.filesSkipped} of ${input.filesChanged} changed file${input.filesChanged === 1 ? "" : "s"} could not be reviewed. This review is not an approval.`,
+    );
+  }
+
+  const coverage = [`**Coverage:** ${input.filesReviewed}/${input.filesChanged} files reviewed`];
+  if (input.filesSkipped > 0) coverage.push(`${input.filesSkipped} not reviewed`);
+  if (input.filesExcluded !== undefined && input.filesExcluded > 0) coverage.push(`${input.filesExcluded} excluded by filters`);
+  const findingsLine =
+    verdict.total === 0
+      ? "**Findings:** none"
+      : `**Findings:** ${verdict.total} (${formatSeverityCounts(verdict.counts)}), ${input.inlineCount} as inline comment${input.inlineCount === 1 ? "" : "s"}`;
+  sections.push(`${coverage.join(" · ")}\n${findingsLine}`);
+
+  const walkthrough = input.walkthrough?.trim();
+  if (walkthrough) sections.push(walkthrough);
+
+  const max = Math.max(1, input.maxListed ?? 30);
+  if (input.unanchored && input.unanchored.length > 0) sections.push(findingList("Outside the diff", input.unanchored, max));
+  if (input.overflow && input.overflow.length > 0) sections.push(findingList("More findings", input.overflow, max));
+
+  if (input.skippedFiles && input.skippedFiles.length > 0) {
+    const listed = input.skippedFiles.slice(0, max).map((p) => `- ${inlineCode(p)}`);
+    if (input.skippedFiles.length > max) listed.push(`- …and ${input.skippedFiles.length - max} more`);
+    sections.push(`### Not reviewed\n\n${listed.join("\n")}`);
+  }
+
+  if (input.diagnostics && input.diagnostics.length > 0) {
+    sections.push(`<details>\n<summary>Diagnostics</summary>\n\n${input.diagnostics.map((d) => `- ${oneLine(d)}`).join("\n")}\n\n</details>`);
+  }
+  return sections.join("\n\n");
+}

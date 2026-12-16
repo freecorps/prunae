@@ -1212,6 +1212,18 @@ export class GitHubClient {
     return readReview(data);
   }
 
+  /**
+   * The inline comments of one submitted review, oldest first (GitHub's order: the order they were submitted in).
+   * `POST .../reviews` does not return comment ids, so the publisher reads them back from here.
+   */
+  async listPullRequestReviewComments(owner: string, repo: string, pullNumber: number, reviewId: number): Promise<ReviewComment[]> {
+    return this.#paginate(
+      `${repoPath(owner, repo)}/pulls/${seg(pullNumber)}/reviews/${seg(reviewId)}/comments`,
+      {},
+      readReviewComment,
+    );
+  }
+
   // -------------------------------------------------------------------------------------------------------------
   // Check runs
   // -------------------------------------------------------------------------------------------------------------

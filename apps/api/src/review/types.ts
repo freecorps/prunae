@@ -39,8 +39,8 @@ export interface PullRequestFacts {
   headSha: string;
 }
 
-/** Usage-ledger stages written by the reviewing stage. */
-export type ReviewLlmStage = "review_part" | "review_part_degraded" | "system_pass" | "security_pass";
+/** Usage-ledger stages written by the reviewing and critiquing stages. */
+export type ReviewLlmStage = "review_part" | "review_part_degraded" | "system_pass" | "security_pass" | "critique";
 
 /** One LLM call as it lands in the trace (redacted before archiving). */
 export interface LlmCallTrace {

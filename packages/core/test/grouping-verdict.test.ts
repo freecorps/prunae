@@ -1,0 +1,224 @@
+import { describe, expect, it } from "vitest";
+import {
+  alsoAtLocations,
+  checkConclusionFor,
+  computeVerdict,
+  dedupeFindings,
+  formatInlineComment,
+  formatReviewSummary,
+  groupFindings,
+  isDuplicateFinding,
+  normalizeTitle,
+  partitionForPublishing,
+  reviewEventFor,
+  rootCauseKey,
+  verdictTitle,
+  type GroupableFinding,
+} from "../src/index.ts";
+
+let next = 0;
+function finding(overrides: Partial<GroupableFinding> & { path?: string; line?: number } = {}): GroupableFinding {
+  next += 1;
+  return {
+    id: overrides.id ?? `f${String(next).padStart(3, "0")}`,
+    path: "src/a.ts",
+    line: 10,
+    severity: "medium",
+    category: "correctness",
+    confidence: 0.8,
+    title: "Null user dereferenced after lookup",
+    ...overrides,
+  };
+}
+
+describe("dedupeFindings", () => {
+  it("merges overlapping findings from different stages, keeping the strongest", () => {
+    const fromPart = finding({ id: "part", line: 10, endLine: 12, severity: "medium", confidence: 0.7, title: "User may be null after findUser" });
+    const fromSecurity = finding({ id: "sec", line: 12, severity: "high", category: "security", confidence: 0.9, title: "findUser may return a null user" });
+    const fromSystem = finding({ id: "sys", line: 14, severity: "medium", confidence: 0.95, title: "Null user from findUser dereferenced" });
+    const elsewhere = finding({ id: "far", line: 80, title: "User may be null after findUser" });
+    const otherFile = finding({ id: "other", path: "src/b.ts", line: 10, title: "User may be null after findUser" });
+
+    const { findings, duplicates } = dedupeFindings([fromPart, fromSecurity, fromSystem, elsewhere, otherFile]);
+    // The part's and the system pass's drafts fold into the security pass's high-severity finding.
+    expect(findings.map((f) => f.id)).toEqual(["sec", "far", "other"]);
+    expect(duplicates).toEqual([
+      { keptId: "sec", droppedId: "sys" },
+      { keptId: "sec", droppedId: "part" },
+    ]);
+  });
+
+  it("prefers a better critique grade, then confidence, at equal severity", () => {
+    const likely = finding({ id: "likely", critiqueGrade: "likely", confidence: 0.99 });
+    const proven = finding({ id: "proven", critiqueGrade: "proven", confidence: 0.6 });
+    expect(dedupeFindings([likely, proven]).findings.map((f) => f.id)).toEqual(["proven"]);
+    const lo = finding({ id: "lo", confidence: 0.6 });
+    const hi = finding({ id: "hi", confidence: 0.9 });
+    expect(dedupeFindings([lo, hi]).findings.map((f) => f.id)).toEqual(["hi"]);
+  });
+
+  it("keeps different defects on the same line apart", () => {
+    const a = finding({ title: "SQL query built by string concatenation", category: "security" });
+    const b = finding({ title: "Connection is never released on error", category: "reliability" });
+    expect(isDuplicateFinding(a, b)).toBe(false);
+    expect(dedupeFindings([a, b]).findings).toHaveLength(2);
+  });
+
+  it("treats ranges more than the line gap apart as distinct", () => {
+    const a = finding({ line: 10 });
+    const b = finding({ line: 14 });
+    const c = finding({ line: 13 });
+    expect(isDuplicateFinding(a, b)).toBe(false);
+    expect(isDuplicateFinding(a, c)).toBe(true);
+    expect(isDuplicateFinding(a, b, { lineGap: 5 })).toBe(true);
+  });
+});
+
+describe("groupFindings", () => {
+  it("groups one root cause across locations with the strongest occurrence as primary and lists Also at", () => {
+    const a = finding({ id: "a", path: "src/orders.ts", line: 12, title: "Missing await on `saveOrder()`", severity: "medium" });
+    const b = finding({ id: "b", path: "src/users.ts", line: 40, title: "Missing await on `saveUser()` at line 40", severity: "high" });
+    const c = finding({ id: "c", path: "src/carts.ts", line: 7, endLine: 9, title: "Missing await on saveCart()", severity: "medium" });
+    const lone = finding({ id: "lone", path: "src/x.ts", line: 3, title: "Off-by-one in pagination", severity: "low" });
+
+    const groups = groupFindings([a, lone, b, c]);
+    expect(groups).toHaveLength(2);
+    const [group, single] = groups;
+    expect(group!.primary.id).toBe("b");
+    expect(group!.others.map((f) => f.id)).toEqual(["c", "a"]);
+    expect(group!.key).toBe("correctness:missing-await-on");
+    expect(alsoAtLocations(group!)).toEqual([
+      { path: "src/carts.ts", line: 7, endLine: 9 },
+      { path: "src/orders.ts", line: 12 },
+    ]);
+    expect(single!.primary.id).toBe("lone");
+    expect(single!.others).toEqual([]);
+
+    const comment = formatInlineComment({ ...group!.primary, body: "The promise is dropped.", alsoAt: alsoAtLocations(group!) });
+    expect(comment).toContain("Also at: `src/carts.ts:7-9`, `src/orders.ts:12`");
+  });
+
+  it("honors an explicit groupKey over differing titles", () => {
+    const a = finding({ id: "a", groupKey: "unchecked-input", title: "Body not validated", line: 5 });
+    const b = finding({ id: "b", groupKey: "unchecked-input", title: "Query string trusted", path: "src/b.ts", line: 9 });
+    const groups = groupFindings([a, b]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.key).toBe("unchecked-input");
+    expect(rootCauseKey({ category: "Security", title: "Token compared with `===` at line 4" })).toBe("security:token-compared-with");
+    expect(normalizeTitle('Use "strict" mode 3 times')).toBe("use mode times");
+  });
+});
+
+describe("partitionForPublishing", () => {
+  it("caps inline comments and moves the overflow and unanchored groups to the summary", () => {
+    const groups = Array.from({ length: 20 }, (_, i) => ({ id: i, anchored: i !== 3 }));
+    const { inline, overflow, unanchored } = partitionForPublishing(groups, { isAnchored: (g) => g.anchored });
+    expect(inline).toHaveLength(15);
+    expect(inline.map((g) => g.id)).toEqual([0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    expect(overflow.map((g) => g.id)).toEqual([16, 17, 18, 19]);
+    expect(unanchored.map((g) => g.id)).toEqual([3]);
+    expect(partitionForPublishing(groups, { isAnchored: () => true, maxInlineComments: 2 }).overflow).toHaveLength(18);
+  });
+});
+
+describe("computeVerdict", () => {
+  it("requests changes for any critical or high finding", () => {
+    const result = computeVerdict({ findings: [{ severity: "low" }, { severity: "high" }], filesSkipped: 0 });
+    expect(result).toEqual({ verdict: "request_changes", blocking: 1, total: 2, counts: { critical: 0, high: 1, medium: 0, low: 1, info: 0 } });
+    expect(reviewEventFor(result.verdict)).toBe("REQUEST_CHANGES");
+    expect(checkConclusionFor(result)).toBe("action_required");
+    expect(verdictTitle(result)).toBe("Changes requested · 2 findings (1 high, 1 low)");
+  });
+
+  it("comments when only medium/low/info findings are posted", () => {
+    const result = computeVerdict({ findings: [{ severity: "medium" }, { severity: "info" }], filesSkipped: 0 });
+    expect(result.verdict).toBe("comment");
+    expect(reviewEventFor(result.verdict)).toBe("COMMENT");
+    expect(checkConclusionFor(result)).toBe("neutral");
+  });
+
+  it("approves only a clean review with every file read", () => {
+    const result = computeVerdict({ findings: [], filesSkipped: 0 });
+    expect(result.verdict).toBe("approve");
+    expect(reviewEventFor(result.verdict)).toBe("APPROVE");
+    expect(checkConclusionFor(result)).toBe("success");
+    expect(verdictTitle(result)).toBe("No issues found");
+  });
+
+  it("is partial whenever a file went unread, never approve, and posts as a comment", () => {
+    const clean = computeVerdict({ findings: [], filesSkipped: 1 });
+    expect(clean.verdict).toBe("partial");
+    expect(reviewEventFor(clean.verdict)).toBe("COMMENT");
+    expect(checkConclusionFor(clean)).toBe("neutral");
+    const blocking = computeVerdict({ findings: [{ severity: "critical" }], filesSkipped: 2 });
+    expect(blocking.verdict).toBe("partial");
+    expect(checkConclusionFor(blocking)).toBe("action_required");
+  });
+});
+
+describe("Markdown formatting", () => {
+  it("formats a low-noise inline comment with a committable suggestion", () => {
+    const text = formatInlineComment({
+      severity: "high",
+      category: "correctness",
+      critiqueGrade: "proven",
+      title: "Total ignores the discount",
+      body: "`applyDiscount` returns a new value that is never used, so customers are overcharged.",
+      suggestion: "  const total = applyDiscount(amount);",
+    });
+    expect(text).toBe(
+      [
+        "**🔴 High** · correctness · verified",
+        "**Total ignores the discount**",
+        "`applyDiscount` returns a new value that is never used, so customers are overcharged.",
+        "```suggestion\n  const total = applyDiscount(amount);\n```",
+      ].join("\n\n"),
+    );
+  });
+
+  it("shows a suggestion as plain code when it cannot be committed, with a longer fence for backticks", () => {
+    const text = formatInlineComment(
+      { severity: "low", category: "maintainability", title: "t", body: "b", suggestion: "const s = ```x```;" },
+      { committableSuggestion: false },
+    );
+    expect(text).toContain("Suggested change:\n\n````\nconst s = ```x```;\n````");
+    expect(text).not.toContain("suggestion\n");
+  });
+
+  it("lists at most maxAlsoAt locations", () => {
+    const alsoAt = Array.from({ length: 5 }, (_, i) => ({ path: "src/a.ts", line: i + 1 }));
+    const text = formatInlineComment({ severity: "medium", category: "c", title: "t", body: "b", alsoAt }, { maxAlsoAt: 2 });
+    expect(text).toContain("Also at: `src/a.ts:1`, `src/a.ts:2`, and 3 more");
+  });
+
+  it("formats the review summary with coverage, overflow, unanchored findings, skipped files and diagnostics", () => {
+    const verdict = computeVerdict({ findings: [{ severity: "high" }, { severity: "medium" }, { severity: "low" }], filesSkipped: 1 });
+    const text = formatReviewSummary({
+      verdict,
+      filesChanged: 4,
+      filesReviewed: 2,
+      filesSkipped: 1,
+      filesExcluded: 1,
+      inlineCount: 1,
+      overflow: [{ severity: "medium", path: "src/b.ts", line: 3, title: "Race on cache fill", body: "Two requests  fill\nthe cache.", moreLocations: 2 }],
+      unanchored: [{ severity: "low", path: "src/c.ts", line: 99, endLine: 101, title: "Stale comment" }],
+      skippedFiles: ["src/big.ts"],
+      walkthrough: "Adds a cache in front of the user service.",
+      diagnostics: ["security_pass left out: timeout", "self-critique: 1 batch ran out of time; 2 drafts kept ungraded"],
+    });
+    expect(text).toContain("## Prunae review: Partial review");
+    expect(text).toContain("Partial review: 1 of 4 changed files could not be reviewed. This review is not an approval.");
+    expect(text).toContain("**Coverage:** 2/4 files reviewed · 1 not reviewed · 1 excluded by filters");
+    expect(text).toContain("**Findings:** 3 (1 high, 1 medium, 1 low), 1 as inline comment");
+    expect(text).toContain("### More findings\n\n- **🟠 Medium** `src/b.ts:3` — Race on cache fill (+2 more locations)\n  Two requests fill the cache.");
+    expect(text).toContain("### Outside the diff\n\n- **🟡 Low** `src/c.ts:99-101` — Stale comment");
+    expect(text).toContain("### Not reviewed\n\n- `src/big.ts`");
+    expect(text).toContain("<summary>Diagnostics</summary>");
+    expect(text).toContain("- security_pass left out: timeout");
+  });
+
+  it("keeps a clean summary short", () => {
+    const text = formatReviewSummary({ verdict: computeVerdict({ findings: [], filesSkipped: 0 }), filesChanged: 2, filesReviewed: 2, filesSkipped: 0, inlineCount: 0 });
+    expect(text).toBe("## Prunae review: No issues found\n\n**Coverage:** 2/2 files reviewed\n**Findings:** none");
+  });
+});

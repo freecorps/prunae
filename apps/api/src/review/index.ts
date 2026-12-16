@@ -6,3 +6,5 @@ export * from "./lookups.ts";
 export * from "./runner.ts";
 export * from "./trace.ts";
 export * from "./runtime.ts";
+export * from "./critique.ts";
+export * from "./publish.ts";
