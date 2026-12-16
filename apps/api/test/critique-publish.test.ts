@@ -149,6 +149,7 @@ interface GitHubCall {
 }
 
 interface FakeGitHubOptions {
+  truncatedTree?: boolean;
   /** Reject a review that carries inline comments with HTTP 422. */
   rejectInline?: boolean;
   /** Delay the review submission (to observe the `publishing` status). */
@@ -156,6 +157,8 @@ interface FakeGitHubOptions {
 }
 
 function fakeGitHub(diff: string, options: FakeGitHubOptions = {}) {
+  // The snapshot cache keys trees by repository and immutable revision across tests.
+  const headSha = options.truncatedTree ? "d".repeat(40) : HEAD;
   const calls: GitHubCall[] = [];
   let reviewComments: { path: string; body: string }[] = [];
   const fetch: FetchLike = async (input, init) => {
@@ -182,7 +185,7 @@ function fakeGitHub(diff: string, options: FakeGitHubOptions = {}) {
         html_url: `https://github.com/acme/app/pull/${PR}`,
         user: { login: "octo", type: "User" },
         base: { ref: "main", sha: BASE_SHA, repo: { full_name: "acme/app" } },
-        head: { ref: "feat/tax", sha: HEAD, repo: { full_name: "acme/app" } },
+        head: { ref: "feat/tax", sha: headSha, repo: { full_name: "acme/app" } },
         labels: [],
         additions: 4,
         deletions: 3,
@@ -194,14 +197,14 @@ function fakeGitHub(diff: string, options: FakeGitHubOptions = {}) {
     }
     if (path.startsWith("/contents/")) {
       const file = decodeURIComponent(path.slice("/contents/".length));
-      const text = url.searchParams.get("ref") === HEAD ? HEAD_FILES[file] : undefined;
+      const text = url.searchParams.get("ref") === headSha ? HEAD_FILES[file] : undefined;
       if (text === undefined) return json({ message: "Not Found" }, 404);
       return json({ type: "file", path: file, sha: `blob-${file}`, size: text.length, encoding: "base64", content: utf8Base64(text) });
     }
     if (path.startsWith("/git/trees/")) {
       return json({
-        sha: HEAD,
-        truncated: false,
+        sha: headSha,
+        truncated: options.truncatedTree ?? false,
         tree: Object.entries(HEAD_FILES).map(([p, text]) => ({ path: p, mode: "100644", type: "blob", sha: `blob-${p}`, size: text.length })),
       });
     }
@@ -217,7 +220,7 @@ function fakeGitHub(diff: string, options: FakeGitHubOptions = {}) {
         node_id: "PRR_1",
         state: "COMMENTED",
         body: submitted.body,
-        commit_id: HEAD,
+        commit_id: headSha,
         html_url: `https://github.com/acme/app/pull/${PR}#pullrequestreview-777`,
         submitted_at: "2026-12-02T00:00:00Z",
       });
@@ -237,16 +240,16 @@ function fakeGitHub(diff: string, options: FakeGitHubOptions = {}) {
       );
     }
     if (path === "/check-runs" && method === "POST") {
-      return json({ id: 9001, name: "prunae/review", head_sha: HEAD, status: "in_progress", conclusion: null, html_url: null, details_url: null }, 201);
+      return json({ id: 9001, name: "prunae/review", head_sha: headSha, status: "in_progress", conclusion: null, html_url: null, details_url: null }, 201);
     }
     if (path === "/check-runs/9001" && method === "PATCH") {
-      return json({ id: 9001, name: "prunae/review", head_sha: HEAD, status: "completed", conclusion: "neutral", html_url: null, details_url: null });
+      return json({ id: 9001, name: "prunae/review", head_sha: headSha, status: "completed", conclusion: "neutral", html_url: null, details_url: null });
     }
     return json({ message: `unexpected ${method} ${url.pathname}` }, 404);
   };
   const reviews = () => calls.filter((c) => c.method === "POST" && c.path === `/repos/acme/app/pulls/${PR}/reviews`);
   const checkRuns = () => calls.filter((c) => c.path.includes("check-runs"));
-  return { calls, fetch, reviews, checkRuns };
+  return { calls, fetch, reviews, checkRuns, headSha };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -379,7 +382,7 @@ async function startReview(shard: string, diff: string, timeBudgetSeconds: numbe
   const { reviewId } = await ok(
     "mutation",
     "reviews:enqueue",
-    { repoId, prNumber: PR, prTitle: "Add tax", prAuthor: "octo", baseSha: BASE_SHA, headSha: HEAD, trigger: "manual" },
+    { repoId, prNumber: PR, prTitle: "Add tax", prAuthor: "octo", baseSha: BASE_SHA, headSha: github.headSha, trigger: "manual" },
     shard,
   );
   return { reviewId: reviewId as string, github, llm };
@@ -657,6 +660,20 @@ describe("critique → publish workflow", () => {
     expect(submitted!.body.body).toContain("self-critique: 2 of 3 batch(es) ran out of time");
     expect(submitted!.body.body).toContain("self-critique: 2 draft(s) withheld without a grade");
     expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "neutral" });
+  });
+
+  it("keeps an unconfirmed absence as a draft and reports the partial review", async () => {
+    const shard = "org:missing-tree";
+    const { reviewId, github } = await startReview(shard, INVOICE_DIFF, 60, { budget: { minThinkingSeconds: 0.1, degradedCallSeconds: 1 } }, call => {
+      if (call.kind === "turn1") return submit([{ ...F.high, body: "src/tax.ts does not exist." }]);
+      if (call.kind === "critique") return grades(call.user, () => "proven");
+      throw new Error(`unexpected ${call.kind}`);
+    }, { truncatedTree: true });
+    const { review, findings } = await waitForReview(shard, reviewId);
+    expect(review).toMatchObject({ verdict: "partial", findingsPosted: 0 });
+    expect(findings[0]).toMatchObject({ status: "draft" });
+    expect(findings[0]).not.toHaveProperty("critiqueGrade");
+    expect(github.reviews()[0]!.body.body).toContain("Withheld 1 draft because the head tree could not confirm file absence");
   });
 
   it("folds inline comments into the summary when GitHub rejects them, and still finalizes the check run", async () => {

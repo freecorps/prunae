@@ -53,6 +53,8 @@ import { cancelLaneItem, enqueueLaneAction, estimateCallCost, resolveApiKey } fr
 import { pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
 import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
+import { inputDigest, missingPaths } from "../src/review/focus.ts";
+import { PART_SYSTEM_PROMPT } from "../src/review/prompts.ts";
 import { reconcileCoverage } from "../src/review/coverage.ts";
 import type { PullRequestFile } from "../src/github/types.ts";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
@@ -832,7 +834,29 @@ export const reviewPart = internalAction({
           source = unavailableSource(describe(error));
         }
         const cache = new SnapshotCache({ bucket, github: source, owner: context.repo.owner, repo: context.repo.name });
-        outcome = await runReviewPart(
+        // Only a completed first read with no drafts or extra lookup inputs can be reused.
+        // Never reuse an approval, a side pass, a manual run or a delta.
+        const full = !record.incremental && !context.review.resumeFrom && record.coverage &&
+          !record.coverage.unknown && !record.coverage.missing.length;
+        const pack = record.parts.find(p => p.partIndex === partIndex)?.context;
+        const eligible = full && pack?.ok && !pack.diagnostics?.warnings.length && !pack.diagnostics?.truncatedSections.length;
+        // Bind each read to the head that produced it. On rebase, compare today's inputs
+        // against that exact prior head, allowing only the generated revision label to change.
+        const keyForHead = (sourceHead: string) => inputDigest(input.diff, input.context, [
+          PART_SYSTEM_PROMPT, "focus-v3", sourceHead, record.pr.baseSha,
+          models.endpoint._id, models.endpoint.provider, models.endpoint.baseUrl, models.review,
+          models.reviewReasoning, record.pr.title, record.pr.description, record.pr.author,
+          input.files, input.partIndex, input.totalParts,
+        ]);
+        const { trigger, priorReviewId, priorHeadSha } = context.review;
+        const cacheKey = (id: string) => `${traceBase(org, id)}/clean/${partIndex}.json`;
+        const cached = eligible && trigger === "synchronize" && priorReviewId && priorHeadSha
+          ? await getJson<string>(bucket, cacheKey(priorReviewId)).catch(() => null) : null;
+        const match = cached !== null && priorHeadSha !== undefined && cached === await keyForHead(priorHeadSha);
+        outcome = match ? {
+          partIndex, status: "completed", path: "reused", lookupCalls: 0, findings: [], hedged: false,
+          degraded: false, durationMs: now() - started, warnings: [], calls: [], lookups: [],
+        } : await runReviewPart(
           { ...input, pr: record.pr, allowedPaths: new Set(record.reviewedPaths) },
           {
             complete: completer(ctx, models.endpoint, reviewId),
@@ -855,6 +879,11 @@ export const reviewPart = internalAction({
             ...(runtime.sleep ? { sleep: runtime.sleep } : {}),
           },
         );
+        // Mint a key only for an actual model read. Never propagate hits across generations.
+        if (eligible && outcome.path === "one_turn" && outcome.status === "completed" && !outcome.degraded && !outcome.warnings.length &&
+            !outcome.findings.length && !outcome.lookupCalls) {
+          await putJson(bucket, cacheKey(reviewId), await keyForHead(record.pr.headSha), false).catch(() => undefined);
+        }
       }
     } catch (error) {
       outcome = failedOutcome(partIndex, describe(error), now() - started);
@@ -995,7 +1024,7 @@ export const finalizeReviewing = internalAction({
       },
       lookups: { calls: counts.lookupCalls, tokens: lookupTokens },
       findingsDrafted: counts.findingsDrafted,
-      filesChanged: (record?.reviewedPaths.length ?? 0) + (record?.excluded.length ?? 0),
+      filesChanged: counts.filesReviewed + counts.filesSkipped + (record?.excluded.length ?? 0),
       filesReviewed: counts.filesReviewed,
       filesSkipped: counts.filesSkipped,
       filesExcluded: (record?.excluded ?? []).map((e) => ({ path: e.path, reason: e.reason })),
@@ -1142,6 +1171,9 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     }),
   );
 
+  const absentClaims = drafts.map(d => missingPaths(d.title + "\n" + d.body));
+  const tree = absentClaims.some(paths => paths.length) ? await withTimeout(cache.getTree(record.pr.headSha), excerptMs) : null;
+  const present = new Set(tree?.ok ? tree.value.files.map(file => file.path) : []);
   const items: CritiqueItem[] = drafts.map((d) => {
     const trace = d.r2EvidenceKey !== undefined ? traces.get(d.r2EvidenceKey) : undefined;
     const drafted = trace?.outcome?.findings?.find((f) => f.path === d.path && f.line === d.line && f.title === d.title);
@@ -1182,13 +1214,26 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   });
 
   const policy = { minConfidence: 0.5, highConfidence: 0.85, ...runtime.critiquePolicy };
-  const decisions = drafts.map((d) => {
-    const grade = outcome.grades[d._id]?.grade;
-    return { findingId: d._id, grade, keep: keepAfterCritique(d.confidence, grade, policy) };
+  const decisions = drafts.map((d, index) => {
+    const claims = absentClaims[index] ?? [];
+    const disproved = claims.some(path => present.has(path));
+    const unknown = claims.length > 0 && !disproved && (!tree?.ok || tree.value.truncated);
+    if (unknown) {
+      // Leave the draft ungraded. Publication excludes it and reports partial coverage.
+      if (!outcome.ungradedIds.includes(d._id)) outcome.ungradedIds.push(d._id);
+      return { findingId: d._id, deferred: true, grade: undefined, keep: false,
+        explanation: "Incomplete head tree; file absence unverified" };
+    }
+    const grade = disproved ? "dismissed" as const : outcome.grades[d._id]?.grade;
+    return { findingId: d._id, deferred: false, grade, keep: keepAfterCritique(d.confidence, grade, policy),
+      explanation: disproved ? "The head tree contains the cited file" : undefined };
   });
+  const decided = decisions.filter(r => !r.deferred);
+  const deferred = decisions.length - decided.length;
+  if (deferred) outcome.notices.push(`Withheld ${deferred} draft${deferred === 1 ? "" : "s"} because the head tree could not confirm file absence. Run @prunae review to retry.`);
   await ctx.runMutation(internal.reviews.recordCritique, {
     reviewId,
-    results: decisions.map((r) => ({ findingId: r.findingId, keep: r.keep, ...(r.grade !== undefined ? { critiqueGrade: r.grade } : {}) })),
+    results: decided.map((r) => ({ findingId: r.findingId, keep: r.keep, ...(r.grade !== undefined ? { critiqueGrade: r.grade } : {}) })),
   });
 
   try {
@@ -1196,7 +1241,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
       version: 1,
       reviewId,
       policy,
-      decisions: decisions.map((r) => ({ ...r, reason: outcome.grades[r.findingId]?.reason })),
+      decisions: decisions.map((r) => ({ ...r, reason: r.explanation ?? outcome.grades[r.findingId]?.reason })),
       outcome,
     });
   } catch (error) {
@@ -1206,9 +1251,9 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const status = (s: string) => outcome.batches.filter((b) => b.status === s).length;
   return {
     drafts: drafts.length,
-    graded: Object.keys(outcome.grades).length,
+    graded: decisions.filter(r => r.grade !== undefined).length,
     dismissed: decisions.filter((r) => r.grade === "dismissed").length,
-    filtered: decisions.filter((r) => !r.keep && r.grade !== "dismissed").length,
+    filtered: decided.filter((r) => !r.keep && r.grade !== "dismissed").length,
     kept: decisions.filter((r) => r.keep).length,
     ungraded: outcome.ungradedIds.length,
     batches: outcome.batches.length,
@@ -1257,7 +1302,7 @@ type Verdict = Publication["verdict"]["verdict"];
 
 interface ArchivedTrace {
   diagnostics?: ReviewDiagnostics;
-  parts?: ({ outcome?: { summary?: string } } | { missing: true })[];
+  parts?: ({ outcome?: { summary?: string; path?: string } } | { missing: true })[];
   sidePasses?: ({ kind?: string; status?: string; summary?: string } | { missing: true })[];
 }
 
@@ -1337,6 +1382,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     if (f.groupKey !== undefined) out.groupKey = f.groupKey;
     return out;
   });
+  const reused = trace?.parts?.filter(p => "outcome" in p && p.outcome?.path === "reused").length ?? 0;
   const walkthrough = walkthroughOf(trace);
   const filesExcluded = prepared?.excluded.length ?? 0;
   const reviewedPaths = new Set(prepared?.reviewedPaths ?? []);
@@ -1356,6 +1402,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     skippedFiles: [...failedFiles].sort(),
     ...(walkthrough !== undefined ? { walkthrough } : {}),
     diagnostics: [
+      ...(reused ? [`${reused} clean part(s) reused after checking the diff and context. Checks ran for this commit.`] : []),
       ...(unknown ? ["GitHub file coverage could not be confirmed. Run @prunae review."] : []),
       ...(!unknown && failedFiles.size ? ["Run @prunae review-rest to retry incomplete coverage."] : []),
       ...(prepared?.coverage?.carried ? [`${prepared.coverage.carried} file(s) already reviewed at this revision.`] : []),

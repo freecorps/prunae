@@ -307,9 +307,9 @@ export const enqueueFromWebhook = internalMutation({
       .filter((r) => r.status === "completed" && r.headSha !== pr.headSha)
       .sort((a, b) => (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt) || b.startedAt - a.startedAt)[0];
     // Never use partial coverage as a baseline, even if the next push touches different files.
-    const prior = latest?.verdict !== "partial" && latest?.baseSha === pr.baseSha ? latest : undefined;
+    const prior = latest?.baseSha === pr.baseSha && latest.verdict && latest.verdict !== "partial" && !latest.error ? latest : undefined;
     // Superseded first: the older heads' workflows stop before the new review starts.
-    const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && r.headSha !== pr.headSha);
+    const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && (r.headSha !== pr.headSha || r.baseSha !== pr.baseSha));
     for (const review of superseded) {
       if (review.workflowId) workflow.cancel(ctx, review.workflowId);
       if (review.githubCheckRunId) ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId: review._id });
@@ -322,7 +322,8 @@ export const enqueueFromWebhook = internalMutation({
     const started = startReview(ctx, {
       ...pr,
       repoId,
-      ...(prior ? { priorReviewId: prior._id, priorHeadSha: prior.headSha } : {}),
+      ...(prior ? { priorReviewId: prior._id } : {}),
+      ...(prior ? { priorHeadSha: prior.headSha } : {}),
     });
     for (const review of superseded) ctx.db.patch(review._id, { supersededBy: started.reviewId });
     return {
