@@ -136,13 +136,11 @@ export function OverviewView() {
       }
 
       const selected = new Set(repositories);
-      const updates = await Promise.all(
-        installed
-          .filter((repo) => repo.autoReview !== selected.has(repo.fullName))
-          .map((repo) => reviewsData.setAutoReview(repo.id, selected.has(repo.fullName)).catch(() => false)),
-      );
-      if (updates.includes(false)) {
-        toast.error("Some auto-review settings could not be saved. Try again.");
+      const updates = installed
+        .filter((repo) => repo.autoReview !== selected.has(repo.fullName))
+        .map((repo) => ({ repoId: repo.id, autoReview: selected.has(repo.fullName) }));
+      if (updates.length && !(await reviewsData.updateReviewSettings(updates).catch(() => false))) {
+        toast.error("Couldn’t confirm auto-review settings. Check your selection and try again.");
         return false;
       }
 
@@ -188,6 +186,8 @@ export function OverviewView() {
             {...(onboardingRepos !== undefined ? { repositories: onboardingRepos } : {})}
             verifyInstallation={linkInstallation}
             onComplete={async (result) => {
+              // Endpoint creation can mark the workspace ready before the repository save finishes.
+              setShowWizard(true);
               const ok = await handleComplete(result);
               if (ok) setShowWizard(false);
               return ok;

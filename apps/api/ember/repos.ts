@@ -16,18 +16,29 @@ function validateBudget(seconds: number | undefined) {
   }
 }
 
-/** Patch only the preference being edited, without replaying stale repository metadata. */
+/** Validate the whole selection before applying any preferences in this tenant's transaction. */
 export const updateReviewSettings = mutation({
   shard: { org: fromAuth("org") },
-  args: { repoId: v.id("repositories"), timeBudgetSeconds: v.optional(v.number()), autoReview: v.optional(v.boolean()) },
-  handler: (ctx, { repoId, timeBudgetSeconds, autoReview }) => {
-    if (!ctx.db.get(repoId)?.enabled) throw new Error("Repository is not installed");
-    validateBudget(timeBudgetSeconds);
-    ctx.db.patch(repoId, {
-      ...(timeBudgetSeconds !== undefined ? { timeBudgetSeconds } : {}),
-      ...(autoReview !== undefined ? { autoReview } : {}),
-      updatedAt: ctx.now,
-    });
+  args: {
+    updates: v.array(v.object({
+      repoId: v.id("repositories"),
+      timeBudgetSeconds: v.optional(v.number()),
+      autoReview: v.optional(v.boolean()),
+    })),
+  },
+  handler: (ctx, { updates }) => {
+    for (const { repoId, timeBudgetSeconds, autoReview } of updates) {
+      if (!ctx.db.get(repoId)?.enabled) throw new Error("Repository is not installed");
+      if (timeBudgetSeconds === undefined && autoReview === undefined) throw new Error("Missing review setting");
+      validateBudget(timeBudgetSeconds);
+    }
+    for (const { repoId, timeBudgetSeconds, autoReview } of updates) {
+      ctx.db.patch(repoId, {
+        ...(timeBudgetSeconds !== undefined ? { timeBudgetSeconds } : {}),
+        ...(autoReview !== undefined ? { autoReview } : {}),
+        updatedAt: ctx.now,
+      });
+    }
     return null;
   },
 });

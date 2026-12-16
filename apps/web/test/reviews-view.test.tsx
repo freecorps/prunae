@@ -230,13 +230,13 @@ describe("repositories view", () => {
         }),
     );
     const useData = reviewsData.useReviewsData;
-    vi.spyOn(reviewsData, "useReviewsData").mockImplementation(() => ({ ...useData(), setReviewBudget: save }));
+    vi.spyOn(reviewsData, "useReviewsData").mockImplementation(() => ({ ...useData(), updateReviewSettings: save }));
     openView("repositories");
     const budget = (await screen.findByRole("combobox", {
       name: "Review budget for freecorps/ember",
     })) as HTMLSelectElement;
     fireEvent.change(budget, { target: { value: "600" } });
-    expect(save).toHaveBeenCalledWith("repo_ember", 600);
+    expect(save).toHaveBeenCalledWith([{ repoId: "repo_ember", timeBudgetSeconds: 600 }]);
     expect(budget.value).toBe("600");
     expect(budget.disabled).toBe(true);
     finish(false);
@@ -264,10 +264,11 @@ describe("repositories view", () => {
 
     const emberRow = screen.getByRole("row", { name: /freecorps\/ember/ });
     expect(emberRow.textContent).toContain("main");
-    const budget = screen.getByRole("combobox", { name: "Review budget for freecorps/ember" }) as HTMLSelectElement;
-    expect(budget.value).toBe("300");
-    fireEvent.change(budget, { target: { value: "600" } });
-    await waitFor(() => expect(budget.value).toBe("600"));
+    const budget = () =>
+      screen.getByRole("combobox", { name: "Review budget for freecorps/ember" }) as HTMLSelectElement;
+    expect(budget().value).toBe("300");
+    fireEvent.change(budget(), { target: { value: "600" } });
+    await waitFor(() => expect(budget().value).toBe("600"));
     expect(
       screen.getByRole("combobox", { name: "Review budget for freecorps/legacy-site" }).hasAttribute("disabled"),
     ).toBe(true);

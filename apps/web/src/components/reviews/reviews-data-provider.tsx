@@ -82,8 +82,7 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
       reviews,
       detailFor: (reviewId) => (reviewId === watched ? detail : undefined),
       watch: setWatched,
-      setAutoReview: async (repoId, autoReview) => (await update.safe({ repoId, autoReview })).ok,
-      setReviewBudget: async (repoId, timeBudgetSeconds) => (await update.safe({ repoId, timeBudgetSeconds })).ok,
+      updateReviewSettings: async (updates) => (await update.safe({ updates })).ok,
       sendFeedback: async (findingId, kind: FindingFeedback) => (await feedback.safe({ findingId, feedback: kind })).ok,
     }),
     [repoState.status, repositories, reviews, watched, detail, update, feedback],
@@ -127,8 +126,7 @@ function UnavailableReviewsData({ children }: { children: ReactNode }) {
       reviews: [],
       detailFor: () => null,
       watch: () => {},
-      setAutoReview: async () => false,
-      setReviewBudget: async () => false,
+      updateReviewSettings: async () => false,
       sendFeedback: async () => false,
     }),
     [],
@@ -158,19 +156,13 @@ function PreviewReviewsData({ children }: { children: ReactNode }) {
       reviews: [...state.reviews].sort((a, b) => b.startedAt - a.startedAt),
       detailFor: (reviewId) => state.details[reviewId] ?? null,
       watch: () => {},
-      setReviewBudget: async (repoId, timeBudgetSeconds) => {
+      updateReviewSettings: async (updates) => {
+        const patches = new Map(updates.map(({ repoId, ...settings }) => [repoId, settings]));
         setState((s) => ({
           ...s,
           repositories: s.repositories.map((r) =>
-            r.id === repoId ? { ...r, timeBudgetSeconds, updatedAt: Date.now() } : r,
+            patches.has(r.id) ? { ...r, ...patches.get(r.id), updatedAt: Date.now() } : r,
           ),
-        }));
-        return true;
-      },
-      setAutoReview: async (repoId, autoReview) => {
-        setState((s) => ({
-          ...s,
-          repositories: s.repositories.map((r) => (r.id === repoId ? { ...r, autoReview, updatedAt: Date.now() } : r)),
         }));
         return true;
       },

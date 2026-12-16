@@ -1,6 +1,6 @@
 import { makeFunctionReference } from "@freecorps/ember-client";
 import { ArrowRight, GitBranch, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { formatAgo, isRunning } from "@/components/reviews/format";
 import { ReviewStateBadge, Tag } from "@/components/reviews/review-badges";
@@ -27,7 +27,7 @@ export interface RepositoriesViewProps {
 
 /** Connected repositories: whether Prunae reviews each one on its own, its budget and its latest verdict. */
 export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
-  const { repositories, reviews, setAutoReview, loading, mode } = useReviewsData();
+  const { repositories, reviews, updateReviewSettings, loading, mode } = useReviewsData();
   const { client, syncGitHubOrgs } = useSession();
   // Optimistic switch positions until the source of truth catches up (or the call fails and they roll back).
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
@@ -86,7 +86,7 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
 
   const toggle = async (repo: RepositoryRow, next: boolean) => {
     setOverrides((prev) => ({ ...prev, [repo.id]: next }));
-    const ok = await setAutoReview(repo.id, next);
+    const ok = await updateReviewSettings([{ repoId: repo.id, autoReview: next }]).catch(() => false);
     setOverrides((prev) => {
       const rest = { ...prev };
       delete rest[repo.id];
@@ -188,7 +188,8 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
                       </span>
                     </TableCell>
                     <TableCell className="text-right font-mono text-[12px] tabular-nums">
-                      <ReviewBudget repo={repo} />
+                      {/* A new persisted budget clears the pending selection. */}
+                      <ReviewBudget key={repo.timeBudgetSeconds} repo={repo} />
                     </TableCell>
                     <TableCell>
                       {latest ? (
@@ -238,16 +239,14 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
 }
 
 function ReviewBudget({ repo }: { repo: RepositoryRow }) {
-  const { setReviewBudget } = useReviewsData();
+  const { updateReviewSettings } = useReviewsData();
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<number | null>(null);
-  // Keep the selection visible until the subscription delivers the saved budget.
-  useEffect(() => setPending(null), [repo.timeBudgetSeconds]);
   const options = [...new Set([120, 300, 600, 900, repo.timeBudgetSeconds])].sort((a, b) => a - b);
   const change = async (seconds: number) => {
     setPending(seconds);
     setSaving(true);
-    const saved = await setReviewBudget(repo.id, seconds).catch(() => false);
+    const saved = await updateReviewSettings([{ repoId: repo.id, timeBudgetSeconds: seconds }]).catch(() => false);
     setSaving(false);
     if (!saved) {
       setPending(null);
