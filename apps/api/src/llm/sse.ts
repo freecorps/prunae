@@ -3,6 +3,7 @@
  * streams into one `LlmCompletion`.
  */
 import { classifyStreamError, LlmError, parseError } from "./errors.ts";
+import { recoverDsmlToolCalls } from "./textToolCalls.ts";
 import type { LlmCompletion, LlmFinishReason, LlmStreamDelta, LlmToolCall, TokenUsage } from "./types.ts";
 
 export interface SseEvent {
@@ -295,12 +296,16 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
 
   finish(): LlmCompletion {
     if (!this.done && this.rawFinish === undefined) throw incomplete("OpenAI-compatible");
-    const toolCalls = finalizeToolCalls(this.tools.values());
+    let toolCalls = finalizeToolCalls(this.tools.values());
+    let text = this.text;
+    // Some DeepSeek-compatible gateways stream the model's native tool-call markup as content.
+    const recovered = toolCalls.length === 0 ? recoverDsmlToolCalls(text) : null;
+    if (recovered) ({ toolCalls, text } = recovered);
     let finishReason = mapOpenAiFinish(this.rawFinish ?? "stop");
     // Several compatible providers report "stop" even when the turn ends in tool calls.
     if (finishReason === "stop" && toolCalls.length > 0) finishReason = "tool_calls";
     const completion: LlmCompletion = {
-      text: this.text,
+      text,
       reasoning: this.reasoning,
       toolCalls,
       usage: this.usage ?? emptyUsage(),
