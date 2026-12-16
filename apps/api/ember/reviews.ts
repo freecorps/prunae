@@ -1,6 +1,7 @@
 import { v } from "@freecorps/ember-server";
 import { WorkflowManager } from "@freecorps/ember-workflows";
 import type { Doc, Id } from "./_generated/dataModel";
+import { internal } from "./_generated/api";
 import { components, fromAuth, internalMutation, internalQuery, mutation, query, type DatabaseReader, type MutationCtx } from "./_generated/server";
 import { ensureInstalledRepository } from "./repos";
 
@@ -158,6 +159,7 @@ export const markStatus = internalMutation({
     // A canceled review (e.g. the PR was closed) stays canceled even if its workflow step was already running.
     if (ctx.db.get(reviewId)?.status === "canceled") return null;
     const done = TERMINAL_REVIEW_STATUSES.includes(status);
+    if (status === "failed" || status === "canceled") ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId });
     ctx.db.patch(reviewId, {
       status,
       ...(verdict !== undefined ? { verdict } : {}),
@@ -176,6 +178,7 @@ type NewReview = {
   baseSha: string;
   headSha: string;
   trigger: ReviewTrigger;
+  resumeFrom?: Id<"reviews">;
   priorReviewId?: Id<"reviews">;
   priorHeadSha?: string;
 };
@@ -254,8 +257,9 @@ export const enqueueFromWebhook = internalMutation({
     baseSha: v.string(),
     headSha: v.string(),
     trigger: vReviewTrigger,
+    rest: v.optional(v.boolean()),
   },
-  handler: (ctx, { githubRepoId, fullName, defaultBranch, ...pr }): WebhookEnqueueResult => {
+  handler: (ctx, { githubRepoId, fullName, defaultBranch, rest, ...pr }): WebhookEnqueueResult => {
     const existing = ctx.db
       .query("repositories")
       .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", githubRepoId))
@@ -281,25 +285,34 @@ export const enqueueFromWebhook = internalMutation({
       .withIndex("by_repo_sha", (q) => q.eq("repoId", repoId).eq("headSha", pr.headSha))
       .collect();
     const blocking = sameHead.find(
-      (r) => ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed")),
+      (r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha &&
+        (ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed"))),
     );
     if (blocking) return { status: "skipped", reason: "duplicate_head_sha", repoId, reviewId: blocking._id };
 
     if (pr.trigger !== "synchronize") {
-      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId }) };
+      const previous = rest ? sameHead.filter((r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha && r.status === "completed")
+        .sort((a,b) => b.startedAt - a.startedAt)[0] : null;
+      // A pending set is valid only on the same PR, head, base and comparison interval.
+      const resumeFrom = previous?.verdict === "partial" ? previous._id : null;
+      const priorHeadSha = resumeFrom && previous?.diffMode === "incremental" ? previous.priorHeadSha : null;
+      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId, ...(resumeFrom ? { resumeFrom } : {}), ...(priorHeadSha ? { priorHeadSha } : {}) }) };
     }
 
     const ofPr = ctx.db
       .query("reviews")
       .withIndex("by_repo_pr", (q) => q.eq("repoId", repoId).eq("prNumber", pr.prNumber))
       .collect();
-    const prior = ofPr
+    const latest = ofPr
       .filter((r) => r.status === "completed" && r.headSha !== pr.headSha)
       .sort((a, b) => (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt) || b.startedAt - a.startedAt)[0];
+    // Never use partial coverage as a baseline, even if the next push touches different files.
+    const prior = latest?.verdict !== "partial" && latest?.baseSha === pr.baseSha ? latest : undefined;
     // Superseded first: the older heads' workflows stop before the new review starts.
     const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && r.headSha !== pr.headSha);
     for (const review of superseded) {
       if (review.workflowId) workflow.cancel(ctx, review.workflowId);
+      if (review.githubCheckRunId) ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId: review._id });
       ctx.db.patch(review._id, {
         status: "canceled",
         completedAt: ctx.now,
@@ -349,6 +362,7 @@ export const cancelActiveForPullRequest = internalMutation({
       .filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status));
     for (const review of active) {
       if (review.workflowId) workflow.cancel(ctx, review.workflowId);
+      if (review.githubCheckRunId) ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId: review._id });
       ctx.db.patch(review._id, { status: "canceled", completedAt: ctx.now });
     }
     return { canceled: active.length };
@@ -470,6 +484,7 @@ export const recordPrepared = internalMutation({
   handler: (ctx, { reviewId, r2DiffKey, filesChanged, parts, githubCheckRunId, prTitle, diffMode }) => {
     const review = ctx.db.get(reviewId);
     if (!review) return null;
+    if (review.status === "canceled" && githubCheckRunId) ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId });
     for (const part of partsOf(ctx, reviewId)) ctx.db.delete(part._id);
     for (const part of parts) {
       ctx.db.insert("reviewParts", {
@@ -650,8 +665,8 @@ export const recordSecretFindings = internalMutation({
  * are derived from its parts. A file is skipped when any part holding it failed, reviewed otherwise.
  */
 export const recordReviewingDone = internalMutation({
-  args: { reviewId: v.id("reviews") },
-  handler: (ctx, { reviewId }) => {
+  args: { reviewId: v.id("reviews"), missing: v.optional(v.number()), carried: v.optional(v.number()) },
+  handler: (ctx, { reviewId, missing = 0, carried = 0 }) => {
     const parts = partsOf(ctx, reviewId);
     for (const part of parts) {
       if (ACTIVE_PART_STATUSES.includes(part.status)) {
@@ -666,15 +681,15 @@ export const recordReviewingDone = internalMutation({
       .withIndex("by_review", (q) => q.eq("reviewId", reviewId))
       .collect()
       .filter((f) => f.status === "draft").length;
-    if (ctx.db.get(reviewId)) ctx.db.patch(reviewId, { filesReviewed: reviewed.size, filesSkipped: skipped.size });
+    if (ctx.db.get(reviewId)) ctx.db.patch(reviewId, { filesReviewed: reviewed.size + carried, filesSkipped: skipped.size + missing });
     return {
       totalParts: parts.length,
       failedParts: parts.filter((p) => p.status === "failed").length,
       degradedParts: parts.filter((p) => p.status === "degraded").length,
       hedgedParts: parts.filter((p) => p.hedged).length,
       lookupCalls: parts.reduce((n, p) => n + p.lookupCalls, 0),
-      filesReviewed: reviewed.size,
-      filesSkipped: skipped.size,
+      filesReviewed: reviewed.size + carried,
+      filesSkipped: skipped.size + missing,
       findingsDrafted,
     };
   },

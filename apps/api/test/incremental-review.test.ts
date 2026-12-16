@@ -1,3 +1,4 @@
+import { manifest } from "./manifest.ts";
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
@@ -214,7 +215,7 @@ interface FakeRepo {
   /** Full PR diff per head. */
   prDiffs: Record<string, string>;
   /** `base...head` → comparison status and unified diff. */
-  compares: Record<string, { status: "ahead" | "behind" | "identical" | "diverged"; diff?: string }>;
+  compares: Record<string, { status: "ahead" | "behind" | "identical" | "diverged"; manifestDiff?: string; diff?: string }>;
 }
 
 function fakeGitHub(repo: FakeRepo) {
@@ -231,6 +232,7 @@ function fakeGitHub(repo: FakeRepo) {
     const prefix = "/repos/acme/app";
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname;
 
+    if (path.endsWith("/files")) return json(manifest(repo.prDiffs[repo.head] ?? ""));
     if (path === `/pulls/${PR}`) {
       if (accept.includes("diff")) return new Response(repo.prDiffs[repo.head] ?? "", { status: 200 });
       return json({
@@ -250,7 +252,7 @@ function fakeGitHub(repo: FakeRepo) {
         labels: [],
         additions: 3,
         deletions: 2,
-        changed_files: 2,
+        changed_files: manifest(repo.prDiffs[repo.head] ?? "").length,
         commits: 1,
         created_at: "2026-12-01T00:00:00Z",
         updated_at: "2026-12-02T00:00:00Z",
@@ -268,7 +270,7 @@ function fakeGitHub(repo: FakeRepo) {
         total_commits: 1,
         merge_base_commit: { sha: BASE_SHA },
         commits: [],
-        files: [],
+        files: manifest(compare.manifestDiff ?? compare.diff ?? ""),
       });
     }
     if (path.startsWith("/contents/")) {
@@ -468,6 +470,40 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("incremental follow-up reviews", () => {
+  it("reviews available patches without claiming full coverage when the manifest is inconsistent", async () => {
+    const shard = "org:unknown-manifest";
+    // The manifest disagrees on invoice's line counts and omits tax entirely.
+    const compare = { status: "ahead" as const, diff: DELTA_INVOICE + DELTA_TAX, manifestDiff: FULL_INVOICE_H2 };
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 + DELTA_TAX },
+      compares: { [`${H1}...${H2}`]: compare } };
+    await setup(shard, repo, () => submit([]));
+    await waitForReview(shard, (await push(shard, H1, "opened")).reviewId);
+    repo.head = H2;
+    const result = await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    expect(result.review).toMatchObject({ verdict: "partial", filesReviewed: 2, filesSkipped: 0 });
+    expect(result.parts.flatMap((p: any) => p.files).sort()).toEqual(["src/billing/invoice.ts", "src/billing/tax.ts"]);
+  });
+
+  it("retries a missing incremental patch at the same head without repeating completed files", async () => {
+    const shard = "org:retry-patch";
+    const compare = { status: "ahead" as const, diff: DELTA_INVOICE, manifestDiff: DELTA_INVOICE + DELTA_TAX };
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 + DELTA_TAX },
+      compares: { [`${H1}...${H2}`]: compare } };
+    await setup(shard, repo, () => submit([]));
+    await waitForReview(shard, (await push(shard, H1, "opened")).reviewId);
+    repo.head = H2;
+    const partial = await push(shard, H2, "synchronize");
+    expect((await waitForReview(shard, partial.reviewId)).review.verdict).toBe("partial");
+    compare.diff = compare.manifestDiff;
+    const retry = await run("reviews:enqueueFromWebhook", {
+      githubRepoId: GITHUB_REPO_ID, fullName: "acme/app", defaultBranch: "main", prNumber: PR,
+      prTitle: "Invoices with tax", prAuthor: "octo", baseSha: BASE_SHA, headSha: H2, trigger: "mention", rest: true,
+    }, shard);
+    const done = await waitForReview(shard, retry.reviewId);
+    expect(done.review).toMatchObject({ verdict: "approve", filesReviewed: 2, filesSkipped: 0, diffMode: "incremental" });
+    expect(done.parts.flatMap((p: any) => p.files)).toEqual(["src/billing/tax.ts"]);
+  });
+
   it("synchronize cancels the superseded in-flight review and its workflow", async () => {
     const shard = "org:incremental-cancel";
     const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF + ROUTES_DIFF, [H2]: FULL_INVOICE_H2 + ROUTES_DIFF + DELTA_TAX }, compares: {} };

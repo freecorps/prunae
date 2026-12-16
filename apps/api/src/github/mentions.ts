@@ -18,7 +18,9 @@ export function isPrunaeBot(login: string | null | undefined): boolean {
 /** What a comment asks Prunae to do. */
 export type PrunaeCommand =
   /** `@prunae review`: (re-)review the pull request at its current head. */
-  | { kind: "review" }
+  | { kind: "review"; rest?: boolean }
+  | { kind: "help" }
+  | { kind: "resume" }
   /** `@prunae ignore [reason]`: stop / dismiss (semantics owned by the chat seam, Epic 5). */
   | { kind: "ignore"; reason: string }
   /**
@@ -147,6 +149,8 @@ export function parsePrunaeMention(body: string): PrunaeCommand | null {
   const verb = firstWord?.[1]?.toLowerCase();
   const tail = firstWord ? rest.slice(firstWord[0].length).replace(/^[\s.!?,;:]+/, "").trim() : rest;
 
+  if (verb === "review-rest") return { kind: "review", rest: true };
+  if (verb === "help" || verb === "resume") return { kind: verb };
   if (verb === "review" || verb === "re-review") return { kind: "review" };
   if (verb === "ignore") return { kind: "ignore", reason: tail };
   if (verb === "fix" || verb === "autofix") {

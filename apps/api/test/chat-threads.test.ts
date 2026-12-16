@@ -589,6 +589,11 @@ describe("@prunae PR chat", () => {
     await waitFor(async () => org.github.of("POST", /\/issues\/21\/comments$/).length, (n) => n === 1);
     expect(org.github.of("POST", /\/issues\/21\/comments$/)[0]!.body.body).toContain("skip automatic reviews");
     await waitFor(async () => org.github.of("POST", /\/issues\/comments\/55601\/reactions$/).length, (n) => n === 2);
+    for (const [id, command] of [[55602, "help"], [55603, "resume"]] as const) {
+      const notice = await deliver("issue_comment", issueComment(org, 21, id, "@prunae " + command));
+      expect(notice.body.dispatch.mode).toBe("notice");
+    }
+    expect((await rows(org.shard, "pullRequestSettings")).find(s => s.prNumber === 21)?.ignored).toBe(false);
     expect(org.llm.calls).toHaveLength(0);
   });
 });
