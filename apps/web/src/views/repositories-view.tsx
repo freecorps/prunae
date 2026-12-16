@@ -1,6 +1,6 @@
 import { makeFunctionReference } from "@freecorps/ember-client";
 import { ArrowRight, GitBranch, RefreshCw } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { formatAgo, isRunning } from "@/components/reviews/format";
 import { ReviewStateBadge, Tag } from "@/components/reviews/review-badges";
@@ -240,21 +240,25 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
 function ReviewBudget({ repo }: { repo: RepositoryRow }) {
   const { setReviewBudget } = useReviewsData();
   const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<number | null>(null);
+  // Keep the selection visible until the subscription delivers the saved budget.
+  useEffect(() => setPending(null), [repo.timeBudgetSeconds]);
   const options = [...new Set([120, 300, 600, 900, repo.timeBudgetSeconds])].sort((a, b) => a - b);
   const change = async (seconds: number) => {
+    setPending(seconds);
     setSaving(true);
-    try {
-      if (!(await setReviewBudget(repo.id, seconds)))
-        toast.error(`Couldn't save the review budget for ${repo.fullName}`);
-    } finally {
-      setSaving(false);
+    const saved = await setReviewBudget(repo.id, seconds).catch(() => false);
+    setSaving(false);
+    if (!saved) {
+      setPending(null);
+      toast.error(`Couldn't save the review budget for ${repo.fullName}`);
     }
   };
   return (
     <select
       className="h-7 rounded-md border border-border bg-background px-1.5 font-mono text-xs tabular-nums outline-none hover:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
       aria-label={`Review budget for ${repo.fullName}`}
-      value={repo.timeBudgetSeconds}
+      value={pending ?? repo.timeBudgetSeconds}
       disabled={!repo.enabled || saving}
       onChange={(event) => void change(Number(event.target.value))}
     >

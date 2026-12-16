@@ -867,9 +867,12 @@ describe("review building blocks", () => {
     expect(budget.degradedCallMs()).toBe(120_000);
     now = 200_000;
     expect(budget.thinkingTurnMs()).toBe(40_000);
+    expect(budget.degradedCallMs()).toBe(70_000); // only unused part time
     now = 255_000;
     expect(budget.thinkingTurnMs()).toBeNull();
     expect(budget.degradedCallMs()).toBe(30_000);
+    now = 295_000;
+    expect(budget.degradedCallMs()).toBe(5_000); // the deadline takes priority over the reserve
     now = 299_500;
     expect(budget.degradedCallMs()).toBeNull();
   });
@@ -878,6 +881,7 @@ describe("review building blocks", () => {
     const plan = planReviewBudget(0, resolveBudgetSettings());
     let now = 360_000;
     const part = BudgetTracker.forStage(plan, () => now);
+    expect(part.plan).toEqual(planReviewBudget(now, resolveBudgetSettings()));
     expect(part.thinkingTurnMs()).toBe(240_000);
     expect(part.sidePassMs()).toBe(270_000);
     now += 120_000;

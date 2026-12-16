@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import * as reviewsData from "../src/lib/use-reviews-data.ts";
 import { PREVIEW_SESSION } from "../src/lib/session.ts";
 import { LIVE_SESSION, renderApp, useCleanPage } from "./helpers.tsx";
 
@@ -219,6 +220,34 @@ describe("reviews view", () => {
 
 describe("repositories view", () => {
   useCleanPage();
+
+  it("keeps the chosen budget visible during a save and rolls it back on failure", async () => {
+    let finish!: (ok: boolean) => void;
+    const save = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const useData = reviewsData.useReviewsData;
+    vi.spyOn(reviewsData, "useReviewsData").mockImplementation(() => ({ ...useData(), setReviewBudget: save }));
+    openView("repositories");
+    const budget = (await screen.findByRole("combobox", {
+      name: "Review budget for freecorps/ember",
+    })) as HTMLSelectElement;
+    fireEvent.change(budget, { target: { value: "600" } });
+    expect(save).toHaveBeenCalledWith("repo_ember", 600);
+    expect(budget.value).toBe("600");
+    expect(budget.disabled).toBe(true);
+    finish(false);
+    await waitFor(() => expect(budget.value).toBe("300"));
+    expect(budget.disabled).toBe(false);
+    expect(await screen.findByText("Couldn't save the review budget for freecorps/ember")).toBeTruthy();
+    fireEvent.change(budget, { target: { value: "900" } });
+    finish(true);
+    await waitFor(() => expect(budget.disabled).toBe(false));
+    expect(budget.value).toBe("900");
+  });
 
   it("toggles auto-review and jumps to a repository's reviews", async () => {
     openView("repositories");

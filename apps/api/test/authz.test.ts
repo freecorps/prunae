@@ -155,7 +155,11 @@ describe("org-scoped RPCs route by the caller's org claim", () => {
   it("persists a tenant's review budget independently of the auto-review toggle", async () => {
     const patch = (data: Record<string, unknown>, shard = ALPHA) =>
       rpc("mutation", "repos:updateReviewSettings", { repoId: alpha.repoId, ...data }, ALPHA_MEMBER, shard);
-    expect((await patch({ timeBudgetSeconds: 600 }, BETA)).body.ok).toBe(false);
+    expect((await patch({ repoId: beta.repoId, timeBudgetSeconds: 600 }, BETA)).body.error.code).toBe("WrongShard");
+    // Even when the shard is inferred from the signed-in member, a foreign ID cannot route a write.
+    const foreign = await rpc("mutation", "repos:updateReviewSettings", { repoId: beta.repoId, timeBudgetSeconds: 600 }, ALPHA_MEMBER);
+    expect(foreign.body.ok).toBe(false);
+    expect((await rows(BETA, "repositories")).find(r => r._id === beta.repoId)).toMatchObject({ timeBudgetSeconds: 300 });
     expect((await patch({ timeBudgetSeconds: 600 })).body.ok).toBe(true);
     expect((await patch({ autoReview: false })).body.ok).toBe(true);
     for (const timeBudgetSeconds of [0, 1.5, 901]) expect((await patch({ timeBudgetSeconds })).body.ok).toBe(false);

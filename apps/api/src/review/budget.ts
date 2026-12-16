@@ -141,15 +141,15 @@ export class BudgetTracker {
     return this.plan.maxThinkingTurnMs !== undefined ? Math.min(ms, this.plan.maxThinkingTurnMs) : ms;
   }
 
-  /** Deadline for a side pass (no degraded fallback, so no reserve). `null` when below `minThinkingMs`. */
+  /** Side passes use the same per-call cap as thinking turns, without reserving time for a fallback. */
   sidePassMs(): number | null {
     const ms = this.partsRemainingMs();
     return ms >= this.plan.minThinkingMs ? Math.min(ms, this.plan.maxThinkingTurnMs ?? ms) : null;
   }
 
   /**
-   * Deadline for the one degraded call: the time left before the parts deadline, but at least `degradedCallMs`,
-   * capped at two minutes and never past the critique deadline. `null` when less than a second would be left.
+   * An early failure can spend unused part time on fallback, up to two minutes. A late failure can
+   * still use its reserve, clipped to the remaining critique window. Skip if less than a second remains.
    */
   degradedCallMs(): number | null {
     const ms = Math.min(this.critiqueRemainingMs(), Math.max(this.partsRemainingMs(), this.plan.degradedCallMs));

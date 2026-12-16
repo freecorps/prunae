@@ -54,7 +54,8 @@ export function OverviewView() {
   const now = useNow(!preview, 60_000);
   const linkedRef = useRef<number | null>(null);
   const [showWizard, setShowWizard] = useState(false);
-  const isConfigured = !preview && reviewsData.repositories.length > 0 && costsData.endpoints.some((e) => e.enabled);
+  const installed = useMemo(() => reviewsData.repositories.filter((r) => r.enabled), [reviewsData.repositories]);
+  const isConfigured = !preview && installed.length > 0 && costsData.endpoints.some((e) => e.enabled);
 
   const linkInstallation = useCallback(async (): Promise<boolean> => {
     if (preview) return true;
@@ -76,8 +77,8 @@ export function OverviewView() {
         return false;
       }
     }
-    return reviewsData.repositories.length > 0;
-  }, [client, preview, reviewsData.repositories.length]);
+    return installed.length > 0;
+  }, [client, preview, installed.length]);
 
   // If GitHub redirected back here with `?installation_id=...`, bind it to the active org automatically.
   useEffect(() => {
@@ -90,13 +91,13 @@ export function OverviewView() {
 
   const onboardingRepos = useMemo<OnboardingRepo[] | undefined>(() => {
     if (preview) return undefined;
-    return reviewsData.repositories.map((repo) => ({
+    return installed.map((repo) => ({
       id: repo.id,
       fullName: repo.fullName,
       language: repo.defaultBranch,
       openPulls: reviewsData.reviews.filter((r) => r.repoId === repo.id).length,
     }));
-  }, [preview, reviewsData.repositories, reviewsData.reviews]);
+  }, [preview, installed, reviewsData.reviews]);
 
   const handleComplete = useCallback(
     async ({ endpoint, repositories }: OnboardingResult): Promise<boolean> => {
@@ -135,12 +136,15 @@ export function OverviewView() {
       }
 
       const selected = new Set(repositories);
-      await Promise.all(
-        reviewsData.repositories.map((repo) => {
-          const want = selected.has(repo.fullName);
-          return repo.autoReview === want ? Promise.resolve(true) : reviewsData.setAutoReview(repo.id, want);
-        }),
+      const updates = await Promise.all(
+        installed
+          .filter((repo) => repo.autoReview !== selected.has(repo.fullName))
+          .map((repo) => reviewsData.setAutoReview(repo.id, selected.has(repo.fullName)).catch(() => false)),
       );
+      if (updates.includes(false)) {
+        toast.error("Some auto-review settings could not be saved. Try again.");
+        return false;
+      }
 
       toast.success(
         repositories.length > 0
@@ -149,7 +153,7 @@ export function OverviewView() {
       );
       return true;
     },
-    [costsData, preview, reviewsData],
+    [costsData, installed, preview, reviewsData],
   );
 
   // Live pulse metrics for the right-hand column.
@@ -170,8 +174,8 @@ export function OverviewView() {
         {isConfigured && !showWizard ? (
           <WorkspaceReadyCard
             orgName={activeOrg?.name ?? "Your organization"}
-            repoCount={reviewsData.repositories.length}
-            autoReviewCount={reviewsData.repositories.filter((r) => r.enabled && r.autoReview).length}
+            repoCount={installed.length}
+            autoReviewCount={installed.filter((r) => r.autoReview).length}
             endpoints={costsData.endpoints.filter((e) => e.enabled).map((e) => e.name)}
             reviewCount={reviewsData.reviews.length}
             onOpenWizard={() => setShowWizard(true)}
@@ -180,7 +184,7 @@ export function OverviewView() {
           <OnboardingWizard
             key={activeOrg?.id ?? "none"}
             mode={session?.mode ?? "preview"}
-            alreadyInstalled={!preview && reviewsData.repositories.length > 0}
+            alreadyInstalled={!preview && installed.length > 0}
             {...(onboardingRepos !== undefined ? { repositories: onboardingRepos } : {})}
             verifyInstallation={linkInstallation}
             onComplete={async (result) => {
