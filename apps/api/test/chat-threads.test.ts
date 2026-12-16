@@ -641,6 +641,9 @@ describe("thread evidence", () => {
     expect(claimsFix("Done — guard added upstream")).toBe(true);
     expect(claimsFix("This is not fixed yet")).toBe(false);
     expect(claimsFix("Why is this a problem?")).toBe(false);
+    for (const reply of ["This is not intentional", "Is it a false positive?", "Não é por design", "Não é o comportamento esperado"]) {
+      expect(classifyReplyFeedback(reply)).toBeNull();
+    }
     expect(classifyReplyFeedback("This is a false positive, the input is validated upstream")).toBe("dismiss");
     expect(classifyReplyFeedback("Intentional: we prefer early returns here")).toBe("dismiss");
     expect(classifyReplyFeedback("Good catch, fixing")).toBeNull();
@@ -771,6 +774,16 @@ describe("whole-fix thread verification", () => {
     expect(org.github.of("POST", /\/graphql$/).filter((c) => String(c.body.query).includes("resolveReviewThread"))).toHaveLength(0);
   });
 
+  it("refuses to learn from a dispute citing a line outside the evidence", async () => {
+    const org = await setupOrg("NoProof", 7016, 70_016, "shop", () =>
+      toolCalls([{ name: "submit_verdict", args: { verdict: "fixed", explanation: "src/cart/total.ts:9000 checks the amount." } }]));
+    const { findingId } = await seedFinding(org, 9, { path: "src/cart/total.ts", line: 4, githubCommentId: 7211, title: "Missing check" });
+    const reply = await deliver("pull_request_review_comment", threadReply(org, 9, 7212, 7211, "Falso positivo. Já valida no chamador."));
+    await waitFor(() => ok("query", "chat:getThread", { threadId: reply.body.dispatch.threadId }, org.shard), answered);
+    expect(await findingRow(org, findingId)).toMatchObject({ status: "posted", verification: "unverifiable" });
+    expect((await rows(org.shard, "learnedRules")).some(r => r.sourceFindingId === findingId)).toBe(false);
+  });
+
   it("requires a cited counterexample at the original revision before learning", async () => {
     const org = await setupOrg("Fbco", 7006, 70_006, "shop", (call) =>
       call.kind === "verify" ? toolCalls([{ name: "submit_verdict", args: { verdict: "fixed", explanation: "src/cart/total.ts:4 uses an initial zero for the sum." } }]) : textAnswer("x"),
@@ -779,7 +792,7 @@ describe("whole-fix thread verification", () => {
     const reply = await deliver("pull_request_review_comment", threadReply(org, 9, 7202, 7201, "False positive: reduce uses an initial zero."));
     expect(reply.body.dispatch).toMatchObject({ status: "queued", mode: "verification" });
     await waitFor(() => ok("query", "chat:getThread", { threadId: reply.body.dispatch.threadId }, org.shard), answered);
-    expect(await findingRow(org, findingId)).toMatchObject({ status: "dismissed", feedback: "dismiss" });
+    expect(await findingRow(org, findingId)).toMatchObject({ status: "dismissed", feedback: "dismiss", verification: "fixed" });
     const rules = await ok("query", "rules:list", {}, org.shard);
     expect(rules.filter((r: any) => r.sourceFindingId === findingId)).toHaveLength(1);
     expect(rules.find((r: any) => r.sourceFindingId === findingId)).toMatchObject({ status: "pending", source: "feedback", active: false });
