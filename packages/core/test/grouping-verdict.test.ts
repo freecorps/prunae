@@ -130,8 +130,9 @@ describe("computeVerdict", () => {
     expect(verdictTitle(result)).toBe("Changes requested · 2 findings (1 high, 1 low)");
   });
 
-  it("comments when only medium/low/info findings are posted", () => {
-    const result = computeVerdict({ findings: [{ severity: "medium" }, { severity: "info" }], filesSkipped: 0 });
+  it.each(["info", "low", "medium"] as const)("fails the check but only comments on a single %s finding", severity => {
+    const result = computeVerdict({ findings: [{ severity }], filesSkipped: 0 });
+    expect(result.blocking).toBe(0);
     expect(result.verdict).toBe("comment");
     expect(reviewEventFor(result.verdict)).toBe("COMMENT");
     expect(checkConclusionFor(result)).toBe("failure");
@@ -158,10 +159,10 @@ describe("computeVerdict", () => {
   });
 
   it("is partial whenever a file went unread, never approve, and posts as a comment", () => {
-    const clean = computeVerdict({ findings: [], filesSkipped: 1 });
-    expect(clean.verdict).toBe("partial");
-    expect(reviewEventFor(clean.verdict)).toBe("COMMENT");
-    expect(checkConclusionFor(clean)).toBe("neutral");
+    const incomplete = computeVerdict({ findings: [], filesSkipped: 1 });
+    expect(incomplete.verdict).toBe("partial");
+    expect(reviewEventFor(incomplete.verdict)).toBe("COMMENT");
+    expect(checkConclusionFor(incomplete)).toBe("neutral");
     const blocking = computeVerdict({ findings: [{ severity: "critical" }], filesSkipped: 2 });
     expect(blocking.verdict).toBe("partial");
     expect(checkConclusionFor(blocking)).toBe("failure");
@@ -186,6 +187,31 @@ describe("Markdown formatting", () => {
         "```suggestion\n  const total = applyDiscount(amount);\n```",
       ].join("\n\n"),
     );
+  });
+
+  it("keeps model HTML out of the comment structure and preserves committable code", () => {
+    const text = formatInlineComment({
+      severity: "high", category: "billing</sub>", title: "Unexpected <details>",
+      body: "The total is negative when `x < y`.</details>\n\n**Suggested  fix** Remove <summary>.",
+      suggestion: "return <summary>{total}</summary>;",
+    });
+    expect(text).toContain("Unexpected &lt;details>");
+    expect(text).toContain("<sub>High · billing&lt;/sub></sub>");
+    expect(text).toContain("`x < y`.&lt;/details>");
+    expect(text).toContain("**Suggested fix** Remove &lt;summary>.");
+    expect(text).toContain("```suggestion\nreturn <summary>{total}</summary>;\n```");
+  });
+
+  it("escapes prose around inline generics, JSX and fenced code without rewriting code", () => {
+    const code = "````tsx\nconst example = ```;\nreturn <Panel />;\n````\n~~~html\n<details>\n~~~";
+    const text = formatInlineComment({
+      severity: "medium", category: "types", title: "Use `Map<string, number>` here",
+      body: "Render ``<Box id=`x` />`` before <details>.\n\n" + code + "\n\nUnmatched ` before </sub>.",
+    });
+    expect(text).toContain("Use `Map<string, number>` here");
+    expect(text).toContain("Render ``<Box id=`x` />`` before &lt;details>.");
+    expect(text).toContain(code);
+    expect(text).toContain("Unmatched ` before &lt;/sub>.");
   });
 
   it("folds a long explanation without hiding the repair", () => {

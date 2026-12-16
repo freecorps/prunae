@@ -39,11 +39,17 @@ export function claimsFix(body: string): boolean {
 const DISMISSAL =
   /\b(?:false positive|not a (?:bug|problem|real issue|defect)|(?:this is |it's |it is )?(?:intentional|by design|expected behaviou?r)|won'?t fix|wontfix|we prefer|not applicable|n\/a here|doesn'?t apply|incorrect finding|wrong finding)\b/i;
 
+// Require a new subject after ambiguous connectors so "not so obvious" and "nao e" stay together.
+const CLAUSE_BREAK = /\b(?:but|then|mas|porém|portanto|ent[aã]o|(?:so|and|e)(?=\s+(?:this|that|it|we|they|isso|isto|esse|essa)\b))\b/i;
+const NEGATED_DISMISSAL =
+  /(?:\b(?:not|never|não|nao|nunca)|n['’]t)\s+(?:[\p{L}'’]+\s+){0,12}(?:false positive|falso positivo|por design|comportamento esperado|intentional|by design|expected behaviou?r)\b/iu;
+
 /** Feedback a thread reply carries on its finding: an explicit dismissal, or nothing. */
 export function classifyReplyFeedback(body: string): "dismiss" | null {
-  const text = stripCode(body);
-  if (/(?:not|never|n't|não|nao|nunca)\s+(?:(?:a|um|é|e|the|foi|is|an|o)\s+){0,3}(?:false positive|falso positivo|por design|comportamento esperado|intentional|by design|expected behaviou?r)/i.test(text)) return null;
-  if (/^(?:is (?:this|it|that)|could (?:this|it)|would (?:this|it)|será que|isso é|é )[^.!?]*\?/i.test(text.trim())) return null;
+  const text = stripCode(body).trim();
+  if (text.split(CLAUSE_BREAK).some((clause) => NEGATED_DISMISSAL.test(clause))) return null;
+  const question = /^(?:is (?:this|it|that)|could (?:this|it)|would (?:this|it)|será que|isso é|é )[^.!?]*\?\s*/i.exec(text);
+  if (question && !/^(?:yes|sim)(?:[,.!:\s]|$)/i.test(text.slice(question[0].length))) return null;
   return DISMISSAL.test(text) || /(?:falso positivo|já (?:é )?valida|por design|comportamento esperado|no change needed|caller already validates)/i.test(text) ? "dismiss" : null;
 }
 
@@ -70,7 +76,7 @@ export interface LineReference {
 export interface ParseReferencesOptions {
   /** File a bare `line 42` refers to (the finding's file). */
   defaultPath?: string;
-  /** Paths known to exist (PR / fix files). A bare filename without a directory must be one of them. */
+  /** Resolve bare filenames against these paths. Qualified paths can point outside the diff. */
   knownPaths?: Iterable<string>;
 }
 
@@ -299,7 +305,7 @@ export function buildEvidenceWindows(sources: readonly EvidenceSource[], options
     }
     const lines = splitLines(source.text);
     const total = lines.length;
-    const anchors = [...new Set(source.anchors.filter((n) => Number.isInteger(n) && n >= 1).map((n) => Math.min(n, total)))].sort((a, b) => a - b);
+    const anchors = [...new Set(source.anchors.filter((n) => Number.isInteger(n) && n >= 1).map((n) => Math.min(n, total)))];
     const distance = new Map<number, number>();
     if (anchors.length === 0) {
       for (let n = 1; n <= Math.min(total, headLines); n += 1) distance.set(n, n);
@@ -312,7 +318,10 @@ export function buildEvidenceWindows(sources: readonly EvidenceSource[], options
         }
       }
     }
-    const order = [...distance.keys()].sort((a, b) => (distance.get(a) ?? 0) - (distance.get(b) ?? 0) || a - b);
+    // Keep anchors in caller priority order. Only surrounding context competes on distance.
+    const context = [...distance.keys()].filter((n) => distance.get(n) !== 0);
+    context.sort((a, b) => (distance.get(a) ?? 0) - (distance.get(b) ?? 0) || a - b);
+    const order = [...anchors, ...context];
     const width = String(total).length;
     const cost = new Map<number, number>();
     let wanted = 0;
@@ -344,7 +353,7 @@ export function buildEvidenceWindows(sources: readonly EvidenceSource[], options
     let used = 0;
     for (const n of c.order) {
       const cost = c.cost.get(n) ?? 0;
-      if (used + cost > allowance) break;
+      if (used + cost > allowance) continue;
       kept.push(n);
       used += cost;
     }
@@ -486,9 +495,15 @@ function asVerdict(value: unknown): FixVerdict | null {
   return null;
 }
 
+/** Some providers emit DSML tool calls as plain text instead of structured calls. */
+export function hasToolMarkup(text: string): boolean {
+  return /<\/?[｜|]+DSML[｜|]+/i.test(text);
+}
+
 /** The verdict from a `submit_verdict` call (or a JSON answer in the text); `unverifiable` when unparseable. */
 export function parseVerdict(toolCalls: readonly LlmToolCall[], text: string): ParsedVerdict {
   const raw = toolCalls.find((c) => c.name === SUBMIT_VERDICT)?.arguments ?? text;
+  if (hasToolMarkup(raw)) return { verdict: "unverifiable", explanation: "The verification answer could not be read." };
   let value: unknown;
   try {
     value = parseLooseJson(raw);

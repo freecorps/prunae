@@ -63,6 +63,7 @@ import {
   classifyReplyFeedback,
   guardVerdict,
   hasReadableEvidence,
+  hasToolMarkup,
   parseReferences,
   parseVerdict,
   renderVerdictReply,
@@ -821,7 +822,9 @@ async function runChat(ctx: ActionCtx, context: RunContext, github: ReviewGitHub
     answer = turn2.text.trim() !== "" ? turn2.text : turn1.text;
     reasoning = [turn1.reasoning, turn2.reasoning].filter((r) => r.trim() !== "").join("\n\n");
   }
-  const text = redactText(answer.trim() || "I couldn't put together an answer from the code I looked at.").slice(0, ANSWER_MAX_CHARS);
+  const text = hasToolMarkup(answer)
+    ? "I couldn't read the response to the repository lookup. Please retry with a file path and line number."
+    : redactText(answer.trim() || "I couldn't put together an answer from the code I looked at.").slice(0, ANSWER_MAX_CHARS);
   return {
     text,
     status: "done",
@@ -850,8 +853,7 @@ function rangeAnchors(line: number | undefined, endLine: number | undefined): nu
   if (line === undefined) return [];
   const end = Math.min(endLine ?? line, line + 80);
   const out: number[] = [];
-  for (let n = line; n <= end; n += 10) out.push(n);
-  if (out[out.length - 1] !== end) out.push(end);
+  for (let n = line; n <= end; n += 1) out.push(n);
   return out;
 }
 
@@ -877,8 +879,8 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
   const refs = parseReferences(reply, { defaultPath: finding.path, knownPaths: [finding.path, ...fixFiles.map((f) => f.filename)] });
 
   const wanted = new Map<string, { anchors: number[]; roles: EvidenceRole[] }>();
-  const findingPatch = fixFiles.find((f) => f.filename === finding.path)?.patch;
-  addSource(wanted, finding.path, "finding", [...rangeAnchors(finding.line, finding.endLine), ...changedLines(findingPatch)]);
+  // Reserve the finding and the developer's citations before unrelated lines in a large patch.
+  addSource(wanted, finding.path, "finding", rangeAnchors(finding.line, finding.endLine));
   for (const ref of refs) addSource(wanted, ref.path, "mentioned", rangeAnchors(ref.line, ref.endLine));
   for (const file of fixFiles) if (file.status !== "removed") addSource(wanted, file.filename, "fix", changedLines(file.patch));
 
@@ -970,8 +972,10 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
     reasoning = result.reasoning;
     const parsed = parseVerdict(result.toolCalls, result.text);
     const evidence = parseReferences(parsed.explanation, { knownPaths: wanted.keys() });
-    // A developer may point to a deleted file. A model citation to a specific deleted line is never proof.
-    verdict = guardVerdict(parsed, { findingPath: finding.path, windows, deletedPaths: deleted, references: [...refs, ...evidence] });
+    // In a dispute, developer mentions guide lookup. Only the model's citations can prove a counterexample.
+    // For a claimed fix, still check every referenced part of the fix.
+    const references = dispute ? evidence : [...refs, ...evidence];
+    verdict = guardVerdict(parsed, { findingPath: finding.path, windows, deletedPaths: deleted, references });
     if (verdict.verdict === "fixed" && dispute && (!context.findingReview?.headSha || !evidence.some(e => e.line !== undefined))) {
       verdict = { verdict: "unverifiable", explanation: "The original review lacks a verifiable counterexample." };
     }
