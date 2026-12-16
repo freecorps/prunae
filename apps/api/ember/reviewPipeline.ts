@@ -1213,17 +1213,22 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     const claims = absentClaims[index] ?? [];
     const disproved = claims.some(path => present.has(path));
     const unknown = claims.length > 0 && !disproved && (!tree?.ok || tree.value.truncated);
-    const grade = disproved ? "dismissed" as const : unknown ? undefined : outcome.grades[d._id]?.grade;
-    if (unknown && !outcome.ungradedIds.includes(d._id)) {
-      outcome.ungradedIds.push(d._id);
-      outcome.notices.push("An absence claim could not be checked against the head tree.");
+    if (unknown) {
+      // Leave the draft ungraded. Publication excludes it and reports partial coverage.
+      if (!outcome.ungradedIds.includes(d._id)) outcome.ungradedIds.push(d._id);
+      return { findingId: d._id, deferred: true, grade: undefined, keep: false,
+        explanation: "Incomplete head tree; file absence unverified" };
     }
-    return { findingId: d._id, grade, keep: keepAfterCritique(d.confidence, grade, policy),
-      explanation: unknown ? "Incomplete head tree; file absence unverified" : disproved ? "The head tree contains the cited file" : undefined };
+    const grade = disproved ? "dismissed" as const : outcome.grades[d._id]?.grade;
+    return { findingId: d._id, deferred: false, grade, keep: keepAfterCritique(d.confidence, grade, policy),
+      explanation: disproved ? "The head tree contains the cited file" : undefined };
   });
+  const decided = decisions.filter(r => !r.deferred);
+  const deferred = decisions.length - decided.length;
+  if (deferred) outcome.notices.push(`Withheld ${deferred} draft${deferred === 1 ? "" : "s"} because the head tree could not confirm file absence. Run @prunae review to retry.`);
   await ctx.runMutation(internal.reviews.recordCritique, {
     reviewId,
-    results: decisions.map((r) => ({ findingId: r.findingId, keep: r.keep, ...(r.grade !== undefined ? { critiqueGrade: r.grade } : {}) })),
+    results: decided.map((r) => ({ findingId: r.findingId, keep: r.keep, ...(r.grade !== undefined ? { critiqueGrade: r.grade } : {}) })),
   });
 
   try {
@@ -1243,7 +1248,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     drafts: drafts.length,
     graded: decisions.filter(r => r.grade !== undefined).length,
     dismissed: decisions.filter((r) => r.grade === "dismissed").length,
-    filtered: decisions.filter((r) => !r.keep && r.grade !== "dismissed").length,
+    filtered: decided.filter((r) => !r.keep && r.grade !== "dismissed").length,
     kept: decisions.filter((r) => r.keep).length,
     ungraded: outcome.ungradedIds.length,
     batches: outcome.batches.length,
