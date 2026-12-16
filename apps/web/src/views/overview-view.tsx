@@ -1,12 +1,13 @@
 import { makeFunctionReference } from "@freecorps/ember-client";
-import { Activity, Gauge, GitPullRequest, ShieldCheck } from "lucide-react";
+import { Activity, CheckCircle2, Cpu, Gauge, GitPullRequest, Settings2, ShieldCheck } from "lucide-react";
 import { motion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { planById, providerById } from "@/components/onboarding/llm-presets";
 import { OnboardingWizard, type OnboardingResult } from "@/components/onboarding/onboarding-wizard";
 import type { OnboardingRepo } from "@/components/onboarding/preview-repos";
 import { useNow } from "@/components/reviews/use-now";
+import { Button } from "@/components/ui/button";
 import { EASE_IN_OUT } from "@/lib/motion";
 import { useSession } from "@/lib/session";
 import {
@@ -52,6 +53,8 @@ export function OverviewView() {
   const preview = session?.mode !== "live";
   const now = useNow(!preview, 60_000);
   const linkedRef = useRef<number | null>(null);
+  const [showWizard, setShowWizard] = useState(false);
+  const isConfigured = !preview && reviewsData.repositories.length > 0 && costsData.endpoints.some((e) => e.enabled);
 
   const linkInstallation = useCallback(async (): Promise<boolean> => {
     if (preview) return true;
@@ -164,14 +167,29 @@ export function OverviewView() {
         description={`${activeOrg?.name ?? "Your organization"} · reviews, allowance and setup at a glance`}
       />
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-        <OnboardingWizard
-          key={activeOrg?.id ?? "none"}
-          mode={session?.mode ?? "preview"}
-          alreadyInstalled={!preview && reviewsData.repositories.length > 0}
-          {...(onboardingRepos !== undefined ? { repositories: onboardingRepos } : {})}
-          verifyInstallation={linkInstallation}
-          onComplete={handleComplete}
-        />
+        {isConfigured && !showWizard ? (
+          <WorkspaceReadyCard
+            orgName={activeOrg?.name ?? "Your organization"}
+            repoCount={reviewsData.repositories.length}
+            autoReviewCount={reviewsData.repositories.filter((r) => r.enabled && r.autoReview).length}
+            endpoints={costsData.endpoints.filter((e) => e.enabled).map((e) => e.name)}
+            reviewCount={reviewsData.reviews.length}
+            onOpenWizard={() => setShowWizard(true)}
+          />
+        ) : (
+          <OnboardingWizard
+            key={activeOrg?.id ?? "none"}
+            mode={session?.mode ?? "preview"}
+            alreadyInstalled={!preview && reviewsData.repositories.length > 0}
+            {...(onboardingRepos !== undefined ? { repositories: onboardingRepos } : {})}
+            verifyInstallation={linkInstallation}
+            onComplete={async (result) => {
+              const ok = await handleComplete(result);
+              if (ok) setShowWizard(false);
+              return ok;
+            }}
+          />
+        )}
         <div className="flex flex-col gap-4">
           <StatusCard
             icon={<Activity />}
@@ -283,4 +301,94 @@ function Dot({ tone }: { tone: "success" | "ember" }) {
 function PreviewTag({ show }: { show: boolean }) {
   if (!show) return null;
   return <span className="font-mono text-[10px] tracking-wide text-muted-foreground/70 uppercase">Preview</span>;
+}
+
+function WorkspaceReadyCard({
+  orgName,
+  repoCount,
+  autoReviewCount,
+  endpoints,
+  reviewCount,
+  onOpenWizard,
+}: {
+  orgName: string;
+  repoCount: number;
+  autoReviewCount: number;
+  endpoints: string[];
+  reviewCount: number;
+  onOpenWizard: () => void;
+}) {
+  return (
+    <section
+      aria-label="Workspace ready"
+      className="overflow-hidden rounded-xl border border-border bg-card text-card-foreground"
+    >
+      <header className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
+        <div className="flex items-center gap-2.5">
+          <CheckCircle2 className="size-4 text-success" aria-hidden="true" />
+          <h2 className="text-[14px] font-semibold tracking-tight">Prunae is active on {orgName}</h2>
+        </div>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 font-mono text-[11px] text-success">
+          <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+          Ready to review
+        </span>
+      </header>
+      <div className="space-y-4 p-5">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-lg border border-border bg-background/40 p-3.5">
+            <p className="text-[11.5px] text-muted-foreground">GitHub App (@prunae)</p>
+            <p className="mt-1 font-mono text-[14px] tabular-nums">
+              {repoCount} {repoCount === 1 ? "repository" : "repositories"}
+            </p>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">{autoReviewCount} with auto-review enabled</p>
+          </div>
+          <div className="rounded-lg border border-border bg-background/40 p-3.5">
+            <p className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+              <Cpu className="size-3" aria-hidden="true" />
+              LLM endpoint
+            </p>
+            <p className="mt-1 truncate text-[13.5px] font-medium">{endpoints[0] ?? "Configured"}</p>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">
+              {endpoints.length} enabled · ready for PRs &amp; @prunae chat
+            </p>
+          </div>
+        </div>
+        <p className="text-[13px] leading-relaxed text-muted-foreground">
+          {reviewCount > 0
+            ? `${reviewCount} ${reviewCount === 1 ? "review" : "reviews"} recorded on this workspace. Open Reviews to inspect findings and stage timelines.`
+            : "Open a pull request on any enabled repository — or comment @prunae review on an existing PR — to run your first review."}
+        </p>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="pressable text-[12.5px]"
+            onClick={() => (window.location.hash = "#/repositories")}
+          >
+            Manage repositories
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="pressable text-[12.5px]"
+            onClick={() => (window.location.hash = "#/costs")}
+          >
+            Models &amp; reasoning
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="pressable ml-auto gap-1.5 text-[12px] text-muted-foreground"
+            onClick={onOpenWizard}
+          >
+            <Settings2 className="size-3.5" aria-hidden="true" />
+            Setup wizard
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
 }

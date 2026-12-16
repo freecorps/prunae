@@ -153,6 +153,10 @@ interface AuthApi {
   signOut(): Promise<void>;
   setActiveOrganization(orgId: string): Promise<void>;
   createOrganization(input: { name: string; slug: string; logo?: string }): Promise<PrunaeOrg | null>;
+  updateOrganization(
+    organizationId: string,
+    data: { name?: string; slug?: string; logo?: string },
+  ): Promise<PrunaeOrg | null>;
   listOrganizations(): Promise<PrunaeOrg[]>;
   githubAccessToken(): Promise<string | null>;
   token(): Promise<string | null>;
@@ -288,6 +292,15 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
         return null;
       }
     },
+    async updateOrganization(organizationId, data) {
+      try {
+        const res = await request("/organization/update", { method: "POST", body: { organizationId, data } });
+        if (!res.ok) return null;
+        return toOrg(await readJson(res));
+      } catch {
+        return null;
+      }
+    },
     async listOrganizations() {
       try {
         const res = await request("/organization/list");
@@ -300,7 +313,17 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
     },
     async githubAccessToken() {
       try {
-        const res = await request("/get-access-token", { method: "POST", body: { providerId: "github" } });
+        // Better Auth 1.7 `/get-access-token` expects `{ accountId }` (from `/list-accounts`), not `{ providerId }`.
+        const accountsRes = await request("/list-accounts");
+        if (!accountsRes.ok) return null;
+        const accountsJson = await readJson(accountsRes);
+        const accounts = Array.isArray(accountsJson) ? accountsJson : [];
+        const githubAccount = accounts.find((a): a is Record<string, unknown> =>
+          Boolean(a && typeof a === "object" && (a as Record<string, unknown>).providerId === "github"),
+        );
+        const accountId = githubAccount ? asString(githubAccount.id) : undefined;
+        if (!accountId) return null;
+        const res = await request("/get-access-token", { method: "POST", body: { accountId } });
         if (!res.ok) return null;
         const json = await readJson(res);
         return json && typeof json === "object"
@@ -474,10 +497,36 @@ export function PrunaeEmberProvider({
       let syncedOrgs = 0;
       let syncedRepos = 0;
       let preferredOrgId: string | null = null;
+      const autoPlaceholderSlug = session.user ? defaultOrgSlug(session.user) : "";
+      let claimedPlaceholder = false;
 
       for (const ghOrg of ghOrgs) {
         const slug = ghOrg.login.toLowerCase();
         let match = currentOrgs.find((o) => o.slug.toLowerCase() === slug || o.name.toLowerCase() === slug);
+
+        // If the user only had the auto-created personal placeholder org (e.g. "Heitor Stein") and this is their
+        // first installed GitHub org, rename it in-place so existing endpoints & repos stay on the same shard!
+        if (!match && !claimedPlaceholder && ghOrg.installationId !== undefined) {
+          const placeholder = currentOrgs.find(
+            (o) =>
+              o.slug === autoPlaceholderSlug ||
+              (currentOrgs.length === 1 && o.name.toLowerCase() === session.user.name.trim().toLowerCase()),
+          );
+          if (placeholder) {
+            const renamed = await api.updateOrganization(placeholder.id, {
+              name: ghOrg.name,
+              slug,
+              ...(ghOrg.avatarUrl ? { logo: ghOrg.avatarUrl } : {}),
+            });
+            if (renamed) {
+              match = renamed;
+              currentOrgs = currentOrgs.map((o) => (o.id === placeholder.id ? renamed : o));
+              claimedPlaceholder = true;
+              syncedOrgs++;
+            }
+          }
+        }
+
         if (!match) {
           const created = await api.createOrganization({
             name: ghOrg.name,

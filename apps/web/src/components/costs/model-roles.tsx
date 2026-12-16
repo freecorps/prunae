@@ -1,6 +1,6 @@
 import { makeFunctionReference } from "@freecorps/ember-client";
 import { Brain, Check, Cog, ListFilter, LoaderCircle, Pencil, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,6 +13,7 @@ import {
   type EndpointRow,
   type ModelRole,
   type ProviderId,
+  type ReasoningEffort,
   type RoleAssignment,
 } from "@/lib/use-costs-data";
 import { cn } from "@/lib/utils";
@@ -42,6 +43,13 @@ interface ModelCatalogState {
   source: "remote" | "fallback";
   error?: string;
 }
+
+const REASONING_OPTIONS: readonly { value: ReasoningEffort; label: string }[] = [
+  { value: "high", label: "thinking · high" },
+  { value: "medium", label: "thinking · medium" },
+  { value: "low", label: "thinking · low" },
+  { value: "none", label: "off (none)" },
+];
 
 export interface ModelRolesProps {
   roles: readonly RoleAssignment[];
@@ -108,12 +116,41 @@ export function ModelRoles({ roles, endpoints, onChange }: ModelRolesProps) {
     [activeOrg, client, live],
   );
 
+  const requestedRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
-    if (!live) return;
-    for (const id of activeEndpointIds) {
-      if (!catalogByEndpoint[id]) void fetchModels(id);
+    if (!live || !client || !activeOrg) return;
+    const missing = activeEndpointIds.filter((id) => !requestedRef.current.has(id));
+    if (missing.length === 0) return;
+    let cancelled = false;
+    for (const id of missing) {
+      requestedRef.current.add(id);
+      void client
+        .action(LIST_MODELS_REF, { endpointId: id }, { shard: activeOrg.shard })
+        .then((res) => {
+          if (cancelled) return;
+          setCatalogByEndpoint((prev) => ({
+            ...prev,
+            [id]: {
+              loading: false,
+              models: res.models,
+              source: res.source,
+              ...(res.error ? { error: res.error } : {}),
+            },
+          }));
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setCatalogByEndpoint((prev) => ({
+            ...prev,
+            [id]: { loading: false, models: [], source: "fallback" },
+          }));
+        });
     }
-  }, [activeEndpointIds, catalogByEndpoint, fetchModels, live]);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeEndpointIds, activeOrg, client, live]);
 
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
@@ -349,7 +386,7 @@ function RoleRow({
         </div>
       </TableCell>
       <TableCell>
-        {assignment.reasoning === "none" ? (
+        {assignment.role === "mechanical" ? (
           <code
             className="inline-flex h-5 items-center rounded border border-border bg-muted/60 px-1.5 font-mono text-[10.5px] whitespace-nowrap text-muted-foreground"
             title="Mechanical stages never think"
@@ -357,9 +394,34 @@ function RoleRow({
             reasoning_effort: "none"
           </code>
         ) : (
-          <span className="inline-flex h-5 items-center gap-1 rounded border border-ember/30 bg-ember-soft px-1.5 font-mono text-[10.5px] whitespace-nowrap">
-            thinking · {assignment.reasoning}
-          </span>
+          <Select
+            value={assignment.reasoning}
+            onValueChange={(value) => {
+              const next = value as ReasoningEffort;
+              onChange(assignment.role, { reasoning: next });
+              toast.success(`${meta.label} reasoning set to ${next === "none" ? "off" : next}`);
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className={cn(
+                "h-7 w-38 font-mono text-[11px]",
+                assignment.reasoning !== "none"
+                  ? "border-ember/35 bg-ember-soft text-foreground"
+                  : "text-muted-foreground",
+              )}
+              aria-label={`${meta.label} reasoning`}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {REASONING_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value} className="font-mono text-[11.5px]">
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         )}
       </TableCell>
       <TableCell className="pr-4 text-right font-mono text-[12px] tabular-nums">
