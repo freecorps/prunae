@@ -90,7 +90,9 @@ const ANSWER_MAX_CHARS = 12_000;
 // ---------------------------------------------------------------------------------------------------------------
 
 const vPrunaeCommand = v.union(
-  v.object({ kind: v.literal("review") }),
+  v.object({ kind: v.literal("review"), rest: v.optional(v.boolean()) }),
+  v.object({ kind: v.literal("help") }),
+  v.object({ kind: v.literal("resume") }),
   v.object({ kind: v.literal("ignore"), reason: v.string() }),
   v.object({ kind: v.literal("chat"), instruction: v.string() }),
   // `@prunae fix` is routed to `autofix:request` by the webhook; accepted here so a request is never rejected.
@@ -285,6 +287,19 @@ export const handleComment = internalMutation({
       createdAt: ctx.now,
       completedAt: ctx.now,
     });
+
+    if (req.command.kind === "help" || req.command.kind === "resume") {
+      if (req.command.kind === "resume") {
+        const settings = ctx.db.query("pullRequestSettings")
+          .withIndex("by_repo_pr", (q) => q.eq("repoId", repo._id).eq("prNumber", req.prNumber)).first();
+        if (settings?.ignored) ctx.db.patch(settings._id, { ignored: false, updatedAt: ctx.now });
+      }
+      const text = req.command.kind === "resume" ? "PR unmuted. Future pushes follow repository settings."
+        : "`@prunae review` reviews the full PR. `review-rest` retries missed files. `ignore` mutes automatic reviews or dismisses a finding in its thread. `resume` unmutes the PR. `fix` suggests a patch. `fix branch` requires write access.";
+      const messageId = insertAssistant(ctx, thread._id, "notice", { text, status: "done", triggerCommentId: req.comment.id });
+      ctx.scheduler.runAfter(0, internal.chat.deliver, { messageId });
+      return { status: "queued", threadId: thread._id, messageId, mode: "notice" };
+    }
 
     // `@prunae ignore`: inside a finding thread it dismisses that finding; anywhere else it mutes auto-reviews.
     if (req.command.kind === "ignore") {

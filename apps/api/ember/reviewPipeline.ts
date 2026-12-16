@@ -53,6 +53,8 @@ import { cancelLaneItem, enqueueLaneAction, estimateCallCost, resolveApiKey } fr
 import { pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
 import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
+import { reconcileCoverage } from "../src/review/coverage.ts";
+import type { PullRequestFile } from "../src/github/types.ts";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
@@ -208,6 +210,7 @@ interface PrepareRecord {
   /** Resolved imports between reviewed files (head side), for the blast-radius diagram. */
   imports?: Record<string, string[]>;
   /** Files kept for review (every finding must anchor to one of these). */
+  coverage?: { missing: string[]; unknown: boolean; carried: number };
   reviewedPaths: string[];
   excluded: { path: string; reason: string; detail?: string }[];
   parts: { partIndex: number; files: string[]; estimatedTokens: number; context: ContextPackSummary; learnedRules?: string[] }[];
@@ -422,7 +425,7 @@ function unavailableSource(reason: string): SnapshotSource {
 // Stage 1: prepare
 // ---------------------------------------------------------------------------------------------------------------
 
-type IncrementalDiff = { ok: true; diff: string } | { ok: false; fallback: IncrementalFallback; detail: string };
+type IncrementalDiff = { ok: true; diff: string; files: PullRequestFile[] } | { ok: false; fallback: IncrementalFallback; detail: string };
 
 /**
  * The diff of the commits pushed since the last reviewed head. Only when that head is an ancestor of the new one
@@ -433,8 +436,10 @@ async function incrementalDiff(github: ReviewGitHub, owner: string, repo: string
   if (!github.compareCommits || !github.compareCommitsDiff) {
     return { ok: false, fallback: "compare_unavailable", detail: "the GitHub adapter cannot compare commits" };
   }
+  let files: PullRequestFile[];
   try {
     const comparison = await github.compareCommits(owner, repo, fromSha, toSha);
+    files = comparison.files;
     if (comparison.status !== "ahead" && comparison.status !== "identical") {
       return { ok: false, fallback: "force_push", detail: `${fromSha.slice(0, 12)} is ${comparison.status} relative to ${toSha.slice(0, 12)}` };
     }
@@ -443,7 +448,7 @@ async function incrementalDiff(github: ReviewGitHub, owner: string, repo: string
     return { ok: false, fallback: status === 404 || status === 422 ? "force_push" : "compare_failed", detail: describe(error) };
   }
   try {
-    return { ok: true, diff: await github.compareCommitsDiff(owner, repo, fromSha, toSha) };
+    return { ok: true, files, diff: await github.compareCommitsDiff(owner, repo, fromSha, toSha) };
   } catch (error) {
     return { ok: false, fallback: "compare_failed", detail: describe(error) };
   }
@@ -469,6 +474,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   // PR metadata + diff at exactly the reviewed head: on a follow-up round only the commits pushed since the last
   // reviewed head, when that head is still an ancestor.
   const pull = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
+  let expected: PullRequestFile[] | null = null;
   let diff: string | undefined;
   let diffSource: PrepareRecord["diffSource"] = "pull_request";
   let diffBaseSha = review.baseSha;
@@ -478,6 +484,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     const delta = await incrementalDiff(github, repo.owner, repo.name, review.priorHeadSha, review.headSha);
     if (delta.ok) {
       diff = delta.diff;
+      expected = delta.files;
       diffSource = "incremental";
       diffBaseSha = review.priorHeadSha;
       incremental = { fromSha: review.priorHeadSha, toSha: review.headSha };
@@ -503,6 +510,14 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   });
 
   const files = parseUnifiedDiff(diff);
+  if (!incremental) expected = await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
+  const coverage = reconcileCoverage(files, expected, incremental ? expected?.length ?? 0 : pull.changedFiles, runtime.filter);
+  if ((incremental && (expected?.length ?? 0) >= 300) || pull.head.sha !== review.headSha) coverage.unknown = true;
+  const pending = new Set(coverage.missing);
+  let retry: string[] | null = null;
+  if (review.resumeFrom) {
+    retry = await getJson<string[]>(bucket, `${traceBase(org, review.resumeFrom)}/pending.json`).catch(() => null);
+  }
 
   // Leaked credentials: deterministic, before any model call, so they are reported even if every part fails.
   const secrets = scanDiffForSecrets(files);
@@ -521,7 +536,13 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     });
   }
 
-  const { kept, skipped } = filterDiffFiles(files, runtime.filter ?? {});
+  const filtered = filterDiffFiles(files, runtime.filter ?? {});
+  const skipped = filtered.skipped.filter(s => !pending.has(diffFilePath(s.file)));
+  const eligible = filtered.kept.filter(f => !pending.has(diffFilePath(f)));
+  const selected = new Set(retry);
+  const canResume = selected.size && !coverage.unknown && [...selected].every(path => pending.has(path) || eligible.some(f => diffFilePath(f) === path));
+  const kept = canResume ? eligible.filter(f => selected.has(diffFilePath(f))) : eligible;
+  const carried = eligible.length - kept.length;
   const parts: ReviewPart[] = kept.length > 0 ? chunkDiffFiles(kept, runtime.chunk ?? {}) : [];
   const reviewedPaths = [...new Set(kept.map(diffFilePath))];
   const excluded = skipped.map((s) => ({ path: diffFilePath(s.file), reason: s.reason, ...(s.detail ? { detail: s.detail } : {}) }));
@@ -630,7 +651,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
 
   // Check run: best effort, only with an adapter that can create one.
   const checkRun: PrepareRecord["checkRun"] = {};
-  if (github.createCheckRun && parts.length > 0) {
+  if (github.createCheckRun) {
     try {
       const run = await github.createCheckRun(repo.owner, repo.name, {
         headSha: review.headSha,
@@ -660,6 +681,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     ...(incremental ? { incremental } : {}),
     ...(incrementalFallback ? { incrementalFallback } : {}),
     secretsDetected: secrets.length,
+    coverage: { missing: coverage.missing, unknown: coverage.unknown, carried },
     imports,
     reviewedPaths,
     excluded,
@@ -687,14 +709,14 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   await ctx.runMutation(internal.reviews.recordPrepared, {
     reviewId,
     r2DiffKey,
-    filesChanged: files.length,
+    filesChanged: Math.max(coverage.count, incremental ? 0 : pull.changedFiles),
     parts: record.parts.map((p) => ({ partIndex: p.partIndex, files: p.files })),
     ...(checkRun.id !== undefined ? { githubCheckRunId: checkRun.id } : {}),
     ...(pr.title !== review.prTitle ? { prTitle: pr.title } : {}),
     diffMode: incremental ? "incremental" : "full",
   });
 
-  if (parts.length === 0) {
+  if (parts.length === 0 && !coverage.unknown && !pending.size) {
     return { kind: "empty", filesChanged: files.length, filesExcluded: skipped.length, secrets: secrets.length, plan };
   }
   return {
@@ -928,8 +950,10 @@ export const finalizeReviewing = internalAction({
   handler: async (ctx, { reviewId, sidePasses }): Promise<ReviewingResult> => {
     const org = orgKeyOfShard(ctx.shard);
     const bucket = bucketOf(ctx);
-    const counts = await ctx.runMutation(internal.reviews.recordReviewingDone, { reviewId });
     const record = await getJson<PrepareRecord>(bucket, prepareTraceKey(org, reviewId));
+    const counts = await ctx.runMutation(internal.reviews.recordReviewingDone, {
+      reviewId, missing: record?.coverage?.missing.length ?? 0, carried: record?.coverage?.carried ?? 0,
+    });
     const parts = await Promise.all(
       (record?.parts ?? []).map((p) => getJson<{ files: string[]; outcome: PartOutcome }>(bucket, partTraceKey(org, reviewId, p.partIndex))),
     );
@@ -1258,6 +1282,11 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const prepared = await getJson<PrepareRecord>(bucket, prepareTraceKey(org, reviewId)).catch(() => null);
 
   const failedFiles = new Set(inputs.parts.filter((p) => p.status === "failed").flatMap((p) => p.files));
+  for (const path of prepared?.coverage?.missing ?? []) failedFiles.add(path);
+  const unknown = !prepared || prepared.coverage?.unknown;
+  if (!unknown && failedFiles.size && !critiqued.ungraded && !prepared?.incremental) {
+    await putJson(bucket, `${traceBase(org, reviewId)}/pending.json`, [...failedFiles]);
+  }
   const findings: PublishFinding[] = inputs.findings.filter((f) => f.critiqueGrade !== undefined).map((f) => {
     const out: PublishFinding = {
       id: f._id,
@@ -1297,7 +1326,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const reviewedFiles = files.filter((f) => reviewedPaths.has(diffFilePath(f)));
   const blastRadius = reviewedFiles.length >= 2 ? renderBlastRadiusWalkthrough(reviewedFiles, { imports: prepared?.imports ?? {} }) : "";
   const publication = planPublication({
-    incomplete: critiqued.ungraded > 0 || findings.length !== inputs.findings.length,
+    incomplete: !!unknown || critiqued.ungraded > 0 || findings.length !== inputs.findings.length,
     findings,
     files,
     priorOpen,
@@ -1310,6 +1339,9 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     skippedFiles: [...failedFiles].sort(),
     ...(walkthrough !== undefined ? { walkthrough } : {}),
     diagnostics: [
+      ...(unknown ? ["GitHub file coverage could not be confirmed. Run @prunae review."] : []),
+      ...(failedFiles.size ? ["Run @prunae review-rest to retry incomplete coverage."] : []),
+      ...(prepared?.coverage?.carried ? [`${prepared.coverage.carried} file(s) already reviewed at this revision.`] : []),
       ...(files.some((file) => /(^|\/)(AGENTS\.md|REVIEW\.md|\.prunae\.ya?ml)$/.test(diffFilePath(file)))
         ? ["Policy changes apply after merge. This review uses instructions from the PR base."] : []),
       ...diagnosticNotes(trace?.diagnostics ?? null, {
@@ -1652,6 +1684,23 @@ async function runLaneStage<R>(
   throw new Error(result.kind === "failed" ? result.error : `${label} was canceled`);
 }
 
+/** Cancellation bypasses publish. Close just this review's check, including late registrations. */
+export const closeCheck = internalAction({
+  args: { reviewId: v.id("reviews") },
+  handler: async (ctx, { reviewId }): Promise<null> => {
+    const context = await loadContext(ctx, reviewId);
+    if (!context?.review.githubCheckRunId) return null;
+    const { repo, review } = context;
+    const github = await githubFor(ctx, repo);
+    await github.updateCheckRun?.(repo.owner, repo.name, context.review.githubCheckRunId, {
+      status: "completed", conclusion: "neutral", completedAt: new Date().toISOString(),
+      output: { title: review.status === "completed" ? "No eligible files" : "Review " + review.status,
+        summary: "No approval was issued. Use @prunae review to request a full review." },
+    });
+    return null;
+  },
+});
+
 export const runReview = workflow.define({
   args: { reviewId: v.id("reviews") },
   handler: async (step, { reviewId }): Promise<ReviewWorkflowResult> => {
@@ -1666,6 +1715,7 @@ export const runReview = workflow.define({
     if (prepared.kind === "empty") {
       if (prepared.secrets === 0) {
         await step.runMutation(internal.reviews.markStatus, { reviewId, status: "completed", verdict: "comment" });
+        await step.runAction(internal.reviewPipeline.closeCheck, { reviewId });
         return { status: "completed", partial: false, reviewed: null };
       }
       // Nothing to review with a model, but a leaked credential is still published.

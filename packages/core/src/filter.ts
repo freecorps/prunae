@@ -186,11 +186,11 @@ function skip(file: DiffFile, reason: SkipReason, detail?: string): SkippedFile 
 }
 
 /** Decides whether one file is reviewed. Returns the skip entry, or `null` when the file is kept. */
-export function classifyDiffFile(file: DiffFile, options: FilterOptions = {}): SkippedFile | null {
+export function classifyDiffFile(file: DiffFile, options: FilterOptions = {}, checkEmpty = true): SkippedFile | null {
   const path = diffFilePath(file);
 
   if (file.isBinary || hasBinaryExtension(path)) return skip(file, "binary");
-  if (file.hunks.every((h) => h.lines.length === 0)) return skip(file, "empty");
+  if (checkEmpty && file.hunks.every((h) => h.lines.length === 0)) return skip(file, "empty");
 
   const excluded = firstMatch(options.exclude ?? [], path);
   if (excluded !== undefined) return skip(file, "excluded", excluded);

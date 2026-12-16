@@ -299,6 +299,7 @@ async function enqueueReview(
   repo: RepoContext,
   pr: PullRequestInfo,
   trigger: "opened" | "synchronize" | "mention",
+  rest = false,
 ): Promise<WebhookDispatch> {
   const result = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.reviews.enqueueFromWebhook, {
     githubRepoId: repo.githubRepoId,
@@ -309,6 +310,7 @@ async function enqueueReview(
     prAuthor: pr.author,
     baseSha: pr.baseSha,
     headSha: pr.headSha,
+    ...(rest ? { rest: true } : {}),
     trigger,
   });
   if (result.status === "skipped") {
@@ -469,7 +471,7 @@ async function onComment(
     if ("closed" in target && target.closed) {
       return { kind: "review", orgShardKey: route.orgShardKey, prNumber, status: "skipped", reason: "pr_closed" };
     }
-    return enqueueReview(ctx, route, repo, target, "mention");
+    return enqueueReview(ctx, route, repo, target, "mention", command.rest);
   }
 
   // A reply without a mention only matters inside a thread rooted at a Prunae finding.

@@ -1,3 +1,4 @@
+import { manifest } from "./manifest.ts";
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
@@ -231,6 +232,7 @@ function fakeGitHub(repo: FakeRepo) {
     const prefix = "/repos/acme/app";
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname;
 
+    if (path.endsWith("/files")) return json(manifest(repo.prDiffs[repo.head] ?? ""));
     if (path === `/pulls/${PR}`) {
       if (accept.includes("diff")) return new Response(repo.prDiffs[repo.head] ?? "", { status: 200 });
       return json({
@@ -250,7 +252,7 @@ function fakeGitHub(repo: FakeRepo) {
         labels: [],
         additions: 3,
         deletions: 2,
-        changed_files: 2,
+        changed_files: manifest(repo.prDiffs[repo.head] ?? "").length,
         commits: 1,
         created_at: "2026-12-01T00:00:00Z",
         updated_at: "2026-12-02T00:00:00Z",
@@ -268,7 +270,7 @@ function fakeGitHub(repo: FakeRepo) {
         total_commits: 1,
         merge_base_commit: { sha: BASE_SHA },
         commits: [],
-        files: [],
+        files: manifest(compare.diff ?? ""),
       });
     }
     if (path.startsWith("/contents/")) {
