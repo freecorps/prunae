@@ -444,6 +444,31 @@ describe("paired A/B backtests", () => {
     }
   });
 
+  it("archives partial diagnostics and spend without scoring a replay that hits the call limit", async () => {
+    const shard = newShard("budget");
+    const llm = fakeLlm(c => submit(c.model, []));
+    setReviewRuntime({ llmFetch: llm.fetch, chunk: { maxPartTokens: 125 } });
+    await setupOrg(shard);
+    const diff = Array.from({ length: 13 }, (_, i) => INVOICE_DIFF.replaceAll("invoice.ts", `invoice${i}.ts`)).join("");
+    await archive(shard, { repoFullName: "Acme/App", prNumber: 71, headSha: HEAD, diff, files: [], groundTruth: [] });
+    const configA = { label: "A", model: MODEL_A, reasoning: "none", promptRevision: "current" };
+    const runId = await ok("mutation", "quality:startBacktest",
+      { configA, configB: { ...configA, pipeline: "staged", label: "B", model: MODEL_B }, fixtureKeys: [] }, shard);
+    const done = await waitFor(
+      async () => (await ok("query", "quality:listBacktests", {}, shard)).find((r: any) => r._id === runId),
+      (r: any) => r?.status === "completed" || r?.status === "failed",
+    );
+    expect(llm.calls.filter(c => c.model === MODEL_B)).toHaveLength(12);
+    const report = await r2Json(done.r2ReportKey);
+    const id = report.fixtures[0].id;
+    expect(report.attempts[0].b.error).toBe("Replay budget exhausted");
+    expect(report.scorecard.fixturesPaired).toBe(0);
+    expect(report.scorecard.b.usd).toBeGreaterThan(0);
+    expect(report.notes[id].b).toContain("interrupted after 12 calls");
+    expect(report.notes[id].b).toContainEqual(expect.stringContaining("part=0 path="));
+    expect(report.findings[id].b).toBeUndefined();
+  });
+
   it("pairs the same model in single and staged modes, scoring only publishable findings after critique", async () => {
     const shard = newShard("staged");
     const llm = fakeLlm(c => c.tools.includes("submit_grades")
