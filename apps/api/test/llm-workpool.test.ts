@@ -1,0 +1,519 @@
+import { SELF } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const BASE = "http://prunae.test";
+const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
+const USER = { authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor", "content-type": "application/json" };
+const LLM_HOST = "https://llm.test/v1";
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+async function rpc(kind: "query" | "mutation", fn: string, args: unknown, shard: string) {
+  const res = await SELF.fetch(`${BASE}/api/${kind}`, {
+    method: "POST",
+    headers: USER,
+    body: JSON.stringify({ fn, args, shard }),
+  });
+  return { status: res.status, body: (await res.json()) as any };
+}
+
+async function ok(kind: "query" | "mutation", fn: string, args: unknown, shard: string): Promise<any> {
+  const res = await rpc(kind, fn, args, shard);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body.value;
+}
+
+/** Runs any (also internal) function on a shard through Ember's admin run API. */
+async function run(fn: string, args: unknown, shard: string): Promise<any> {
+  const res = await SELF.fetch(`${BASE}/api/_ember/run`, { method: "POST", headers: ADMIN, body: JSON.stringify({ fn, args, shard }) });
+  const body = (await res.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return body.value;
+}
+
+async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 15_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (done(value)) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting; last value: ${JSON.stringify(value)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A scripted LLM provider behind `https://llm.test` (the shard's actions run in this isolate).
+// ---------------------------------------------------------------------------------------------------------------
+
+const USAGE = {
+  prompt_tokens: 1000,
+  completion_tokens: 200,
+  prompt_tokens_details: { cached_tokens: 400 },
+  completion_tokens_details: { reasoning_tokens: 50 },
+};
+
+function sseCompletion(text: string, model = "deepseek-v4.1-flash"): Response {
+  const data = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
+  const body = [
+    data({ id: "c1", model, choices: [{ index: 0, delta: { role: "assistant", content: text } }] }),
+    data({ id: "c1", model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: USAGE }),
+    "data: [DONE]\n\n",
+  ].join("");
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+interface ProviderCall {
+  tag: string;
+  authorization: string | null;
+}
+
+type Script = (tag: string, nth: number) => Response | Promise<Response>;
+
+function fakeProvider(script: Script = (tag) => sseCompletion(`ok:${tag}`)) {
+  const realFetch = globalThis.fetch;
+  const calls: ProviderCall[] = [];
+  let release!: () => void;
+  let gate: Promise<void> = Promise.resolve();
+  const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (!url.startsWith(LLM_HOST)) return realFetch(input, init);
+    const body = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+    const tag = body.messages[body.messages.length - 1]!.content;
+    const headers = new Headers(init?.headers);
+    calls.push({ tag, authorization: headers.get("authorization") });
+    await gate;
+    return script(tag, calls.filter((c) => c.tag === tag).length);
+  });
+  return {
+    calls,
+    spy,
+    /** Holds every provider response until `open()`. */
+    hold() {
+      gate = new Promise<void>((resolve) => (release = resolve));
+    },
+    open() {
+      release?.();
+      gate = Promise.resolve();
+    },
+  };
+}
+
+function request(tag: string, model = "deepseek-v4.1-flash") {
+  return { model, reasoningMode: "none", messages: [{ role: "system", content: "test" }, { role: "user", content: tag }] };
+}
+
+async function createEndpoint(shard: string, args: Record<string, unknown>): Promise<string> {
+  return ok("mutation", "endpoints:create", args, shard);
+}
+
+const poolStatus = (shard: string, endpointId?: string) =>
+  ok("query", "llm:poolStatus", endpointId ? { endpointId } : {}, shard);
+const workStatus = (shard: string, workId: string) => ok("query", "llm:workStatus", { workId }, shard);
+const idle = (status: any) => status.stats.running === 0 && status.stats.pending === 0;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("llm endpoints", () => {
+  const shard = "org:endpoints-crud";
+
+  it("applies OpenDesign plan presets, derives headroom and never returns the secret reference", async () => {
+    const expected = { go: 10, plus: 20, pro: 30, max: 50 } as const;
+    const ids: Record<string, string> = {};
+    for (const [plan, cap] of Object.entries(expected)) {
+      ids[plan] = await createEndpoint(shard, {
+        name: `opendesign-${plan}`,
+        provider: "opendesign",
+        planId: plan.toUpperCase(),
+        secretRef: "OPENDESIGN_API_KEY",
+      });
+      const view = await ok("query", "endpoints:get", { endpointId: ids[plan] }, shard);
+      expect(view).toMatchObject({
+        provider: "opendesign",
+        planId: plan,
+        baseUrl: "https://amr-link.open-design.ai/v1",
+        maxConcurrency: cap,
+        headroomSlots: 2,
+        costScale: 1,
+        enabled: true,
+        hasSecretRef: true,
+        secretRefHint: "OPEN…_KEY",
+        lanes: { chat: cap, review: cap - 2, background: cap - 2 },
+      });
+      expect(view.planLabel).toBe(plan[0]!.toUpperCase() + plan.slice(1));
+    }
+
+    // Explicit cap without a plan: headroom = clamp(floor(cap / 4), 1, 2).
+    const small = await createEndpoint(shard, {
+      name: "openai-small",
+      provider: "openai",
+      secretRef: "OPENAI_API_KEY",
+      maxConcurrency: 3,
+    });
+    expect(await ok("query", "endpoints:get", { endpointId: small }, shard)).toMatchObject({
+      maxConcurrency: 3,
+      headroomSlots: 1,
+      lanes: { chat: 3, review: 2, background: 2 },
+    });
+
+    const list = await ok("query", "endpoints:list", {}, shard);
+    expect(list).toHaveLength(5);
+    const serialized = JSON.stringify(list);
+    expect(serialized).not.toContain("OPENDESIGN_API_KEY");
+    expect(serialized).not.toContain("OPENAI_API_KEY");
+    for (const endpoint of list) expect(endpoint).not.toHaveProperty("secretRef");
+
+    // Backend actions still see the full row.
+    const internalRow = await run("endpoints:getInternal", { endpointId: ids.go }, shard);
+    expect(internalRow.secretRef).toBe("OPENDESIGN_API_KEY");
+  });
+
+  it("validates secrets, plans and URLs without echoing secret values", async () => {
+    const rawKey = "sk-live-0123456789abcdefghij";
+    for (const args of [
+      { name: "raw-key", provider: "openai", secretRef: rawKey },
+      { name: "github-secret", provider: "openai", secretRef: "GITHUB_APP_PRIVATE_KEY" },
+      { name: "bad-plan", provider: "opendesign", secretRef: "OPENDESIGN_API_KEY", planId: "ultra" },
+      { name: "plain-http", provider: "openai-compatible", secretRef: "", baseUrl: "http://llm.internal/v1" },
+      { name: "no-url", provider: "openai-compatible", secretRef: "" },
+      { name: "bad-headroom", provider: "openai", secretRef: "OPENAI_API_KEY", maxConcurrency: 4, headroomSlots: 4 },
+    ]) {
+      const res = await rpc("mutation", "endpoints:create", args, shard);
+      expect(res.status, `${args.name}: ${JSON.stringify(res.body)}`).not.toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain(rawKey);
+    }
+  });
+
+  it("updates plans, caps and headroom, and removes endpoints", async () => {
+    const endpointId = await createEndpoint(shard, {
+      name: "upgradable",
+      provider: "opendesign",
+      planId: "go",
+      secretRef: "OPENDESIGN_API_KEY",
+    });
+    await ok("mutation", "endpoints:update", { endpointId, planId: "pro", planStartedAt: 1_700_000_000_000 }, shard);
+    expect(await ok("query", "endpoints:get", { endpointId }, shard)).toMatchObject({
+      planId: "pro",
+      planStartedAt: 1_700_000_000_000,
+      maxConcurrency: 30,
+      headroomSlots: 2,
+    });
+
+    await ok("mutation", "endpoints:update", { endpointId, maxConcurrency: 6, costScale: 1.5 }, shard);
+    expect(await ok("query", "endpoints:get", { endpointId }, shard)).toMatchObject({
+      maxConcurrency: 6,
+      headroomSlots: 1,
+      costScale: 1.5,
+    });
+
+    await ok("mutation", "endpoints:update", { endpointId, planId: null, planStartedAt: null, headroomSlots: 2 }, shard);
+    const cleared = await ok("query", "endpoints:get", { endpointId }, shard);
+    expect(cleared).toMatchObject({ maxConcurrency: 6, headroomSlots: 2 });
+    expect(cleared).not.toHaveProperty("planId");
+    expect(cleared).not.toHaveProperty("planStartedAt");
+
+    const renameClash = await rpc("mutation", "endpoints:update", { endpointId, name: "opendesign-go" }, shard);
+    expect(renameClash.status).not.toBe(200);
+
+    expect(await ok("mutation", "endpoints:remove", { endpointId }, shard)).toMatchObject({ removed: true });
+    expect(await ok("query", "endpoints:get", { endpointId }, shard)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("llmPool priority lanes", () => {
+  it("keeps headroom for chat: review bursts never take the reserved slots, chat jumps the queue", async () => {
+    const shard = "org:lanes";
+    const provider = fakeProvider();
+    provider.hold();
+
+    const endpointId = await createEndpoint(shard, {
+      name: "lanes",
+      provider: "opendesign",
+      baseUrl: LLM_HOST,
+      secretRef: "",
+      maxConcurrency: 4,
+      headroomSlots: 2,
+    });
+
+    // Four review parts: only maxConcurrency - headroomSlots = 2 run, the rest wait.
+    const reviews = [];
+    for (let i = 1; i <= 4; i++) {
+      reviews.push(await run("llm:schedule", { endpointId, stage: "review_part", request: request(`review-${i}`) }, shard));
+    }
+    expect(reviews.map((r) => r.lane)).toEqual(["review", "review", "review", "review"]);
+    expect(reviews.map((r) => r.priority)).toEqual([5, 5, 5, 5]);
+    let status = await poolStatus(shard, endpointId);
+    expect(status.lanes).toEqual({ chat: 4, review: 2, background: 2 });
+    expect(status.priorities).toEqual({ CHAT: 10, REVIEW: 5, BACKGROUND: 1 });
+    expect(status.stats).toMatchObject({ maxParallelism: 2, running: 2, pending: 2 });
+
+    // A background job queues behind the reviews.
+    const background = await run("llm:schedule", { endpointId, stage: "walkthrough", request: request("walkthrough-1") }, shard);
+    expect(background).toMatchObject({ lane: "background", priority: 1, poolCap: 2 });
+
+    // Chat takes a reserved slot immediately, even with the review lane saturated.
+    const chat1 = await run("llm:schedule", { endpointId, stage: "chat", request: request("chat-1") }, shard);
+    expect(chat1).toMatchObject({ lane: "chat", priority: 10, poolCap: 3 });
+    expect((await workStatus(shard, chat1.workId)).state).toBe("running");
+
+    const chat2 = await run("llm:schedule", { endpointId, stage: "thread_reply", request: request("chat-2") }, shard);
+    expect(chat2).toMatchObject({ lane: "chat", poolCap: 4 });
+    expect((await workStatus(shard, chat2.workId)).state).toBe("running");
+
+    // Past the headroom, chat waits, but ahead of every queued review / background item.
+    const chat3 = await run("llm:schedule", { endpointId, stage: "chat", request: request("chat-3") }, shard);
+    expect(chat3.poolCap).toBe(4);
+    expect(await workStatus(shard, chat3.workId)).toEqual({ state: "pending", position: 0 });
+    expect((await workStatus(shard, reviews[2].workId)).position).toBeGreaterThanOrEqual(1);
+    status = await poolStatus(shard);
+    expect(status.stats).toMatchObject({ maxParallelism: 4, running: 4, pending: 4 });
+
+    provider.open();
+    status = await waitFor(() => poolStatus(shard), idle);
+    expect(status.stats.totals).toMatchObject({ enqueued: 8, succeeded: 8, failed: 0 });
+    // Every chat slot was given back: the governor is at the review ceiling again.
+    expect(status.stats.maxParallelism).toBe(2);
+
+    const order = provider.calls.map((c) => c.tag);
+    expect(order).toHaveLength(8);
+    expect(order.indexOf("chat-3")).toBeLessThan(order.indexOf("review-3"));
+    expect(order.indexOf("chat-3")).toBeLessThan(order.indexOf("review-4"));
+    expect(order.indexOf("review-4")).toBeLessThan(order.indexOf("walkthrough-1"));
+    // Keyless endpoint: no Authorization header was invented.
+    expect(provider.calls.every((c) => c.authorization === null)).toBe(true);
+
+    const finished = await workStatus(shard, chat3.workId);
+    expect(finished.state).toBe("finished");
+    expect(finished.result.kind).toBe("success");
+    expect(finished.result.returnValue).toMatchObject({ kind: "completed", text: "ok:chat-3", finishReason: "stop" });
+
+    const [summary] = await ok("query", "usage:summaryByEndpoint", { endpointId }, shard);
+    expect(summary.fiveHour.calls).toBe(8);
+  });
+
+  it("requeues concurrency refusals after the reported reset without counting a failure", async () => {
+    const shard = "org:refusals";
+    const provider = fakeProvider((tag, nth) => {
+      if (tag === "refused" && nth === 1) {
+        return new Response(
+          JSON.stringify({ error: { type: "tier_limit_exceeded", message: "Too many concurrent requests", retry_after_ms: 40 } }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (tag === "malformed") {
+        return new Response(JSON.stringify({ error: { type: "invalid_request_error", message: "bad schema" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return sseCompletion(`ok:${tag}`);
+    });
+
+    const endpointId = await createEndpoint(shard, {
+      name: "refusals",
+      provider: "opendesign",
+      baseUrl: LLM_HOST,
+      secretRef: "",
+      maxConcurrency: 2,
+      headroomSlots: 1,
+    });
+
+    const refused = await run("llm:schedule", { endpointId, stage: "review_part", request: request("refused") }, shard);
+    const malformed = await run("llm:schedule", { endpointId, stage: "critique", request: request("malformed") }, shard);
+    const status = await waitFor(
+      () => poolStatus(shard),
+      (s) => idle(s) && provider.calls.filter((c) => c.tag === "refused").length === 2,
+    );
+
+    // The refusal freed its slot as a successful "requeued" attempt; the retry is a fresh item.
+    const first = await workStatus(shard, refused.workId);
+    expect(first.result.kind).toBe("success");
+    expect(first.result.returnValue).toMatchObject({ kind: "requeued", reason: "concurrency_limit", attempt: 1 });
+    expect(first.result.returnValue.retryAfterMs).toBeGreaterThanOrEqual(40);
+    expect(first.result.returnValue.retryAfterMs).toBeLessThanOrEqual(44);
+
+    // A real bad request fails once and is never retried.
+    const bad = await workStatus(shard, malformed.workId);
+    expect(bad.result.kind).toBe("failed");
+    expect(bad.result.error).toMatch(/^\[bad_request\]/);
+    expect(provider.calls.filter((c) => c.tag === "malformed")).toHaveLength(1);
+
+    expect(status.stats.totals).toMatchObject({ enqueued: 3, succeeded: 2, failed: 1, retries: 0 });
+
+    const [summary] = await ok("query", "usage:summaryByEndpoint", { endpointId }, shard);
+    expect(summary.fiveHour.calls).toBe(1);
+  });
+
+  it("fails fast with a masked message when the endpoint's secret is not configured", async () => {
+    const shard = "org:missing-secret";
+    const provider = fakeProvider();
+    const endpointId = await createEndpoint(shard, {
+      name: "unbound",
+      provider: "opendesign",
+      baseUrl: LLM_HOST,
+      secretRef: "PRUNAE_TEST_UNBOUND_API_KEY",
+      maxConcurrency: 2,
+    });
+    const scheduled = await run("llm:schedule", { endpointId, stage: "chat", request: request("hello") }, shard);
+    await waitFor(() => poolStatus(shard), idle);
+    const result = (await workStatus(shard, scheduled.workId)).result;
+    expect(result.kind).toBe("failed");
+    expect(result.error).toMatch(/^\[auth_error\]/);
+    expect(result.error).not.toContain("PRUNAE_TEST_UNBOUND_API_KEY");
+    expect(provider.calls).toHaveLength(0);
+    // The chat slot was handed back.
+    expect((await poolStatus(shard)).stats.maxParallelism).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("usage ledger", () => {
+  let now: number;
+  beforeEach(() => {
+    now = Math.floor(Date.now() / 1000) * 1000;
+  });
+
+  it("records completed calls with cost estimates and rolls them up onto the review", async () => {
+    const shard = "org:usage-calls";
+    fakeProvider();
+    const endpointId = await createEndpoint(shard, {
+      name: "metered",
+      provider: "opendesign",
+      baseUrl: LLM_HOST,
+      secretRef: "",
+      maxConcurrency: 4,
+      costScale: 2,
+    });
+    const repoId = await ok(
+      "mutation",
+      "repos:upsert",
+      { githubRepoId: 77, owner: "freecorps", name: "prunae", defaultBranch: "main", enabled: true, autoReview: true },
+      shard,
+    );
+    const { reviewId } = await ok(
+      "mutation",
+      "reviews:enqueue",
+      {
+        repoId,
+        prNumber: 15,
+        prTitle: "feat: workpool governor",
+        prAuthor: "hhs0001",
+        baseSha: "base0001",
+        headSha: "head0001",
+        trigger: "manual",
+      },
+      shard,
+    );
+
+    await run("llm:schedule", { endpointId, reviewId, stage: "review_part", request: request("part-1") }, shard);
+    await run("llm:schedule", { endpointId, reviewId, stage: "critique", request: request("critique-1") }, shard);
+    await run(
+      "llm:schedule",
+      {
+        endpointId,
+        reviewId,
+        stage: "review_part",
+        request: request("part-2", "glm-5"),
+        pricing: { inputUsdPerMillion: 2, cachedInputUsdPerMillion: 0.5, outputUsdPerMillion: 8 },
+      },
+      shard,
+    );
+    await waitFor(() => poolStatus(shard), (s) => idle(s) && s.stats.totals.succeeded === 3);
+
+    // Reference pricing: (600·1 + 400·0.1 + 200·4) / 1e6 = 0.00144 USD; deepseek-v4.1-flash credits ×0.5; costScale ×2.
+    const reference = 0.00144 * 2;
+    // Explicit pricing: (600·2 + 400·0.5 + 200·8) / 1e6 = 0.003 USD; the SSE stream reports the model it ran.
+    const explicit = 0.003 * 2;
+
+    const breakdown = await ok("query", "usage:byReview", { reviewId }, shard);
+    expect(breakdown.totals).toMatchObject({
+      calls: 3,
+      inputTokens: 3000,
+      cachedInputTokens: 1200,
+      outputTokens: 600,
+      reasoningTokens: 150,
+    });
+    expect(breakdown.totals.estimatedUsd).toBeCloseTo(reference * 2 + explicit, 10);
+    expect(breakdown.totals.estimatedPlanCredits).toBeCloseTo(reference * 0.5 * 2 + explicit * 0.5, 10);
+    const stages = Object.fromEntries(breakdown.stages.map((s: any) => [s.stage, s]));
+    expect(stages.review_part).toMatchObject({ calls: 2, inputTokens: 2000, models: ["deepseek-v4.1-flash"] });
+    expect(stages.critique).toMatchObject({ calls: 1, outputTokens: 200 });
+    expect(stages.critique.estimatedUsd).toBeCloseTo(reference, 10);
+
+    const { review } = await ok("query", "reviews:get", { reviewId }, shard);
+    expect(review).toMatchObject({
+      totalInputTokens: 3000,
+      totalCachedTokens: 1200,
+      totalOutputTokens: 600,
+      totalReasoningTokens: 150,
+    });
+    expect(review.estimatedUsd).toBeCloseTo(breakdown.totals.estimatedUsd, 10);
+    expect(review.estimatedPlanCredits).toBeCloseTo(breakdown.totals.estimatedPlanCredits, 10);
+  });
+
+  it("computes rolling 5h and plan-aligned 7d windows per endpoint", async () => {
+    const shard = "org:usage-windows";
+    // Plan started 9 days ago: the current weekly cycle began 2 days ago.
+    const aligned = await createEndpoint(shard, {
+      name: "aligned",
+      provider: "opendesign",
+      planId: "plus",
+      planStartedAt: now - 9 * DAY,
+      secretRef: "OPENDESIGN_API_KEY",
+    });
+    const rolling = await createEndpoint(shard, { name: "rolling", provider: "openai", secretRef: "OPENAI_API_KEY" });
+
+    const row = (endpointId: string, ageMs: number, tokens: number, stage = "review_part") => ({
+      endpointId,
+      stage,
+      model: "deepseek-v4.1-flash",
+      inputTokens: tokens,
+      cachedInputTokens: 0,
+      outputTokens: tokens / 10,
+      reasoningTokens: 0,
+      estimatedUsd: tokens / 1000,
+      estimatedPlanCredits: tokens / 2000,
+      durationMs: 100,
+      createdAt: now - ageMs,
+    });
+    for (const endpointId of [aligned, rolling]) {
+      await run("usage:record", row(endpointId, 1 * HOUR, 1000), shard); // 5h, 7d
+      await run("usage:record", row(endpointId, 6 * HOUR, 2000, "critique"), shard); // 7d only
+      await run("usage:record", row(endpointId, 3 * DAY, 4000, "walkthrough"), shard); // rolling 7d only
+      await run("usage:record", row(endpointId, 8 * DAY, 8000, "backtest"), shard); // outside both
+    }
+
+    const summaries = await ok("query", "usage:summaryByEndpoint", { now }, shard);
+    const byName = Object.fromEntries(summaries.map((s: any) => [s.name, s]));
+
+    expect(byName.aligned.fiveHour).toMatchObject({ start: now - 5 * HOUR, end: now, calls: 1, inputTokens: 1000 });
+    expect(byName.aligned.sevenDay).toMatchObject({
+      aligned: true,
+      start: now - 2 * DAY,
+      end: now + 5 * DAY,
+      calls: 2,
+      inputTokens: 3000,
+      outputTokens: 300,
+    });
+    expect(byName.aligned.sevenDay.estimatedUsd).toBeCloseTo(3, 10);
+    expect(byName.aligned.sevenDay.estimatedPlanCredits).toBeCloseTo(1.5, 10);
+
+    expect(byName.rolling.fiveHour).toMatchObject({ calls: 1, inputTokens: 1000 });
+    expect(byName.rolling.sevenDay).toMatchObject({
+      aligned: false,
+      start: now - 7 * DAY,
+      end: now,
+      calls: 3,
+      inputTokens: 7000,
+    });
+
+    const [only] = await ok("query", "usage:summaryByEndpoint", { endpointId: rolling, now }, shard);
+    expect(only.endpointId).toBe(rolling);
+  });
+});
