@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { DEGRADED_SYSTEM_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime } from "../src/review/runtime.ts";
+import { correctionLink } from "../src/quality/corrections.ts";
 import { setQualityRuntime } from "../src/quality/backtest.ts";
 import { PEER_RULE_DRAFT_SYSTEM_PROMPT } from "../src/quality/peerRecall.ts";
 
@@ -170,10 +171,11 @@ async function setupOrg(shard: string, githubRepoId = 4242) {
   return { repoId: repoId as string, endpointId: endpointId as string };
 }
 
-async function seedReview(shard: string, repoId: string, prNumber: number, findings: Record<string, unknown>[]) {
+async function seedReview(shard: string, repoId: string, prNumber: number, findings: Record<string, unknown>[], diffKey?: string) {
   const reviewId = await insert(shard, "reviews", {
     repoId,
     prNumber,
+    ...(diffKey ? { diffMode: "full", r2DiffKey: diffKey } : {}),
     prTitle: "Billing changes",
     prAuthor: "octo",
     baseSha: BASE_SHA,
@@ -421,6 +423,36 @@ describe("paired A/B backtests", () => {
   async function archive(shard: string, input: Record<string, unknown>) {
     return runAsMember("quality:archiveFixture", input, shard);
   }
+
+  it("nominates explicit same-repository corrections once and requires a label before replay", async () => {
+    const shard = newShard("revert");
+    const { repoId } = await setupOrg(shard, 7300);
+    const key = "diffs/" + shard + "/invoice.diff";
+    await env.EMBER_FILES.put(key, INVOICE_DIFF);
+    const { reviewId } = await seedReview(shard, repoId, 9, [], key);
+    const merge = "b".repeat(40);
+    const sha = "c".repeat(40);
+    const link = correctionLink("Revert billing\n\nThis reverts commit " + merge + ".", sha);
+    expect(link).toEqual({ original: merge, kind: "revert", sha });
+    expect(correctionLink("Fixes: " + merge, sha)?.kind).toBe("fix");
+    expect(correctionLink("fix billing " + merge, sha)).toBeNull();
+    expect(correctionLink("Fixes: deadbee", sha)).toBeNull();
+    expect(correctionLink("Fixes: " + sha, sha)).toBeNull();
+    await run("quality:schedulePeerRecall", { githubRepoId: 7300, prNumber: 9, headSha: HEAD, mergeCommitSha: merge, delayMs: 0 }, shard);
+    const record = (githubRepoId: number) => run("quality:recordCorrections", { githubRepoId, links: [link] }, shard);
+    expect(await record(7301)).toBe(0);
+    expect(await record(7300)).toBe(1);
+    expect(await record(7300)).toBe(0);
+    const pending = () => ok("query", "quality:listCorrections", {}, shard);
+    expect(await pending()).toMatchObject([{ reviewId, mergeCommitSha: merge, correction: { sha, kind: "revert" } }]);
+    expect(await rows(shard, "backtestFixtures")).toHaveLength(0);
+    expect(await rows(shard, "learnedRules")).toHaveLength(0);
+    const label = { path: rounding.path, line: 5, title: rounding.title };
+    const saved = await runAsMember("quality:archiveCorrection", { reviewId, groundTruth: [label] }, shard);
+    expect(await r2Json(saved.r2Key)).toMatchObject({ diff: INVOICE_DIFF, headSha: HEAD, groundTruth: [label] });
+    expect(await pending()).toEqual([]);
+    expect(await record(7300)).toBe(0);
+  });
 
   it("pairs the same model in single and staged modes, scoring only publishable findings after critique", async () => {
     const shard = newShard("staged");

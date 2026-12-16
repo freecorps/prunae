@@ -1,3 +1,4 @@
+import { correctionLink } from "../src/quality/corrections.ts";
 import { httpRouter } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -140,6 +141,7 @@ export type ReviewSkipReason =
   | "pr_closed";
 
 export type WebhookDispatch =
+  | { kind: "corrections"; recorded: number }
   | { kind: "ignored"; reason: string }
   | {
       kind: "installation";
@@ -360,9 +362,16 @@ async function onPullRequest(ctx: ActionCtx, action: string, payload: Json): Pro
     // A merged PR Prunae reviewed gets a peer-recall job (Quality Lab); it never affects the delivery.
     if (obj(payload.pull_request)?.merged === true) {
       try {
-        await ctx
-          .onShard(orgShard(route.orgShardKey))
-          .runMutation(internal.quality.schedulePeerRecall, { githubRepoId: repo.githubRepoId, prNumber: pr.number });
+        const raw = obj(payload.pull_request);
+        const sha = str(raw, "merge_commit_sha");
+        const main = repo.defaultBranch && str(obj(raw?.base), "ref") === repo.defaultBranch;
+        const tenant = ctx.onShard(orgShard(route.orgShardKey));
+        await tenant.runMutation(internal.quality.schedulePeerRecall, {
+          githubRepoId: repo.githubRepoId, prNumber: pr.number,
+          ...(main && sha && !route.suspended ? { mergeCommitSha: sha, headSha: pr.headSha } : {}),
+        });
+        const link = main && sha && !route.suspended && correctionLink(str(raw, "body") ?? "", sha);
+        if (link) await tenant.runMutation(internal.quality.recordCorrections, { githubRepoId: repo.githubRepoId, links: [link] });
       } catch (error) {
         console.warn(`prunae: peer recall for #${pr.number} not scheduled: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -557,6 +566,21 @@ async function onDeploymentStatus(ctx: ActionCtx, action: string, payload: Json)
 
 async function dispatch(ctx: ActionCtx, event: string, action: string, payload: Json): Promise<WebhookDispatch> {
   switch (event) {
+    case "push": {
+      const repo = repoContext(payload);
+      if (!repo?.defaultBranch || payload.ref !== "refs/heads/" + repo.defaultBranch || payload.deleted || !Array.isArray(payload.commits))
+        return { kind: "ignored", reason: "not_default_branch" };
+      const links = payload.commits.slice(-100).flatMap(raw => {
+        const c = obj(raw);
+        const link = correctionLink(str(c, "message") ?? "", str(c, "id") ?? "");
+        return link ? [link] : [];
+      }).slice(-10);
+      if (!links.length) return { kind: "ignored", reason: "no_correction" };
+      const route = await resolveRoute(ctx, repo);
+      if (!route || route.suspended) return { kind: "ignored", reason: "repository_unavailable" };
+      const recorded = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.quality.recordCorrections, { githubRepoId: repo.githubRepoId, links });
+      return { kind: "corrections", recorded };
+    }
     case "deployment_status":
       return onDeploymentStatus(ctx, action, payload);
     case "installation":

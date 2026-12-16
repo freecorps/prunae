@@ -27,6 +27,7 @@ import { EmberError, v, type Infer } from "@freecorps/ember-server";
 import { WorkflowManager } from "@freecorps/ember-workflows";
 import { vOnCompleteArgs } from "@freecorps/ember-workpool";
 import {
+  diffFilePath,
   computePairedBacktestScorecard,
   computePrecisionRecallF1,
   matchFindings,
@@ -416,8 +417,8 @@ export const evaluatePeerRecallInternal = internalMutation({
  * nothing to compare otherwise).
  */
 export const schedulePeerRecall = internalMutation({
-  args: { githubRepoId: v.number(), prNumber: v.number(), delayMs: v.optional(v.number()) },
-  handler: (ctx, { githubRepoId, prNumber, delayMs }): { scheduled: boolean; workflowId?: string } => {
+  args: { githubRepoId: v.number(), prNumber: v.number(), mergeCommitSha: v.optional(v.string()), headSha: v.optional(v.string()), delayMs: v.optional(v.number()) },
+  handler: (ctx, { githubRepoId, prNumber, mergeCommitSha, headSha, delayMs }): { scheduled: boolean; workflowId?: string } => {
     const repo = ctx.db
       .query("repositories")
       .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", githubRepoId))
@@ -427,14 +428,56 @@ export const schedulePeerRecall = internalMutation({
       .query("reviews")
       .withIndex("by_repo_pr", (q) => q.eq("repoId", repo._id).eq("prNumber", prNumber))
       .collect()
-      .some((r) => r.status === "completed");
-    if (!reviewed) return { scheduled: false };
+      .filter((r) => r.status === "completed");
+    if (!reviewed.length) return { scheduled: false };
+    // Only a complete snapshot of the exact merged head is eligible for replay.
+    if (repo.enabled && mergeCommitSha && /^[a-f0-9]{40}$/i.test(mergeCommitSha)) {
+      const source = reviewed.filter(r => r.headSha === headSha && r.r2DiffKey && r.diffMode === "full" && r.verdict && r.verdict !== "partial" && !r.resumeFrom)
+        .sort((a, b) => b.startedAt - a.startedAt)[0];
+      if (source) ctx.db.patch(source._id, { mergeCommitSha: mergeCommitSha.toLowerCase() });
+    }
     const workflowId = workflow.start(ctx, "quality:runPeerRecall", {
       repoId: repo._id,
       prNumber,
       delayMs: Math.max(0, delayMs ?? PEER_RECALL_DELAY_MS),
     });
     return { scheduled: true, workflowId };
+  },
+});
+
+/** A correction is a lead for a person. Never count it as a miss or train a rule automatically. */
+export const recordCorrections = internalMutation({
+  args: { githubRepoId: v.number(), links: v.array(v.object({
+    original: v.string(), sha: v.string(), kind: v.union(v.literal("revert"), v.literal("fix")),
+  })) },
+  handler: (ctx, { githubRepoId, links }) => {
+    const repo = ctx.db.query("repositories").withIndex("by_github_repo_id", q => q.eq("githubRepoId", githubRepoId)).first();
+    if (!repo?.enabled) return 0;
+    let recorded = 0;
+    for (const { original, ...correction } of links.slice(0, 10)) {
+      const review = ctx.db.query("reviews").withIndex("by_merge", q => q.eq("repoId", repo._id).eq("mergeCommitSha", original)).first();
+      if (!review || review.correction || !review.r2DiffKey) continue;
+      ctx.db.patch(review._id, { correction, correctionPending: true });
+      recorded++;
+    }
+    return recorded;
+  },
+});
+
+export const listCorrections = query({
+  shard: { org: fromAuth("org") },
+  args: {},
+  handler: ctx => ctx.db.query("reviews").withIndex("by_correction", q => q.eq("correctionPending", true)).order("desc").take(100)
+    .map(r => ({ reviewId: r._id, repo: ctx.db.get(r.repoId)?.fullName, prNumber: r.prNumber, headSha: r.headSha,
+      mergeCommitSha: r.mergeCommitSha, correction: r.correction })),
+});
+
+export const dismissCorrection = mutation({
+  shard: { org: fromAuth("org") },
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    if (ctx.db.get(reviewId)?.correctionPending) ctx.db.patch(reviewId, { correctionPending: false });
+    return null;
   },
 });
 
@@ -641,6 +684,7 @@ function randomHex(bytes: number): string {
 
 export const recordFixture = internalMutation({
   args: {
+    correctionReviewId: v.optional(v.id("reviews")),
     fixtureId: v.string(),
     name: v.string(),
     repoFullName: v.string(),
@@ -653,7 +697,10 @@ export const recordFixture = internalMutation({
     filesCount: v.number(),
   },
   handler: (ctx, args): Id<"backtestFixtures"> => {
-    const id = ctx.db.insert("backtestFixtures", { ...args, createdAt: ctx.now });
+    const { correctionReviewId, ...fields } = args;
+    if (correctionReviewId && !ctx.db.get(correctionReviewId)?.correctionPending) invalid("Correction already handled.");
+    const id = ctx.db.insert("backtestFixtures", { ...fields, createdAt: ctx.now });
+    if (correctionReviewId) ctx.db.patch(correctionReviewId, { correctionPending: false, correctionFixture: id });
     auditLog.log(ctx, { action: "quality.fixture_archived", target: id, data: { r2FixtureKey: args.r2FixtureKey, repoFullName: args.repoFullName, prNumber: args.prNumber, groundTruth: args.groundTruthCount } });
     return id;
   },
@@ -677,7 +724,6 @@ export const archiveFixture = action({
     groundTruth: v.array(vGroundTruthInput),
   },
   handler: async (ctx, args): Promise<{ id: Id<"backtestFixtures">; fixtureId: string; r2Key: string; sizeBytes: number; notes: string[] }> => {
-    const org = orgKeyOfShard(ctx.shard);
     const fixtureId = `fx_${randomHex(8)}`;
     let bundle: BacktestFixtureBundle;
     try {
@@ -700,26 +746,64 @@ export const archiveFixture = action({
       if (error instanceof FixtureValidationError) invalid(`Fixture: ${error.message}.`);
       throw error;
     }
-    const key = fixtureKey(org, fixtureId);
-    const body = JSON.stringify(bundle);
-    // Already redacted by `sanitizeFixture`; written verbatim so the replay input is exactly what was archived.
-    await putJson(bucketOf(ctx), key, bundle, false);
-    const sizeBytes = new TextEncoder().encode(body).length;
-    const id = await ctx.runMutation(internal.quality.recordFixture, {
-      fixtureId,
-      name: bundle.name,
-      repoFullName: bundle.repoFullName,
-      prNumber: bundle.prNumber,
-      title: bundle.title,
-      headSha: bundle.headSha,
-      r2FixtureKey: key,
-      sizeBytes,
-      groundTruthCount: bundle.groundTruth.length,
-      filesCount: parseUnifiedDiff(bundle.diff).length,
-    });
-    return { id, fixtureId, r2Key: key, sizeBytes, notes: bundle.notes };
+    return storeFixture(ctx, bundle);
   },
 });
+
+export const correctionSource = internalQuery({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review?.correctionPending || !review.correction || !review.r2DiffKey) return null;
+    const repo = ctx.db.get(review.repoId);
+    if (!repo?.enabled) return null;
+    return { repoFullName: repo.fullName, prNumber: review.prNumber, headSha: review.headSha,
+      baseSha: review.baseSha, title: review.prTitle, key: review.r2DiffKey };
+  },
+});
+
+export const archiveCorrection = action({
+  shard: { org: fromAuth("org") },
+  args: { reviewId: v.id("reviews"), groundTruth: v.array(vGroundTruthInput) },
+  handler: async (ctx, { reviewId, groundTruth }) => {
+    const source = await ctx.runQuery(internal.quality.correctionSource, { reviewId });
+    if (!source || !groundTruth.length) invalid("Select a pending correction and label a confirmed issue.");
+    const object = await bucketOf(ctx).get(source.key);
+    if (!object) invalid("The original diff is unavailable.");
+    const bundle = sanitizeFixture({ ...source, diff: await object.text(), groundTruth }, "fx_" + randomHex(8), Date.now());
+    const files = parseUnifiedDiff(bundle.diff);
+    if (bundle.notes.length || bundle.groundTruth.length !== groundTruth.length || bundle.groundTruth.some(label =>
+      !files.some(file => diffFilePath(file) === label.path && file.hunks.some(h =>
+        h.lines.some(l => l.kind === "add" && l.newLine === label.line))))) {
+      invalid("Every label must point to a line added in the archived PR.");
+    }
+    return storeFixture(ctx, bundle, reviewId);
+  },
+});
+
+async function storeFixture(ctx: ActionCtx, bundle: BacktestFixtureBundle, correctionReviewId?: Id<"reviews">) {
+  const { fixtureId } = bundle;
+  const org = orgKeyOfShard(ctx.shard);
+  const key = fixtureKey(org, fixtureId);
+  const body = JSON.stringify(bundle);
+  // Already redacted by `sanitizeFixture`; written verbatim so the replay input is exactly what was archived.
+  await putJson(bucketOf(ctx), key, bundle, false);
+  const sizeBytes = new TextEncoder().encode(body).length;
+  const id = await ctx.runMutation(internal.quality.recordFixture, {
+    ...(correctionReviewId ? { correctionReviewId } : {}),
+    fixtureId,
+    name: bundle.name,
+    repoFullName: bundle.repoFullName,
+    prNumber: bundle.prNumber,
+    title: bundle.title,
+    headSha: bundle.headSha,
+    r2FixtureKey: key,
+    sizeBytes,
+    groundTruthCount: bundle.groundTruth.length,
+    filesCount: parseUnifiedDiff(bundle.diff).length,
+  });
+  return { id, fixtureId, r2Key: key, sizeBytes, notes: bundle.notes };
+}
 
 function fixtureView(f: Doc<"backtestFixtures">) {
   return {
