@@ -95,7 +95,7 @@ export interface LookupRound {
 const TEXT_EXTENSIONS =
   /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|scala|rb|php|cs|swift|c|cc|cpp|h|hpp|m|mm|sql|sh|bash|zsh|ya?ml|toml|json|jsonc|md|mdx|txt|html?|css|scss|less|vue|svelte|astro|graphql|gql|proto|tf|hcl|ini|cfg|conf|env\.example|dockerfile|gradle|xml|lua|ex|exs|erl|dart|r|jl|zig|nim|sol)$/i;
 
-function isScannable(path: string): boolean {
+export function isScannable(path: string): boolean {
   const base = path.slice(path.lastIndexOf("/") + 1);
   return TEXT_EXTENSIONS.test(path) || /^(?:Dockerfile|Makefile|Procfile)$/.test(base);
 }

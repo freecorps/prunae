@@ -991,14 +991,25 @@ export const runBacktestArm = internalAction({
     };
 
     const runner = getQualityRuntime().runArm ?? (config.pipeline === "staged" ? stagedArmRunner : defaultArmRunner);
+    const progressNotes: string[] = [];
+    const resultKey = armResultKey(orgKeyOfShard(ctx.shard), runId, fixtureRowId, arm);
     const started = Date.now();
     let output;
     try {
-      output = await runner({ arm, config, fixture, complete });
+      output = await runner({ arm, config, fixture, complete, progressNotes });
       if (exhausted) throw new Error("Replay budget exhausted");
     } catch (error) {
-      return { found: 0, matched: 0, latencyMs: Date.now() - started, usd, planCredits,
+      const summary = { found: 0, matched: 0, latencyMs: Date.now() - started, usd, planCredits,
         error: exhausted ? "Replay budget exhausted" : describe(error).slice(0, 500) || "Replay failed" };
+      if (progressNotes.length) {
+        const record: ArmResultRecord = {
+          ...summary, arm, fixtureId: fixture.fixtureId, fixtureRowId, config, findings: [],
+          notes: [...progressNotes, `interrupted after ${calls} calls`], completedAt: Date.now(),
+        };
+        // Losing optional diagnostics must never discard the spend already incurred.
+        await putJson(bucket, resultKey, record).catch(() => console.warn("prunae: failed to archive interrupted replay notes"));
+      }
+      return summary;
     }
     const latencyMs = Math.max(0, Math.round(output.latencyMs ?? Date.now() - started));
     const totalUsd = usd + (output.usd ?? 0);
@@ -1019,7 +1030,7 @@ export const runBacktestArm = internalAction({
       planCredits: totalCredits,
       completedAt: Date.now(),
     };
-    await putJson(bucket, armResultKey(orgKeyOfShard(ctx.shard), runId, fixtureRowId, arm), record);
+    await putJson(bucket, resultKey, record);
     return { found: record.found, matched, latencyMs, usd: totalUsd, planCredits: totalCredits };
   },
 });
@@ -1146,12 +1157,15 @@ export const finalizeBacktest = internalAction({
           target.push({ fixtureId: fixture._id, findings: [], latencyMs: 0, usd: 0, planCredits: 0, error: "no result (timed out)" });
           continue;
         }
+        const key = armResultKey(org, runId, fixture._id, arm);
         if (outcome.error !== undefined) {
+          const partial = await getJson<ArmResultRecord>(bucket, key).catch(() => null);
+          if (partial?.error === outcome.error) notes[fixture._id] = { ...notes[fixture._id], [arm]: partial.notes };
           target.push({ fixtureId: fixture._id, findings: [], latencyMs: outcome.latencyMs, usd: outcome.usd, planCredits: outcome.planCredits, error: outcome.error });
           continue;
         }
-        const record = await getJson<ArmResultRecord>(bucket, armResultKey(org, runId, fixture._id, arm));
-        if (!record) {
+        const record = await getJson<ArmResultRecord>(bucket, key);
+        if (!record || record.error !== undefined) {
           target.push({ fixtureId: fixture._id, findings: [], latencyMs: 0, usd: 0, planCredits: 0, error: "arm result missing from R2" });
           continue;
         }
