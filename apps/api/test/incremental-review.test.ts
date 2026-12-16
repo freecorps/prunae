@@ -470,6 +470,20 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("incremental follow-up reviews", () => {
+  it("reviews available patches without claiming full coverage when the manifest is inconsistent", async () => {
+    const shard = "org:unknown-manifest";
+    // The manifest disagrees on invoice's line counts and omits tax entirely.
+    const compare = { status: "ahead" as const, diff: DELTA_INVOICE + DELTA_TAX, manifestDiff: FULL_INVOICE_H2 };
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 + DELTA_TAX },
+      compares: { [`${H1}...${H2}`]: compare } };
+    await setup(shard, repo, () => submit([]));
+    await waitForReview(shard, (await push(shard, H1, "opened")).reviewId);
+    repo.head = H2;
+    const result = await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    expect(result.review).toMatchObject({ verdict: "partial", filesReviewed: 2, filesSkipped: 0 });
+    expect(result.parts.flatMap((p: any) => p.files).sort()).toEqual(["src/billing/invoice.ts", "src/billing/tax.ts"]);
+  });
+
   it("retries a missing incremental patch at the same head without repeating completed files", async () => {
     const shard = "org:retry-patch";
     const compare = { status: "ahead" as const, diff: DELTA_INVOICE, manifestDiff: DELTA_INVOICE + DELTA_TAX };
