@@ -101,7 +101,7 @@ function text(model: string, content: string): Response {
   ]);
 }
 
-function submit(model: string, findings: unknown[]): Response {
+function submit(model: string, findings: unknown[], grades = false): Response {
   return sse([
     {
       id: "s1",
@@ -111,7 +111,7 @@ function submit(model: string, findings: unknown[]): Response {
           index: 0,
           delta: {
             role: "assistant",
-            tool_calls: [{ index: 0, id: "call_0", type: "function", function: { name: "submit_review", arguments: JSON.stringify({ findings, summary: "done" }) } }],
+            tool_calls: [{ index: 0, id: "call_0", type: "function", function: { name: grades ? "submit_grades" : "submit_review", arguments: JSON.stringify(grades ? { grades: findings } : { findings, summary: "done" }) } }],
           },
         },
       ],
@@ -421,6 +421,30 @@ describe("paired A/B backtests", () => {
   async function archive(shard: string, input: Record<string, unknown>) {
     return runAsMember("quality:archiveFixture", input, shard);
   }
+
+  it("pairs the same model in single and staged modes, scoring only publishable findings after critique", async () => {
+    const shard = newShard("staged");
+    const llm = fakeLlm(c => c.tools.includes("submit_grades")
+      ? submit(c.model, [{ id: "F2", grade: "proven", reason: "Line 5" }, { id: "F1", grade: "dismissed", reason: "Style" }], true)
+      : submit(c.model, [rounding, styleNoise]));
+    setReviewRuntime({ llmFetch: llm.fetch });
+    await setupOrg(shard);
+    await archive(shard, { repoFullName: "Acme/App", prNumber: 7, headSha: HEAD, diff: INVOICE_DIFF,
+      files: [], groundTruth: [{ path: rounding.path, line: 5, severity: "high", category: "correctness", title: "Hidden label" }] });
+    const configA = { label: "A", model: MODEL_A, reasoning: "none", promptRevision: "current" };
+    const runId = await ok("mutation", "quality:startBacktest",
+      { configA, configB: { ...configA, pipeline: "staged", label: "B" }, fixtureKeys: [] }, shard);
+    const done = await waitFor(
+      async () => (await ok("query", "quality:listBacktests", {}, shard)).find((r: any) => r._id === runId),
+      (r: any) => r?.status === "completed" || r?.status === "failed",
+    );
+    expect(done.error).toBeUndefined();
+    expect(llm.calls).toHaveLength(3);
+    expect(llm.calls.every(c => !c.user.includes("Hidden label"))).toBe(true);
+    expect(done.scoreA.falsePositives).toBe(1);
+    expect(done.scoreB).toMatchObject({ truePositives: 1, falsePositives: 0 });
+    expect(done.scoreB.usd).toBeGreaterThan(done.scoreA.usd);
+  });
 
   it("archives sanitized fixtures to R2, replays both arms on the background lane and stores a paired report", async () => {
     const shard = newShard("bt");

@@ -63,6 +63,7 @@ import {
   type BacktestArmConfig,
   type BacktestFixtureBundle,
 } from "../src/quality/backtest.ts";
+import { stagedArmRunner } from "../src/quality/staged.ts";
 import {
   BUGFIX_SOURCE,
   deterministicPeerRuleDraft,
@@ -620,7 +621,7 @@ function peerRecallReport(ctx: QueryCtx, repoId: Id<"repositories"> | undefined)
 // ===============================================================================================================
 
 const vReasoning = v.union(v.literal("none"), v.literal("low"), v.literal("medium"), v.literal("high"));
-export const vBacktestConfig = v.object({ label: v.string(), model: v.string(), reasoning: vReasoning, promptRevision: v.string() });
+export const vBacktestConfig = v.object({ label: v.string(), model: v.string(), reasoning: vReasoning, promptRevision: v.string(), pipeline: v.optional(v.union(v.literal("single"), v.literal("staged"))) });
 
 const vGroundTruthInput = v.object({
   path: v.string(),
@@ -749,7 +750,7 @@ function cleanConfig(config: BacktestArmConfig, arm: "A" | "B"): BacktestArmConf
   const promptRevision = config.promptRevision.trim() || "current";
   if (label === "") invalid(`Arm ${arm} needs a label.`);
   if (model === "") invalid(`Arm ${arm} needs a model.`);
-  return { label: label.slice(0, 60), model: model.slice(0, 120), reasoning: config.reasoning, promptRevision: promptRevision.slice(0, 80) };
+  return { label: label.slice(0, 60), model: model.slice(0, 120), reasoning: config.reasoning, promptRevision: promptRevision.slice(0, 80), ...(config.pipeline ? { pipeline: config.pipeline } : {}) };
 }
 
 /**
@@ -762,7 +763,7 @@ export const startBacktest = mutation({
   handler: (ctx, args): Id<"backtestRuns"> => {
     const configA = cleanConfig(args.configA, "A");
     const configB = cleanConfig(args.configB, "B");
-    if (sameArmConfig(configA, configB)) invalid("Arms A and B are identical: change the model, reasoning effort or prompt revision of one of them.");
+    if (sameArmConfig(configA, configB)) invalid("Arms A and B are identical: change the pipeline, model, reasoning effort or prompt revision of one of them.");
 
     const all = ctx.db.query("backtestFixtures").withIndex("by_created").order("desc").take(1_000);
     let selected: Doc<"backtestFixtures">[];
@@ -865,7 +866,14 @@ export const runBacktestArm = internalAction({
     };
     let usd = 0;
     let planCredits = 0;
+    let calls = 0;
+    let exhausted = false;
     const complete = async (request: LlmRequest) => {
+      if (config.pipeline === "staged" && (calls >= 12 || usd >= 1)) {
+        exhausted = true;
+        throw new Error("Replay budget exhausted");
+      }
+      calls++;
       const result = await streamLlm(options, request);
       const model = result.model ?? request.model;
       const cost = estimateCallCost(endpoint, model, result.usage);
@@ -890,9 +898,16 @@ export const runBacktestArm = internalAction({
       return result;
     };
 
-    const runner = getQualityRuntime().runArm ?? defaultArmRunner;
+    const runner = getQualityRuntime().runArm ?? (config.pipeline === "staged" ? stagedArmRunner : defaultArmRunner);
     const started = Date.now();
-    const output = await runner({ arm, config, fixture, complete });
+    let output;
+    try {
+      output = await runner({ arm, config, fixture, complete });
+      if (exhausted) throw new Error("Replay budget exhausted");
+    } catch (error) {
+      return { found: 0, matched: 0, latencyMs: Date.now() - started, usd, planCredits,
+        error: exhausted ? "Replay budget exhausted" : describe(error).slice(0, 500) || "Replay failed" };
+    }
     const latencyMs = Math.max(0, Math.round(output.latencyMs ?? Date.now() - started));
     const totalUsd = usd + (output.usd ?? 0);
     const totalCredits = planCredits + (output.planCredits ?? 0);
@@ -1028,6 +1043,7 @@ export const finalizeBacktest = internalAction({
     const armB: BacktestArmFixtureRun[] = [];
     const groundTruth: Record<string, QualityFinding[]> = {};
     const findings: Record<string, { a?: unknown[]; b?: unknown[] }> = {};
+    const notes: Record<string, { a?: string[]; b?: string[] }> = {};
 
     for (const fixture of fixtures) {
       const bundle = await getJson<BacktestFixtureBundle>(bucket, fixture.r2FixtureKey);
@@ -1041,7 +1057,7 @@ export const finalizeBacktest = internalAction({
           continue;
         }
         if (outcome.error !== undefined) {
-          target.push({ fixtureId: fixture._id, findings: [], latencyMs: 0, usd: 0, planCredits: 0, error: outcome.error });
+          target.push({ fixtureId: fixture._id, findings: [], latencyMs: outcome.latencyMs, usd: outcome.usd, planCredits: outcome.planCredits, error: outcome.error });
           continue;
         }
         const record = await getJson<ArmResultRecord>(bucket, armResultKey(org, runId, fixture._id, arm));
@@ -1050,6 +1066,7 @@ export const finalizeBacktest = internalAction({
           continue;
         }
         target.push({ fixtureId: fixture._id, findings: record.findings, latencyMs: record.latencyMs, usd: record.usd, planCredits: record.planCredits });
+        notes[fixture._id] = { ...notes[fixture._id], [arm]: record.notes };
         findings[fixture._id] = { ...findings[fixture._id], [arm]: record.findings };
       }
     }
@@ -1072,6 +1089,8 @@ export const finalizeBacktest = internalAction({
       completedAt,
       fixtures: fixtures.map((f) => ({ id: f._id, fixtureId: f.fixtureId, name: f.name, r2Key: f.r2FixtureKey, repoFullName: f.repoFullName, prNumber: f.prNumber })),
       scorecard: card,
+      notes,
+      attempts: run.fixtureResults,
       findings,
     });
 
@@ -1137,16 +1156,14 @@ function liveScore(run: Doc<"backtestRuns">, groundTruthOf: (id: Id<"backtestFix
   let tp = 0;
   let fp = 0;
   let fn = 0;
-  let usd = 0;
-  let planCredits = 0;
+  const usd = run.fixtureResults.reduce((n, r) => n + (r[arm]?.usd ?? 0), 0);
+  const planCredits = run.fixtureResults.reduce((n, r) => n + (r[arm]?.planCredits ?? 0), 0);
   const latencies: number[] = [];
   for (const r of paired) {
     const result = r[arm] as ArmResult;
     tp += result.matched;
     fp += Math.max(0, result.found - result.matched);
     fn += Math.max(0, groundTruthOf(r.fixtureId) - result.matched);
-    usd += result.usd;
-    planCredits += result.planCredits;
     latencies.push(result.latencyMs);
   }
   return {

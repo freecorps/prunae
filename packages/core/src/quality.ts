@@ -419,6 +419,12 @@ export function computePairedBacktestScorecard(
     const score: FixtureScore = { fixtureId, groundTruth: truth.length };
     const missing = !runA ? "not replayed by A" : !runB ? "not replayed by B" : runA.error !== undefined ? `A failed: ${runA.error}` : runB.error !== undefined ? `B failed: ${runB.error}` : null;
     if (missing !== null || !runA || !runB) {
+      // The pair is ineligible for accuracy/latency comparisons, but both attempts incurred spend.
+      for (const [run, tally] of [[runA, tallyA], [runB, tallyB]] as const) {
+        if (!run) continue;
+        tally.usd += safeNumber(run.usd);
+        tally.planCredits += safeNumber(run.planCredits);
+      }
       score.skipped = missing ?? "not replayed";
       if (runA && runA.error === undefined) score.a = { found: runA.findings.length, matched: matchFindings(runA.findings, truth, options).matched.length, latencyMs: safeNumber(runA.latencyMs), usd: safeNumber(runA.usd) };
       if (runB && runB.error === undefined) score.b = { found: runB.findings.length, matched: matchFindings(runB.findings, truth, options).matched.length, latencyMs: safeNumber(runB.latencyMs), usd: safeNumber(runB.usd) };

@@ -10,7 +10,7 @@
  * A fixture is written once and never changes, so two arms (and two runs months apart) replay byte-identical input.
  * Only metadata, scorecards and these keys live in the org's SQLite shard.
  *
- * An arm replays a fixture with one submit-only call to the review model (`DEGRADED_SYSTEM_PROMPT`, the pipeline's
+ * By default an arm replays a fixture with one submit-only call to the review model (`DEGRADED_SYSTEM_PROMPT`, the pipeline's
  * single-pass prompt) at the arm's reasoning effort. Tests and future adapters replace the whole arm with
  * `setQualityRuntime({ runArm })`, or only the LLM transport with the review runtime's `llmFetch`.
  */
@@ -216,11 +216,12 @@ export interface BacktestArmConfig {
   model: string;
   reasoning: BacktestReasoning;
   promptRevision: string;
+  pipeline?: "single" | "staged";
 }
 
 /** Two arms are the same experiment when model, reasoning and prompt revision all agree. */
 export function sameArmConfig(a: BacktestArmConfig, b: BacktestArmConfig): boolean {
-  return a.model.trim() === b.model.trim() && a.reasoning === b.reasoning && a.promptRevision.trim() === b.promptRevision.trim();
+  return a.model.trim() === b.model.trim() && a.reasoning === b.reasoning && a.promptRevision.trim() === b.promptRevision.trim() && (a.pipeline ?? "single") === (b.pipeline ?? "single");
 }
 
 export interface ArmFinding extends QualityFinding {
@@ -342,6 +343,7 @@ export const defaultArmRunner: ArmRunner = async ({ config, fixture, complete })
 
 /** What an arm's settle carries back (small: it is journaled and written onto the run row). */
 export interface ArmSummary {
+  error?: string;
   found: number;
   matched: number;
   latencyMs: number;
