@@ -225,8 +225,9 @@ export default defineSchema({
       completedAt: v.optional(v.number()),
       error: v.optional(v.string()),
       /** Follow-up round (`synchronize`): the most recent completed review of the PR when this one was enqueued. */
-      resumeFrom: v.optional(v.id("reviews")),
       priorReviewId: v.optional(v.id("reviews")),
+      /** Partial review of this same revision being resumed by review-rest. */
+      resumeFrom: v.optional(v.id("reviews")),
       priorHeadSha: v.optional(v.string()),
       /** `incremental` when only `priorHeadSha...headSha` was reviewed; `full` otherwise (set by `prepare`). */
       diffMode: v.optional(v.union(v.literal("full"), v.literal("incremental"))),
