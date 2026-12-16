@@ -1166,7 +1166,8 @@ export const finalizeBacktest = internalAction({
         }
         const record = await getJson<ArmResultRecord>(bucket, key);
         if (!record || record.error !== undefined) {
-          target.push({ fixtureId: fixture._id, findings: [], latencyMs: 0, usd: 0, planCredits: 0, error: "arm result missing from R2" });
+          // The findings are lost, but the settled outcome still carries the spend this attempt incurred.
+          target.push({ fixtureId: fixture._id, findings: [], latencyMs: outcome.latencyMs, usd: outcome.usd, planCredits: outcome.planCredits, error: "arm result missing from R2" });
           continue;
         }
         target.push({ fixtureId: fixture._id, findings: record.findings, latencyMs: record.latencyMs, usd: record.usd, planCredits: record.planCredits });
