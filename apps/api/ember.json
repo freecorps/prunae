@@ -7,6 +7,16 @@
   },
   "environments": {
     "dev": {},
-    "prod": {}
-  }
+    "prod": {
+      "auth": {
+        "url": "https://prunae.dev"
+      },
+      "vars": {
+        "GITHUB_APP_ID": "6242027",
+        "GITHUB_OAUTH_CLIENT_ID": "Iv23li1uEFYWldhPMbXF"
+      }
+    }
+  },
+  "dashboard": false,
+  "fingerprint": "f5c53833-8abd-4d3f-a663-c8d8fa7724a8"
 }

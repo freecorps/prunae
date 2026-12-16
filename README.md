@@ -6,6 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6.svg)](tsconfig.base.json)
+[![Live](https://img.shields.io/badge/Live-prunae.dev-F97316.svg)](https://prunae.dev)
 
 ## Features
 
@@ -22,8 +23,8 @@
 | Path | Description |
 |---|---|
 | `packages/core` | Pure TypeScript domain engine (`@freecorps/prunae-core`): unified diff parser, file filter, hunk line-mapper, PR chunker, zero-dep symbol/import extractor, secret scanner, Mermaid walkthrough, grouping/verdict, quality scoring, dependency parser & autofix path guards |
-| `apps/api` | Ember `0.11.x` backend (`@freecorps/prunae-api`): 274 functions & 41 tables across `global:main` routing directory and isolated per-org SQLite Durable Objects (`org:<key>`), R2 storage, Workflows, Workpool, Webhooks, Audit & MCP |
-| `apps/web` | Reactive web dashboard (`@freecorps/prunae-web`): Overview/Onboarding, Live Reviews & Findings, Repositories, Ask `@prunae` Chat, Quality Lab, Learned Rules, Costs & Models, Settings |
+| `apps/api` | Ember `0.11.x` backend (`@freecorps/prunae-api`): 279 functions & 41 tables across `global:main` routing directory and isolated per-org SQLite Durable Objects (`org:<key>`), R2 storage, Workflows, Workpool, Webhooks, Audit & MCP |
+| `apps/web` | Reactive web dashboard + Cloudflare Worker same-origin proxy (`@freecorps/prunae-web`): Overview/Onboarding, Live Reviews & Findings, Repositories, Ask `@prunae` Chat, Quality Lab, Learned Rules, Costs & Models, Settings |
 | `docs/PLAN.md` | Product specification & roadmap |
 | `docs/ARCHITECTURE.md` | Technical contracts: sharding, R2 blob layout, staged workflow DAG, workpool lanes |
 
@@ -38,9 +39,12 @@ bun run dev:api      # local Ember Worker (Miniflare) + live codegen
 bun run dev:web      # Vite+ dashboard with same-origin proxy to apps/api
 ```
 
-## GitHub App
+## Live & GitHub App
 
-Official bot handle: **`@prunae`** (`https://github.com/apps/prunae` / `prunae[bot]`).
+- **Dashboard:** [https://prunae.dev](https://prunae.dev)
+- **GitHub App:** **`@prunae`** ([github.com/apps/prunae](https://github.com/apps/prunae) / `prunae[bot]`)
+- **MCP Endpoint:** `POST https://prunae.dev/mcp` (JSON-RPC 2.0, Bearer JWT)
+- **README Status Badge:** `https://prunae.dev/badges/<owner>/<repo>.svg`
 
 ## License
 

@@ -10,10 +10,13 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/ws", "/webhooks/*", "/mcp", "/badges/*", "/traces/*", "/health", "/status"],
   },
+  "routes": [
+    { "pattern": "prunae.dev", "custom_domain": true },
+  ],
   "vars": {
-    "PRUNAE_API_URL": "https://api.prunae.example",
+    "PRUNAE_API_URL": "https://prunae.dev",
   },
-  // Preferred: call the API Worker directly (uncomment with your environment's Worker name).
-  // "services": [{ "binding": "API", "service": "ember-prunae-prod" }],
+  // Calls the Ember API Worker directly over Cloudflare Service Bindings (no public hop).
+  "services": [{ "binding": "API", "service": "ember-prunae-prod" }],
   "observability": { "enabled": true },
 }
