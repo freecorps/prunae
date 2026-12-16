@@ -4,14 +4,17 @@ import {
   classifyHttpError,
   createLlmClient,
   creditMultiplier,
+  hasDsmlMarkup,
   honoredReasoningLevels,
   LlmError,
   parseRetryAfterMs,
   parseToolArguments,
   planConcurrency,
+  recoverDsmlToolCalls,
   redactHeaders,
   resolveReasoningLevel,
   SseParser,
+  streamableLength,
   streamLlm,
   type FetchLike,
   type LlmEndpointConfig,
@@ -225,6 +228,35 @@ describe("OpenAI-compatible streaming", () => {
       "Found two issues.",
     );
     expect(deltas.some((d) => d.type === "tool_call" && d.name === "submit_review")).toBe(true);
+  });
+
+  it("recovers tool calls a gateway streamed as DSML text", async () => {
+    const markup = [
+      "Looking it up.\n<｜",
+      "DSML｜function_calls>\n",
+      '<｜DSML｜invoke name="read_file">\n<｜DSML｜parameter name="path" string="true">src/a.ts</｜DSML｜parameter>\n',
+      '<｜DSML｜parameter name="startLine" string="false">10</｜DSML｜parameter>\n</｜DSML｜invoke>\n',
+      '<｜DSML｜invoke name="search_files">\n<｜DSML｜parameter name="pattern" string="true">a|b</｜DSML｜parameter>\n</｜DSML｜invoke>\n',
+      "</｜DSML｜function_calls>",
+    ];
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          ...markup.map((content) => data({ choices: [{ index: 0, delta: { content } }] })),
+          data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    // Live listeners get the prose, never the markup (even when its opener is split across chunks).
+    expect(deltas.map((d) => (d.type === "text" ? d.text : "")).join("")).toBe("Looking it up.\n");
+    expect(result.toolCalls).toEqual([
+      { id: "dsml_0", name: "read_file", arguments: '{"path":"src/a.ts","startLine":10}' },
+      { id: "dsml_1", name: "search_files", arguments: '{"pattern":"a|b"}' },
+    ]);
+    expect(result.text).toBe("Looking it up.");
+    expect(result.finishReason).toBe("tool_calls");
   });
 
   it("reads DeepSeek-style prompt_cache_hit_tokens usage", async () => {
@@ -617,5 +649,105 @@ describe("presets", () => {
 
     expect(() => buildLlmHttpRequest({ provider: "workers-ai", apiKey: "cf" }, baseRequest())).toThrow(LlmError);
     expect(() => buildLlmHttpRequest({ provider: "openai-compatible" }, baseRequest())).toThrow(LlmError);
+  });
+});
+
+describe("DSML tool-call recovery", () => {
+  it("accepts tokenizer variants and keeps non-JSON values as strings", () => {
+    const text = [
+      "<｜｜DSML｜｜ calls>",
+      '<｜｜DSML｜｜ invoke name="submit_verdict">',
+      '<｜｜DSML｜｜ parameter name="verdict" string="true">fixed</｜｜DSML｜｜ parameter>',
+      '<｜｜DSML｜｜ parameter name="explanation">src/a.ts:4 clamps it.</｜｜DSML｜｜ parameter>',
+      '<||DSML|| parameter name="lines" string="false">[3, 4]</||DSML|| parameter>',
+      "</｜｜DSML｜｜ invoke>",
+      "</｜｜DSML｜｜ calls>",
+    ].join("\n");
+    expect(recoverDsmlToolCalls(text)).toEqual({
+      toolCalls: [{ id: "dsml_0", name: "submit_verdict", arguments: '{"verdict":"fixed","explanation":"src/a.ts:4 clamps it.","lines":[3,4]}' }],
+      text: "",
+    });
+  });
+
+  it("releases a held-back angle bracket that never became markup", async () => {
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { content: "use a <" } }] }),
+          data({ choices: [{ index: 0, delta: { content: "|" } }] }),
+          data({ choices: [{ index: 0, delta: { content: "" }, finish_reason: "stop" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    expect(result.text).toBe("use a <|");
+    expect(deltas.map((d) => (d.type === "text" ? d.text : "")).join("")).toBe("use a <|");
+    expect(streamableLength("ok <｜DS")).toEqual({ length: 3, markup: false });
+    expect(streamableLength("ok <｜DSML｜invoke")).toEqual({ length: 3, markup: true });
+  });
+
+  it("streams prose that follows recovered markup so live text matches the final text", async () => {
+    const block = '<｜DSML｜function_calls>\n<｜DSML｜invoke name="read_file">\n<｜DSML｜parameter name="path" string="true">a.ts</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>';
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { content: "Before.\n" + block.slice(0, 40) } }] }),
+          data({ choices: [{ index: 0, delta: { content: block.slice(40) + "\nAfter." } }] }),
+          data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    expect(result.toolCalls).toEqual([{ id: "dsml_0", name: "read_file", arguments: '{"path":"a.ts"}' }]);
+    expect(result.text).toBe("Before.\n\nAfter.");
+    expect(deltas.map((d) => (d.type === "text" ? d.text : "")).join("")).toBe(result.text);
+  });
+
+  it("streams the recovered tail even when the final text trims leading whitespace", async () => {
+    const block = '<｜DSML｜invoke name="read_file">\n<｜DSML｜parameter name="path" string="true">a.ts</｜DSML｜parameter>\n</｜DSML｜invoke>';
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { content: "\n  Before. " + block + " After." } }] }),
+          data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    const live = deltas.map((d) => (d.type === "text" ? d.text : "")).join("");
+    expect(result.text).toBe("Before.  After.");
+    expect(live).not.toMatch(/DSML/);
+    expect(live.trim()).toBe(result.text);
+  });
+
+  it("drops a wrapper whose closing tag never arrived and never coerces untyped prose", () => {
+    const text = '<｜DSML｜function_calls>\n<｜DSML｜invoke name="submit_verdict">\n<｜DSML｜parameter name="verdict">fixed</｜DSML｜parameter>\n<｜DSML｜parameter name="explanation">true</｜DSML｜parameter>\n<｜DSML｜parameter name="line">12</｜DSML｜parameter>\n</｜DSML｜invoke>';
+    const recovered = recoverDsmlToolCalls(text)!;
+    expect(recovered.text).toBe("");
+    expect(JSON.parse(recovered.toolCalls[0]!.arguments)).toEqual({ verdict: "fixed", explanation: "true", line: 12 });
+  });
+
+  it("leaves plain text and truncated markup alone", () => {
+    expect(recoverDsmlToolCalls("No tools here.")).toBeNull();
+    expect(recoverDsmlToolCalls('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="search_files">')).toBeNull();
+    expect(hasDsmlMarkup('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="search_files">')).toBe(true);
+  });
+
+  it("never rewrites structured tool calls", async () => {
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { content: 'See <｜DSML｜invoke name="x"></｜DSML｜invoke>' } }] }),
+          data({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_a", function: { name: "read_file", arguments: "{}" } }] } }] }),
+          data({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest());
+    expect(result.toolCalls).toEqual([{ id: "call_a", name: "read_file", arguments: "{}" }]);
+    expect(result.text).toContain("DSML");
   });
 });

@@ -17,6 +17,7 @@
  * Pure and runtime-agnostic: reading files and calling the model belong to `ember/chat.ts`.
  */
 import { estimateTokens } from "@freecorps/prunae-core";
+import { hasDsmlMarkup } from "../llm/textToolCalls.ts";
 import type { LlmToolCall, LlmToolDefinition } from "../llm/types.ts";
 import { parseLooseJson } from "../review/tools.ts";
 
@@ -495,9 +496,9 @@ function asVerdict(value: unknown): FixVerdict | null {
   return null;
 }
 
-/** Some providers emit DSML tool calls as plain text instead of structured calls. */
+/** Some providers emit DSML tool calls as plain text; the LLM client recovers complete ones, this rejects the rest. */
 export function hasToolMarkup(text: string): boolean {
-  return /<\/?[｜|]+DSML[｜|]+/i.test(text);
+  return hasDsmlMarkup(text);
 }
 
 /** The verdict from a `submit_verdict` call (or a JSON answer in the text); `unverifiable` when unparseable. */

@@ -723,6 +723,40 @@ describe("paired A/B backtests", () => {
     expect((await r2Json(done.r2ReportKey)).scorecard.fixturesPaired).toBe(0);
   });
 
+  it("keeps a settled arm's spend when a failed concurrent attempt replaced its archived result", async () => {
+    const shard = newShard("stale");
+    await setupOrg(shard);
+    await runAsMember(
+      "quality:archiveFixture",
+      { repoFullName: "acme/app", prNumber: 9, headSha: HEAD, diff: INVOICE_DIFF, groundTruth: [] },
+      shard,
+    );
+    setQualityRuntime({
+      runArm: async ({ arm }) => {
+        if (arm === "b") {
+          // A failed duplicate attempt of arm A archives its partial notes over A's completed result.
+          const key = await waitFor(
+            async () => (await env.EMBER_FILES.list({ prefix: "backtests/" })).objects.map((o) => o.key)
+              .find((k) => k.includes(shard.slice(4)) && k.endsWith("/a.json")),
+            (k) => k !== undefined,
+          );
+          await env.EMBER_FILES.put(key!, JSON.stringify({ error: "interrupted duplicate", notes: [] }));
+        }
+        return { findings: [], latencyMs: 40, usd: arm === "a" ? 0.5 : 0.25, planCredits: 1 };
+      },
+    });
+    const config = { label: "A", model: MODEL_A, reasoning: "none", promptRevision: "v1" };
+    const runId = await ok("mutation", "quality:startBacktest", { configA: config, configB: { ...config, label: "B", promptRevision: "v2" }, fixtureKeys: [] }, shard);
+    const done = await waitFor(
+      async () => (await ok("query", "quality:listBacktests", {}, shard)).find((r: any) => r._id === runId),
+      (r: any) => r?.status === "completed" || r?.status === "failed",
+    );
+    const report = await r2Json(done.r2ReportKey);
+    expect(report.scorecard.fixturesSkipped).toBe(1);
+    expect(report.scorecard.a.usd).toBe(0.5);
+    expect(report.scorecard.b.usd).toBe(0.25);
+  });
+
   it("refuses a backtest with no archived fixture", async () => {
     const shard = newShard("empty");
     await setupOrg(shard);

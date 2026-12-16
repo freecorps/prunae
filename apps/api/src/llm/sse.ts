@@ -3,6 +3,7 @@
  * streams into one `LlmCompletion`.
  */
 import { classifyStreamError, LlmError, parseError } from "./errors.ts";
+import { recoverDsmlToolCalls, streamableLength, stripDsmlCalls } from "./textToolCalls.ts";
 import type { LlmCompletion, LlmFinishReason, LlmStreamDelta, LlmToolCall, TokenUsage } from "./types.ts";
 
 export interface SseEvent {
@@ -209,6 +210,9 @@ function finalizeToolCalls(slots: Iterable<ToolSlot>): LlmToolCall[] {
 export class OpenAiStreamAccumulator implements StreamAccumulator {
   onDelta: ((delta: LlmStreamDelta) => void) | undefined;
   private text = "";
+  /** Text already forwarded to `onDelta`; DSML markup and a possible partial opener are held back. */
+  private streamed = 0;
+  private holding = false;
   private reasoning = "";
   private readonly tools = new Map<number, ToolSlot>();
   private lastToolIndex = -1;
@@ -248,7 +252,7 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
     const content = str(delta.content);
     if (content) {
       this.text += content;
-      this.onDelta?.({ type: "text", text: content });
+      this.streamText(false);
     }
     const reasoning = str(delta.reasoning_content) ?? str(delta.reasoning);
     if (reasoning) {
@@ -293,14 +297,46 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
     }
   }
 
+  /** Forwards new text, but never DSML tool-call markup (recovered into tool calls by `finish`). */
+  private streamText(final: boolean): void {
+    if (this.holding) return;
+    // Everything before `streamed` was already cleared, so only the unsent tail can hold markup.
+    const safe = streamableLength(this.text.slice(this.streamed));
+    this.holding = safe.markup;
+    const end = final && !safe.markup ? this.text.length : this.streamed + safe.length;
+    if (end > this.streamed) {
+      this.onDelta?.({ type: "text", text: this.text.slice(this.streamed, end) });
+      this.streamed = end;
+    }
+  }
+
+  /**
+   * After recovery, streams the prose that followed the markup. The unsent tail starts at or before the first tag, so it
+   * holds every recovered block; live text then differs from the final text only by surrounding whitespace.
+   */
+  private streamRecoveredTail(): void {
+    if (!this.holding) return;
+    const tail = stripDsmlCalls(this.text.slice(this.streamed)).trimEnd();
+    if (tail.trim() !== "") this.onDelta?.({ type: "text", text: tail });
+    this.streamed = this.text.length;
+  }
+
   finish(): LlmCompletion {
     if (!this.done && this.rawFinish === undefined) throw incomplete("OpenAI-compatible");
-    const toolCalls = finalizeToolCalls(this.tools.values());
+    this.streamText(true);
+    let toolCalls = finalizeToolCalls(this.tools.values());
+    let text = this.text;
+    // Some DeepSeek-compatible gateways stream the model's native tool-call markup as content.
+    const recovered = toolCalls.length === 0 ? recoverDsmlToolCalls(text) : null;
+    if (recovered) {
+      ({ toolCalls, text } = recovered);
+      this.streamRecoveredTail();
+    }
     let finishReason = mapOpenAiFinish(this.rawFinish ?? "stop");
     // Several compatible providers report "stop" even when the turn ends in tool calls.
     if (finishReason === "stop" && toolCalls.length > 0) finishReason = "tool_calls";
     const completion: LlmCompletion = {
-      text: this.text,
+      text,
       reasoning: this.reasoning,
       toolCalls,
       usage: this.usage ?? emptyUsage(),

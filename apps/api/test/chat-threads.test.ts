@@ -839,6 +839,29 @@ describe("whole-fix thread verification", () => {
     expect(org.github.of("POST", /\/graphql$/).filter((c) => String(c.body.query).includes("resolveReviewThread"))).toHaveLength(0);
   });
 
+  it("reads a verdict the provider streamed as DSML text", async () => {
+    const org = await setupOrg("Dsmlco", 7019, 70_019, "shop", (call) =>
+      call.kind === "verify"
+        ? textAnswer([
+            "<｜｜DSML｜｜ calls>",
+            '<｜｜DSML｜｜ invoke name="submit_verdict">',
+            '<｜｜DSML｜｜ parameter name="verdict" string="true">fixed</｜｜DSML｜｜ parameter>',
+            '<｜｜DSML｜｜ parameter name="explanation" string="true">src/cart/discount.ts:4 clamps the total with Math.max(0, …), so cartTotal can no longer be negative.</｜｜DSML｜｜ parameter>',
+            "</｜｜DSML｜｜ invoke>",
+            "</｜｜DSML｜｜ calls>",
+          ].join("\n"))
+        : textAnswer("unexpected"),
+    );
+    const { findingId } = await seedFinding(org, 9, { path: "src/cart/total.ts", line: 4, githubCommentId: 7301, title: "Cart total can go negative" });
+    const reply = await deliver("pull_request_review_comment", threadReply(org, 9, 7302, 7301, "Done — the clamp in discount.ts lines 3-4 covers it"));
+    expect(reply.body.dispatch.mode).toBe("verification");
+    const thread = await waitFor(() => ok("query", "chat:getThread", { threadId: reply.body.dispatch.threadId }, org.shard), answered);
+    expect(thread.messages.at(-1)).toMatchObject({ verdict: "fixed", status: "done" });
+    expect(thread.messages.at(-1).text).toContain("Verified fixed");
+    expect(thread.messages.at(-1).text).not.toMatch(/DSML/);
+    expect(await findingRow(org, findingId)).toMatchObject({ status: "resolved", verification: "fixed" });
+  });
+
   it("checks a caller outside the diff at the original revision despite a missing incidental reference", async () => {
     const org = await setupOrg("Callerco", 7018, 70_018, "shop", () =>
       toolCalls([{ name: "submit_verdict", args: { verdict: "fixed", explanation: "src/checkout/caller.ts:2 returns before calling cartTotal." } }]));
