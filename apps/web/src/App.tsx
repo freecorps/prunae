@@ -130,7 +130,20 @@ function SignedOutGate({ enableLanding }: { enableLanding: boolean }) {
   }
 
   return (
-    <LandingBoundary fallback={<SignInView />}>
+    <LandingBoundary
+      fallback={(reset) => (
+        <SignInView
+          onBack={
+            enableLanding
+              ? () => {
+                  reset();
+                  openLanding();
+                }
+              : undefined
+          }
+        />
+      )}
+    >
       <Suspense fallback={<BootScreen />}>
         <LandingView onSignIn={openSignIn} />
       </Suspense>
@@ -142,8 +155,11 @@ interface BoundaryState {
   error: Error | null;
 }
 
-/** Prevents a failed lazy landing chunk load from blanking the page; falls back cleanly to sign-in. */
-class LandingBoundary extends Component<{ children: ReactNode; fallback: ReactNode }, BoundaryState> {
+/** Prevents a failed lazy landing chunk load from blanking the page; falls back cleanly to sign-in with retry. */
+class LandingBoundary extends Component<
+  { children: ReactNode; fallback: (reset: () => void) => ReactNode },
+  BoundaryState
+> {
   override state: BoundaryState = { error: null };
 
   static getDerivedStateFromError(error: Error): BoundaryState {
@@ -155,7 +171,7 @@ class LandingBoundary extends Component<{ children: ReactNode; fallback: ReactNo
   }
 
   override render() {
-    return this.state.error ? this.props.fallback : this.props.children;
+    return this.state.error ? this.props.fallback(() => this.setState({ error: null })) : this.props.children;
   }
 }
 
