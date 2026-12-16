@@ -73,7 +73,10 @@ export function reviewEventFor(verdict: Verdict): "APPROVE" | "COMMENT" | "REQUE
   return verdict === "approve" ? "APPROVE" : verdict === "request_changes" ? "REQUEST_CHANGES" : "COMMENT";
 }
 
-/** Check color tracks all published issues independently from the severity-based review event. */
+/**
+ * Any open finding (including info and low) fails the GitHub check, even on partial reviews.
+ * With no findings, only complete coverage is green. Severity controls the review event separately.
+ */
 export function checkConclusionFor(result: Pick<VerdictResult, "verdict" | "total" | "carried">): "success" | "neutral" | "failure" {
   if (result.total > 0 || (result.carried ?? 0) > 0) return "failure";
   return result.verdict === "approve" ? "success" : "neutral";

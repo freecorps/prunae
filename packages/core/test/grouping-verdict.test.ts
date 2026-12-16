@@ -130,8 +130,9 @@ describe("computeVerdict", () => {
     expect(verdictTitle(result)).toBe("Changes requested · 2 findings (1 high, 1 low)");
   });
 
-  it("comments when only medium/low/info findings are posted", () => {
-    const result = computeVerdict({ findings: [{ severity: "medium" }, { severity: "info" }], filesSkipped: 0 });
+  it.each(["info", "low", "medium"] as const)("fails the check but only comments on a single %s finding", severity => {
+    const result = computeVerdict({ findings: [{ severity }], filesSkipped: 0 });
+    expect(result.blocking).toBe(0);
     expect(result.verdict).toBe("comment");
     expect(reviewEventFor(result.verdict)).toBe("COMMENT");
     expect(checkConclusionFor(result)).toBe("failure");
@@ -158,10 +159,10 @@ describe("computeVerdict", () => {
   });
 
   it("is partial whenever a file went unread, never approve, and posts as a comment", () => {
-    const clean = computeVerdict({ findings: [], filesSkipped: 1 });
-    expect(clean.verdict).toBe("partial");
-    expect(reviewEventFor(clean.verdict)).toBe("COMMENT");
-    expect(checkConclusionFor(clean)).toBe("neutral");
+    const incomplete = computeVerdict({ findings: [], filesSkipped: 1 });
+    expect(incomplete.verdict).toBe("partial");
+    expect(reviewEventFor(incomplete.verdict)).toBe("COMMENT");
+    expect(checkConclusionFor(incomplete)).toBe("neutral");
     const blocking = computeVerdict({ findings: [{ severity: "critical" }], filesSkipped: 2 });
     expect(blocking.verdict).toBe("partial");
     expect(checkConclusionFor(blocking)).toBe("failure");
