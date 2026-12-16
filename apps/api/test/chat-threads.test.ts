@@ -631,6 +631,14 @@ describe("thread evidence", () => {
     expect(parseReferences("```\nsrc/cart/total.ts:99\n```\n> src/cart/total.ts:98\nnothing else", { knownPaths: known })).toEqual([]);
   });
 
+  it("distinguishes an affirmative answer from a question about a false positive", () => {
+    expect(classifyReplyFeedback("Is it a false positive? Yes, the input is validated upstream.")).toBe("dismiss");
+    expect(classifyReplyFeedback("Isso é falso positivo? Sim, a validação acontece antes.")).toBe("dismiss");
+    expect(classifyReplyFeedback("Is this a false positive? No, it is a real bug.")).toBeNull();
+    expect(classifyReplyFeedback("É falso positivo? Sim?")).toBeNull();
+    expect(classifyReplyFeedback("Is it a false positive? Can you check?")).toBeNull();
+  });
+
   it("maps fix patches to changed lines and classifies replies", () => {
     expect(changedLines(DISCOUNT_PATCH)).toEqual([3, 4]);
     expect(changedLines(null)).toEqual([]);

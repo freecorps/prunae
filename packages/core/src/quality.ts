@@ -241,6 +241,7 @@ export interface ArmScorecard extends PrecisionRecallF1 {
 }
 
 export interface FixtureArmSummary {
+  error?: string;
   found: number;
   matched: number;
   latencyMs: number;
@@ -420,16 +421,16 @@ export function computePairedBacktestScorecard(
     const missing = !runA ? "not replayed by A" : !runB ? "not replayed by B" : runA.error !== undefined ? `A failed: ${runA.error}` : runB.error !== undefined ? `B failed: ${runB.error}` : null;
     if (missing !== null || !runA || !runB) {
       // The pair is ineligible for accuracy/latency comparisons, but both attempts incurred spend.
-      for (const [run, tally] of [[runA, tallyA], [runB, tallyB]] as const) {
-        if (!run) continue;
-        tally.usd += safeNumber(run.usd);
-        tally.planCredits += safeNumber(run.planCredits);
-      }
       score.skipped = missing ?? "not replayed";
-      if (runA?.error !== undefined) score.a = { found: 0, matched: 0, latencyMs: safeNumber(runA.latencyMs), usd: safeNumber(runA.usd) };
-      if (runB?.error !== undefined) score.b = { found: 0, matched: 0, latencyMs: safeNumber(runB.latencyMs), usd: safeNumber(runB.usd) };
-      if (runA && runA.error === undefined) score.a = { found: runA.findings.length, matched: matchFindings(runA.findings, truth, options).matched.length, latencyMs: safeNumber(runA.latencyMs), usd: safeNumber(runA.usd) };
-      if (runB && runB.error === undefined) score.b = { found: runB.findings.length, matched: matchFindings(runB.findings, truth, options).matched.length, latencyMs: safeNumber(runB.latencyMs), usd: safeNumber(runB.usd) };
+      for (const [arm, run, tally] of [["a", runA, tallyA], ["b", runB, tallyB]] as const) {
+        if (!run) continue;
+        const metrics = { latencyMs: safeNumber(run.latencyMs), usd: safeNumber(run.usd) };
+        tally.usd += metrics.usd;
+        tally.planCredits += safeNumber(run.planCredits);
+        score[arm] = run.error !== undefined
+          ? { ...metrics, found: 0, matched: 0, error: run.error }
+          : { ...metrics, found: run.findings.length, matched: matchFindings(run.findings, truth, options).matched.length };
+      }
       fixtures.push(score);
       continue;
     }

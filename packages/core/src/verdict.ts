@@ -173,9 +173,23 @@ export interface InlineCommentOptions {
   maxAlsoAt?: number;
 }
 
-/** Escape HTML openers in model prose, leaving comparisons and Markdown blockquotes intact. */
+/** GitHub renders entities literally in code. Only escape HTML openers in prose. */
 function escapeMarkup(text: string): string {
-  return text.replace(/<(?=[a-z!/?])/gi, "&lt;");
+  let fence = "";
+  return text.split("\n").map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
+    if (fence) {
+      if (marker?.[1]?.startsWith(fence) && !marker[2]?.trim()) fence = "";
+      return line;
+    }
+    if (marker?.[1] && !(marker[1].startsWith("`") && marker[2]?.includes("`"))) {
+      fence = marker[1];
+      return line;
+    }
+    // A span needs a closing run of exactly the same length. An unmatched tick protects nothing.
+    return line.replace(/(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)|<(?=[a-z!/?])/gi,
+      token => token === "<" ? "&lt;" : token);
+  }).join("\n");
 }
 
 export function formatInlineComment(input: InlineCommentInput, options: InlineCommentOptions = {}): string {

@@ -14,6 +14,14 @@ it("focuses on changed contracts and exits and ignores context and comments", ()
   const [file] = parseUnifiedDiff("diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -99 +99 @@\n-return old;\n+export function run() {}\n");
   expect(focusQuestions(formatHunk(file!.hunks[0]!))).toHaveLength(2);
 });
+it("requires a complete path before using absence as evidence", () => {
+  expect(missingPaths("The file `my dir/foo.ts` is missing.")).toEqual([]);
+  expect(missingPaths("The file 'my src/foo.ts' is absent.")).toEqual([]);
+  expect(missingPaths("The option read/write is missing.")).toEqual([]);
+  expect(missingPaths("The file `build/Dockerfile` is absent.")).toEqual(["build/Dockerfile"]);
+  expect(missingPaths("src/router.ts does not exist.")).toEqual(["src/router.ts"]);
+});
+
 it("invalidates reuse on any change to context, policy or indentation", async () => {
   const digest = (ctx: string, model = "v1", diff = "+ a") => inputDigest(diff, ctx, [model]);
   const key = await digest("test");

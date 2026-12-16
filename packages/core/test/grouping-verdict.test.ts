@@ -201,6 +201,18 @@ describe("Markdown formatting", () => {
     expect(text).toContain("```suggestion\nreturn <summary>{total}</summary>;\n```");
   });
 
+  it("escapes prose around inline generics, JSX and fenced code without rewriting code", () => {
+    const code = "````tsx\nconst example = ```;\nreturn <Panel />;\n````\n~~~html\n<details>\n~~~";
+    const text = formatInlineComment({
+      severity: "medium", category: "types", title: "Use `Map<string, number>` here",
+      body: "Render ``<Box id=`x` />`` before <details>.\n\n" + code + "\n\nUnmatched ` before </sub>.",
+    });
+    expect(text).toContain("Use `Map<string, number>` here");
+    expect(text).toContain("Render ``<Box id=`x` />`` before &lt;details>.");
+    expect(text).toContain(code);
+    expect(text).toContain("Unmatched ` before &lt;/sub>.");
+  });
+
   it("folds a long explanation without hiding the repair", () => {
     const lead = "A retry after the first write charges the invoice twice.";
     const comment = formatInlineComment({ severity: "high", category: "billing", title: "Deduplicate invoice writes",
