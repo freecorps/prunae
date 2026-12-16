@@ -603,6 +603,21 @@ describe("critique → publish workflow", () => {
     expect(JSON.stringify(publishTrace)).not.toContain(LEAKED);
   });
 
+  it("publishes high-confidence likely defects without requesting changes until proven", async () => {
+    const shard = "org:likely-severity";
+    const { reviewId, github } = await startReview(shard, INVOICE_DIFF, 60, { budget: { minThinkingSeconds: 0.1, degradedCallSeconds: 1 } }, call => {
+      if (call.kind === "turn1") return submit([F.high, { ...F.logIgnored, severity: "critical", confidence: 0.99 }]);
+      if (call.kind === "critique") return grades(call.user, () => "likely");
+      throw new Error(`unexpected ${call.kind}`);
+    });
+    const { review, findings } = await waitForReview(shard, reviewId);
+    expect(review).toMatchObject({ verdict: "comment", findingsPosted: 2 });
+    for (const finding of findings) {
+      expect(finding).toMatchObject({ status: "posted", critiqueGrade: "likely", severity: "medium" });
+    }
+    expect(github.reviews()[0]!.body.event).toBe("COMMENT");
+  });
+
   it("withholds ungraded drafts when critique times out", async () => {
     const shard = "org:critique-timeout";
     const slow = { ...F.high };
