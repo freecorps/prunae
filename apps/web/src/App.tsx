@@ -1,10 +1,11 @@
-import { BookCheck, Coins, Settings } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { SignInView } from "@/components/auth/sign-in-view";
 import { PrunaeMark } from "@/components/brand/prunae-mark";
+import { CostsDataProvider } from "@/components/costs/costs-data-provider";
 import { AppShell } from "@/components/layout/app-shell";
 import { ReviewsDataProvider } from "@/components/reviews/reviews-data-provider";
+import { RulesDataProvider } from "@/components/rules/rules-data-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PrunaeEmberProvider, type PrunaeEmberProviderProps } from "@/lib/ember";
@@ -14,9 +15,15 @@ import { ThemeProvider } from "@/lib/theme";
 import { useTheme } from "@/lib/theme-context";
 import { useHashView, type ViewId } from "@/lib/views";
 import { OverviewView } from "@/views/overview-view";
-import { PlaceholderView } from "@/views/placeholder-view";
 import { RepositoriesView } from "@/views/repositories-view";
 import { ReviewsView } from "@/views/reviews-view";
+import { RulesView } from "@/views/rules-view";
+import { SettingsView } from "@/views/settings-view";
+
+// Recharts only ships with the Costs & Models view: keep it off the initial bundle.
+const CostsModelsView = lazy(() =>
+  import("@/views/costs-models-view").then((module) => ({ default: module.CostsModelsView })),
+);
 
 export interface AppProps {
   /** Auth/Ember provider options (tests inject `fetch`, `initialSession`, `client`). */
@@ -82,19 +89,24 @@ function Workspace() {
   const [view, setView] = useHashView();
   // Repositories → "Reviews" narrows the Reviews list to that repository.
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
+  // Data providers live with the workspace (not the views), so preview edits survive moving between views.
   return (
     <ReviewsDataProvider>
-      <AppShell view={view} onNavigate={setView}>
-        <ViewContent
-          view={view}
-          repoFilter={repoFilter}
-          onRepoFilterChange={setRepoFilter}
-          onOpenReviews={(repo) => {
-            setRepoFilter(repo);
-            setView("reviews");
-          }}
-        />
-      </AppShell>
+      <CostsDataProvider>
+        <RulesDataProvider>
+          <AppShell view={view} onNavigate={setView}>
+            <ViewContent
+              view={view}
+              repoFilter={repoFilter}
+              onRepoFilterChange={setRepoFilter}
+              onOpenReviews={(repo) => {
+                setRepoFilter(repo);
+                setView("reviews");
+              }}
+            />
+          </AppShell>
+        </RulesDataProvider>
+      </CostsDataProvider>
     </ReviewsDataProvider>
   );
 }
@@ -118,34 +130,14 @@ function ViewContent({
     case "repositories":
       return <RepositoriesView onOpenReviews={onOpenReviews} />;
     case "rules":
-      return (
-        <PlaceholderView
-          title="Rules"
-          description="Learned and written review rules for this organization."
-          icon={BookCheck}
-          issue="#24"
-          points={["Rules learned from accepted and dismissed findings", "Hand-written rules scoped to paths"]}
-        />
-      );
+      return <RulesView />;
     case "costs":
       return (
-        <PlaceholderView
-          title="Costs & Models"
-          description="LLM endpoints, per-stage models and OpenDesign Cloud allowance."
-          icon={Coins}
-          issue="#24"
-          points={["Rolling 5h / 7d allowance gauge", "Per-stage model routing and credit multipliers"]}
-        />
+        <Suspense fallback={null}>
+          <CostsModelsView />
+        </Suspense>
       );
     case "settings":
-      return (
-        <PlaceholderView
-          title="Settings"
-          description="Organization, members and integrations."
-          icon={Settings}
-          issue="#24"
-          points={["LLM endpoints and keys", "Members, roles and the GitHub App installation"]}
-        />
-      );
+      return <SettingsView />;
   }
 }
