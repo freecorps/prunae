@@ -67,6 +67,39 @@ function ThemedToaster() {
 
 function AuthGate({ enableLanding }: { enableLanding: boolean }) {
   const { status } = useSession();
+
+  // Clear any `#/signin` hash once authenticated so a subsequent sign-out returns to the landing page.
+  useEffect(() => {
+    if (!enableLanding || status !== "signed-in" || typeof window === "undefined") return;
+    if (isSignInHash(window.location.hash)) {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    }
+  }, [enableLanding, status]);
+
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      <motion.div
+        key={status}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_OUT } }}
+        transition={{ duration: 0.2, ease: EASE_OUT }}
+      >
+        {status === "loading" ? (
+          <BootScreen />
+        ) : status === "signed-out" ? (
+          <SignedOutGate enableLanding={enableLanding} />
+        ) : (
+          <WorkspaceBoundary>
+            <Workspace />
+          </WorkspaceBoundary>
+        )}
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
+function SignedOutGate({ enableLanding }: { enableLanding: boolean }) {
   const [showSignIn, setShowSignIn] = useState(() =>
     typeof window === "undefined" ? false : isSignInHash(window.location.hash),
   );
@@ -78,8 +111,7 @@ function AuthGate({ enableLanding }: { enableLanding: boolean }) {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [enableLanding]);
 
-  const showLanding = status === "signed-out" && enableLanding && !showSignIn;
-  const gateKey = status === "signed-out" ? (showLanding ? "landing" : "sign-in") : status;
+  const showLanding = enableLanding && !showSignIn;
 
   const openSignIn = () => {
     if (typeof window !== "undefined") window.location.hash = "#/signin";
@@ -93,35 +125,38 @@ function AuthGate({ enableLanding }: { enableLanding: boolean }) {
     setShowSignIn(false);
   };
 
+  if (!showLanding) {
+    return <SignInView onBack={enableLanding ? openLanding : undefined} />;
+  }
+
   return (
-    <AnimatePresence mode="wait" initial={false}>
-      <motion.div
-        key={gateKey}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_OUT } }}
-        transition={{ duration: 0.2, ease: EASE_OUT }}
-      >
-        {status === "loading" ? (
-          <BootScreen />
-        ) : showLanding ? (
-          <Suspense fallback={<BootScreen />}>
-            <LandingView onSignIn={openSignIn} />
-          </Suspense>
-        ) : status === "signed-out" ? (
-          <SignInView onBack={enableLanding ? openLanding : undefined} />
-        ) : (
-          <WorkspaceBoundary>
-            <Workspace />
-          </WorkspaceBoundary>
-        )}
-      </motion.div>
-    </AnimatePresence>
+    <LandingBoundary fallback={<SignInView />}>
+      <Suspense fallback={<BootScreen />}>
+        <LandingView onSignIn={openSignIn} />
+      </Suspense>
+    </LandingBoundary>
   );
 }
 
 interface BoundaryState {
   error: Error | null;
+}
+
+/** Prevents a failed lazy landing chunk load from blanking the page; falls back cleanly to sign-in. */
+class LandingBoundary extends Component<{ children: ReactNode; fallback: ReactNode }, BoundaryState> {
+  override state: BoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): BoundaryState {
+    return { error };
+  }
+
+  override componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Prunae landing chunk failed to load:", error, info.componentStack);
+  }
+
+  override render() {
+    return this.state.error ? this.props.fallback : this.props.children;
+  }
 }
 
 class WorkspaceBoundary extends Component<{ children: ReactNode }, BoundaryState> {

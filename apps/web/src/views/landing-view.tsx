@@ -15,7 +15,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import { PrunaeMark } from "@/components/brand/prunae-mark";
 import { Button } from "@/components/ui/button";
 import { EASE_OUT } from "@/lib/motion";
@@ -96,12 +96,30 @@ export function LandingView({ onSignIn }: LandingViewProps) {
   const { theme, toggleTheme } = useTheme();
   const { previewAvailable, signIn } = useSession();
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const copyCloneCommand = () => {
-    void navigator.clipboard?.writeText(CLONE_CMD).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    });
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.writeText) return;
+    void clipboard
+      .writeText(CLONE_CMD)
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopied(false);
+        }, 1800);
+      })
+      .catch(() => {
+        setCopied(false);
+      });
   };
 
   return (

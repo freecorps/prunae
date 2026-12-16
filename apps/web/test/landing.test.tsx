@@ -39,10 +39,30 @@ describe("opt-in landing page", () => {
     expect(screen.getByRole("button", { name: /Back to prunae\.dev/i })).toBeTruthy();
   });
 
-  it("bypasses the landing page for signed-in users", async () => {
-    renderApp({ initialSession: LIVE_SESSION }, { enableLanding: true });
+  it("bypasses the landing page for signed-in users and returns to landing on sign-out", async () => {
+    window.history.replaceState(null, "", "/#/signin");
+    const server = fakeAuthServer({ "/sign-out": () => ({ body: { success: true } }) });
+    renderApp({ initialSession: LIVE_SESSION, fetch: server.fetch, allowPreview: false }, { enableLanding: true });
 
     expect(await screen.findByRole("navigation", { name: "Main" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: /Evidence-based code review/i })).toBeNull();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("option", { name: /Sign out/ }));
+    expect(await screen.findByRole("heading", { name: /Evidence-based code review/i })).toBeTruthy();
+  });
+
+  it("handles clipboard write rejection without crashing", async () => {
+    const server = fakeAuthServer({ "/get-session": () => ({ body: null }) });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error("Permission denied")) },
+    });
+    renderApp({ fetch: server.fetch, allowPreview: false }, { enableLanding: true });
+
+    const copyButton = await screen.findByRole("button", { name: "Copy clone command" });
+    fireEvent.click(copyButton);
+    await Promise.resolve();
+    expect(screen.getByRole("heading", { name: /Evidence-based code review/i })).toBeTruthy();
   });
 });
