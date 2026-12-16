@@ -8,7 +8,11 @@ import { PEER_RULE_DRAFT_SYSTEM_PROMPT } from "../src/quality/peerRecall.ts";
 
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
-const USER = { authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor", "content-type": "application/json" };
+/** A signed-in member of `shard`'s organization (test tokens: `user:<sub>|<email>|<name>|<org>`). */
+const userOf = (shard: string) => ({
+  authorization: `Bearer user:heitor|heitor@freecorps.com.br|Heitor|${shard.replace(/^org:/, "")}`,
+  "content-type": "application/json",
+});
 const LLM_HOST = "https://llm.test/v1";
 const MODEL_A = "deepseek-v4.1-flash";
 const MODEL_B = "claude-sonnet-5-5";
@@ -23,7 +27,7 @@ const newShard = (name: string) => `org:quality-${name}-${Date.now().toString(36
 // ---------------------------------------------------------------------------------------------------------------
 
 async function call(kind: "query" | "mutation", fn: string, args: unknown, shard: string) {
-  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: USER, body: JSON.stringify({ fn, args, shard }) });
+  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: userOf(shard), body: JSON.stringify({ fn, args, shard }) });
   return { status: res.status, body: (await res.json()) as any };
 }
 
@@ -35,6 +39,15 @@ async function ok(kind: "query" | "mutation", fn: string, args: unknown, shard: 
 
 async function run(fn: string, args: unknown, shard: string): Promise<any> {
   const res = await SELF.fetch(`${BASE}/api/_ember/run`, { method: "POST", headers: ADMIN, body: JSON.stringify({ fn, args, shard }) });
+  const body = (await res.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return body.value;
+}
+
+/** Runs a public, org-routed function through the admin API as a member of `shard`'s organization (`org` claim). */
+async function runAsMember(fn: string, args: unknown, shard: string): Promise<any> {
+  const as = { subject: "heitor", claims: { org: shard.replace(/^org:/, "") } };
+  const res = await SELF.fetch(`${BASE}/api/_ember/run`, { method: "POST", headers: ADMIN, body: JSON.stringify({ fn, args, shard, as }) });
   const body = (await res.json()) as any;
   expect(body.ok, JSON.stringify(body)).toBe(true);
   return body.value;
@@ -406,7 +419,7 @@ const tokenLeak = { path: "src/api/routes.ts", line: 2, severity: "critical", ca
 
 describe("paired A/B backtests", () => {
   async function archive(shard: string, input: Record<string, unknown>) {
-    return run("quality:archiveFixture", input, shard);
+    return runAsMember("quality:archiveFixture", input, shard);
   }
 
   it("archives sanitized fixtures to R2, replays both arms on the background lane and stores a paired report", async () => {
@@ -528,7 +541,7 @@ describe("paired A/B backtests", () => {
   it("uses an injected arm runner, defaults to every fixture, and fails a run no fixture paired", async () => {
     const shard = newShard("inject");
     await setupOrg(shard);
-    const fixture = await run(
+    const fixture = await runAsMember(
       "quality:archiveFixture",
       { repoFullName: "acme/app", prNumber: 9, headSha: HEAD, diff: INVOICE_DIFF, groundTruth: [{ path: "src/billing/invoice.ts", line: 5, title: "Total not rounded" }] },
       shard,

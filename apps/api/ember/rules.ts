@@ -15,7 +15,7 @@ import { Audit } from "@freecorps/ember-audit";
 import { EmberError, v } from "@freecorps/ember-server";
 import { vOnCompleteArgs } from "@freecorps/ember-workpool";
 import type { Doc, Id } from "./_generated/dataModel";
-import { components, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { components, fromAuth, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { parseRuleDraft, validatePathGlob, validateRuleText } from "../src/rules/draft.ts";
 
 export const auditLog = new Audit(components.audit);
@@ -65,6 +65,7 @@ function log(ctx: MutationCtx, action: string, ruleId: Id<"learnedRules">, data:
 
 /** Rules of the org (rejected proposals only on request), newest first, each with its derived `status`. */
 export const list = query({
+  shard: { org: fromAuth("org") },
   args: { includeRejected: v.optional(v.boolean()), repoId: v.optional(v.id("repositories")) },
   handler: (ctx, { includeRejected, repoId }) =>
     ctx.db
@@ -77,6 +78,7 @@ export const list = query({
 
 /** Governance history of the org's rules (or of one rule), newest first. */
 export const history = query({
+  shard: { org: fromAuth("org") },
   args: { ruleId: v.optional(v.id("learnedRules")), limit: v.optional(v.number()) },
   handler: (ctx, { ruleId, limit }) => {
     const page = auditLog.list(ctx, { paginationOpts: { numItems: 500, cursor: null } });
@@ -93,6 +95,7 @@ export const history = query({
 // ---------------------------------------------------------------------------------------------------------------
 
 export const create = mutation({
+  shard: { org: fromAuth("org") },
   args: {
     rule: v.string(),
     rationale: v.optional(v.string()),
@@ -130,6 +133,7 @@ export const create = mutation({
  * deactivating an active rule disables it.
  */
 export const update = mutation({
+  shard: { org: fromAuth("org") },
   args: {
     ruleId: v.id("learnedRules"),
     rule: v.optional(v.string()),
@@ -184,6 +188,7 @@ export const update = mutation({
 
 /** Approves a proposal (optionally with edits): active from the next review on. */
 export const approve = mutation({
+  shard: { org: fromAuth("org") },
   args: {
     ruleId: v.id("learnedRules"),
     rule: v.optional(v.string()),
@@ -210,6 +215,7 @@ export const approve = mutation({
 
 /** Rejects a proposal: inactive, kept as `rejected` so the same feedback never proposes it again. */
 export const reject = mutation({
+  shard: { org: fromAuth("org") },
   args: { ruleId: v.id("learnedRules"), reason: v.optional(v.string()) },
   handler: (ctx, { ruleId, reason }) => {
     const existing = loadRule(ctx, ruleId);
@@ -221,6 +227,7 @@ export const reject = mutation({
 });
 
 export const remove = mutation({
+  shard: { org: fromAuth("org") },
   args: { ruleId: v.id("learnedRules") },
   handler: (ctx, { ruleId }) => {
     const existing = loadRule(ctx, ruleId);

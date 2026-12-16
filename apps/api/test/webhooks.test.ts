@@ -50,6 +50,15 @@ async function run(fn: string, args: unknown, shard: string): Promise<any> {
   return body.value;
 }
 
+/** Runs a public, org-routed function through the admin API as a member of `shard`'s organization (`org` claim). */
+async function runAsMember(fn: string, args: unknown, shard: string): Promise<any> {
+  const as = { subject: "heitor", claims: { org: shard.replace(/^org:/, "") } };
+  const res = await SELF.fetch(`${BASE}/api/_ember/run`, { method: "POST", headers: ADMIN, body: JSON.stringify({ fn, args, shard, as }) });
+  const body = (await res.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return body.value;
+}
+
 function account(login: string, type: "Organization" | "User" = "Organization") {
   return { login, id: 9000, type };
 }
@@ -268,7 +277,7 @@ describe("pull_request dispatch", () => {
     const pr = { installationId: 2002, repoId: 801, fullName: "Umbrella/labs", number: 1 };
 
     // Disabled from the dashboard.
-    await run(
+    await runAsMember(
       "repos:upsert",
       { githubRepoId: 802, owner: "Umbrella", name: "vault", defaultBranch: "main", enabled: false, autoReview: true },
       "org:umbrella",
@@ -280,7 +289,7 @@ describe("pull_request dispatch", () => {
     expect(disabled.body.dispatch).toMatchObject({ kind: "review", status: "skipped", reason: "repo_disabled" });
 
     // autoReview off: automatic triggers skip.
-    await run(
+    await runAsMember(
       "repos:upsert",
       { githubRepoId: 801, owner: "Umbrella", name: "labs", defaultBranch: "main", enabled: true, autoReview: false },
       "org:umbrella",
@@ -289,7 +298,7 @@ describe("pull_request dispatch", () => {
     expect(off.body.dispatch).toMatchObject({ kind: "review", status: "skipped", reason: "auto_review_off" });
 
     // Suspended installation.
-    await run(
+    await runAsMember(
       "repos:upsert",
       { githubRepoId: 801, owner: "Umbrella", name: "labs", defaultBranch: "main", enabled: true, autoReview: true },
       "org:umbrella",

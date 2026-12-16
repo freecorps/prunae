@@ -101,7 +101,7 @@ function toOrg(raw: unknown): PrunaeOrg | null {
     id,
     slug,
     name: asString(r.name) ?? slug,
-    shard: `org:${slug}`,
+    shard: `org:${id}`,
     ...(asString(r.role) ? { role: asString(r.role) } : {}),
   };
 }

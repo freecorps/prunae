@@ -14,7 +14,11 @@ import { setReviewRuntime } from "../src/review/runtime.ts";
 
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
-const USER = { authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor", "content-type": "application/json" };
+/** A signed-in member of `shard`'s organization (test tokens: `user:<sub>|<email>|<name>|<org>`). */
+const userOf = (shard: string) => ({
+  authorization: `Bearer user:heitor|heitor@freecorps.com.br|Heitor|${shard.replace(/^org:/, "")}`,
+  "content-type": "application/json",
+});
 const LLM_HOST = "https://llm.test/v1";
 const MODEL = "deepseek-v4.1-flash";
 const GH_TOKEN = "ghs_incrementalreviewtoken0123456789";
@@ -34,7 +38,7 @@ const LEAKED = ["gh", "p_", "R8vKq2LmZ9xT4bWn7YcH3jDf6GpS1aEu5NkV"].join("");
 // ---------------------------------------------------------------------------------------------------------------
 
 async function ok(kind: "query" | "mutation", fn: string, args: unknown, shard: string): Promise<any> {
-  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: USER, body: JSON.stringify({ fn, args, shard }) });
+  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: userOf(shard), body: JSON.stringify({ fn, args, shard }) });
   const body = (await res.json()) as any;
   expect(res.status, JSON.stringify(body)).toBe(200);
   return body.value;

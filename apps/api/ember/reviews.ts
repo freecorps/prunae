@@ -1,7 +1,7 @@
 import { v } from "@freecorps/ember-server";
 import { WorkflowManager } from "@freecorps/ember-workflows";
 import type { Doc, Id } from "./_generated/dataModel";
-import { components, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { components, fromAuth, internalMutation, internalQuery, mutation, query, type DatabaseReader, type MutationCtx } from "./_generated/server";
 import { ensureInstalledRepository } from "./repos";
 
 const workflow = new WorkflowManager(components.workflows);
@@ -22,6 +22,7 @@ export const ACTIVE_REVIEW_STATUSES: readonly ReviewStatus[] = [
 const TERMINAL_REVIEW_STATUSES: readonly ReviewStatus[] = ["completed", "failed", "canceled"];
 
 export const listByRepo = query({
+  shard: { org: fromAuth("org") },
   args: { repoId: v.id("repositories") },
   handler: (ctx, { repoId }) =>
     ctx.db
@@ -33,6 +34,7 @@ export const listByRepo = query({
 
 /** The org's most recent reviews across every repository (newest `startedAt` first), with the repository name. */
 export const listRecent = query({
+  shard: { org: fromAuth("org") },
   args: { limit: v.optional(v.number()) },
   handler: (ctx, { limit }) => {
     const take = Math.max(1, Math.min(200, Math.floor(limit ?? 50)));
@@ -117,6 +119,7 @@ export function isPullRequestIgnored(ctx: Pick<MutationCtx, "db">, repoId: Id<"r
 }
 
 export const get = query({
+  shard: { org: fromAuth("org") },
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) => {
     const review = ctx.db.get(reviewId);
@@ -199,6 +202,7 @@ function startReview(ctx: MutationCtx, args: NewReview) {
 }
 
 export const enqueue = mutation({
+  shard: { org: fromAuth("org") },
   args: {
     repoId: v.id("repositories"),
     prNumber: v.number(),
@@ -403,6 +407,12 @@ function partsOf(ctx: { db: Pick<MutationCtx["db"], "query"> }, reviewId: Id<"re
     .collect();
 }
 
+/** The LLM endpoint a repository's reviews run on: its own when enabled, else the first enabled one (or null). */
+export function pipelineEndpoint(ctx: { db: DatabaseReader }, repo: Doc<"repositories">): Doc<"llmEndpoints"> | null {
+  const linked = repo.endpointId !== undefined ? ctx.db.get(repo.endpointId) : null;
+  return linked && linked.enabled ? linked : (ctx.db.query("llmEndpoints").collect().find((e) => e.enabled) ?? null);
+}
+
 /**
  * Everything a pipeline step needs about one review: the review, its repository, the LLM endpoint it runs on (the
  * repository's, else the first enabled one), active learned rules for the repository, and optionally one part.
@@ -414,9 +424,7 @@ export const pipelineContext = internalQuery({
     if (!review) return null;
     const repo = ctx.db.get(review.repoId);
     if (!repo) return null;
-    const linked = repo.endpointId !== undefined ? ctx.db.get(repo.endpointId) : null;
-    const endpoint =
-      linked && linked.enabled ? linked : (ctx.db.query("llmEndpoints").collect().find((e) => e.enabled) ?? null);
+    const endpoint = pipelineEndpoint(ctx, repo);
     const learnedRules = [
       ...ctx.db
         .query("learnedRules")

@@ -29,7 +29,7 @@ import { vOnCompleteArgs, Workpool, type OnCompleteArgs, type OnCompleteRef, typ
 import { estimateUsage, type ModelPricing } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { components, internalAction, internalMutation, query, type MutationCtx } from "./_generated/server";
+import { components, fromAuth, internalAction, internalMutation, query, type MutationCtx } from "./_generated/server";
 import { laneCapacity, maskSecretRef } from "./endpoints";
 import { streamLlm, type LlmRequest } from "../src/llm/client.ts";
 import { isLlmError, LlmError, type LlmErrorCategory } from "../src/llm/errors.ts";
@@ -425,6 +425,11 @@ export function enqueueLaneAction<F extends LaneActionRef>(ctx: MutationCtx, inp
   return { workId, requestId, lane, priority, poolCap };
 }
 
+/** Cancels a lane item (`enqueueLaneAction().workId`); its `onComplete` gets `{ kind: "canceled" }`. False if finished. */
+export function cancelLaneItem(ctx: MutationCtx, workId: string): boolean {
+  return llmPool.cancel(ctx, workId);
+}
+
 export interface ScheduleCompletionInput {
   endpointId: Id<"llmEndpoints">;
   stage: string;
@@ -624,6 +629,7 @@ export const executeCompletion = internalAction({
 
 /** Pool counters, plus the lane ceilings of one endpoint when given. */
 export const poolStatus = query({
+  shard: { org: fromAuth("org") },
   args: { endpointId: v.optional(v.id("llmEndpoints")) },
   handler: (ctx, { endpointId }) => {
     const stats = llmPool.stats(ctx);
@@ -638,6 +644,7 @@ export const poolStatus = query({
 
 /** Reactive status of one attempt (`scheduleCompletion().workId`). */
 export const workStatus = query({
+  shard: { org: fromAuth("org") },
   args: { workId: v.string() },
   handler: (ctx, { workId }) => llmPool.status(ctx, workId),
 });

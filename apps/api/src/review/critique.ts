@@ -321,6 +321,11 @@ export interface CritiqueDeps {
   model: string;
   /** Default 6. */
   batchSize?: number;
+  /**
+   * Batches in flight at once (default: all of them). The pipeline passes the review lane's slot count, so one
+   * critique item never runs more provider calls at once than the endpoint allows review traffic.
+   */
+  concurrency?: number;
   /** Default `"thinking"`. */
   reasoningMode?: ReasoningMode;
   maxOutputTokens?: number;
@@ -478,27 +483,40 @@ async function runBatch(pr: PullRequestFacts, items: readonly CritiqueItem[], in
   return { index, status: "graded", findingIds, grades, ungradedIds, durationMs: deps.budget.now() - started, warnings, call: trace };
 }
 
-/** Grades every draft, batches in parallel. Never throws for model failures. */
+/** Runs `work` over `items` with at most `limit` in flight, results in input order. */
+async function mapLimited<T, R>(items: readonly T[], limit: number, work: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      out[index] = await work(items[index] as T, index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+  return out;
+}
+
+/** Grades every draft, batches in parallel (up to `concurrency`). Never throws for model failures. */
 export async function runCritique(pr: PullRequestFacts, items: readonly CritiqueItem[], deps: CritiqueDeps): Promise<CritiqueOutcome> {
   const started = deps.budget.now();
   const batches = planCritiqueBatches(items, deps.batchSize ?? DEFAULT_CRITIQUE_BATCH_SIZE);
-  const outcomes = await Promise.all(
-    batches.map((batch, index) =>
-      runBatch(pr, batch, index, deps).catch((error: unknown) => {
-        const info = describe(error);
-        const ids = batch.map((i) => i.draft.id);
-        return {
-          index,
-          status: "failed" as const,
-          findingIds: ids,
-          grades: [],
-          ungradedIds: ids,
-          durationMs: deps.budget.now() - started,
-          error: `${info.category}: ${info.message}`,
-          warnings: [],
-        } satisfies CritiqueBatchOutcome;
-      }),
-    ),
+  const limit = deps.concurrency !== undefined && Number.isFinite(deps.concurrency) ? Math.max(1, Math.floor(deps.concurrency)) : batches.length;
+  const outcomes = await mapLimited(batches, limit, (batch, index) =>
+    runBatch(pr, batch, index, deps).catch((error: unknown) => {
+      const info = describe(error);
+      const ids = batch.map((i) => i.draft.id);
+      return {
+        index,
+        status: "failed" as const,
+        findingIds: ids,
+        grades: [],
+        ungradedIds: ids,
+        durationMs: deps.budget.now() - started,
+        error: `${info.category}: ${info.message}`,
+        warnings: [],
+      } satisfies CritiqueBatchOutcome;
+    }),
   );
 
   const grades: Record<string, ParsedGrade> = {};

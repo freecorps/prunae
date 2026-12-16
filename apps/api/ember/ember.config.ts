@@ -16,6 +16,9 @@ export default defineApp({
     // Visual PR review (Cloudflare Browser Rendering REST API + optional Workers AI vision pass).
     CLOUDFLARE_ACCOUNT_ID: v.optional(v.string()),
     CLOUDFLARE_API_TOKEN: v.optional(v.string()),
+    // Dashboard sign-in with GitHub (Better Auth social provider; off unless both are set).
+    GITHUB_OAUTH_CLIENT_ID: v.optional(v.string()),
+    GITHUB_OAUTH_CLIENT_SECRET: v.optional(v.string()),
   },
 })
   .use(workflows)

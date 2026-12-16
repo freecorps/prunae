@@ -24,6 +24,7 @@ import { estimateTokens } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
+  fromAuth,
   internalAction,
   internalMutation,
   internalQuery,
@@ -343,6 +344,7 @@ function withMessages(ctx: ReadCtx, thread: Doc<"chatThreads">) {
 
 /** `@prunae` threads of the org, most recently active first, each with its messages. */
 export const listThreads = query({
+  shard: { org: fromAuth("org") },
   args: { repoFullName: v.optional(v.string()), prNumber: v.optional(v.number()), limit: v.optional(v.number()) },
   handler: (ctx, { repoFullName, prNumber, limit }) => {
     const wanted = repoFullName?.toLowerCase();
@@ -358,6 +360,7 @@ export const listThreads = query({
 });
 
 export const getThread = query({
+  shard: { org: fromAuth("org") },
   args: { threadId: v.id("chatThreads") },
   handler: (ctx, { threadId }) => {
     const thread = ctx.db.get(threadId);
@@ -367,6 +370,7 @@ export const getThread = query({
 
 /** Asks Prunae from the dashboard: continues `threadId`, or starts a thread about `repoFullName#prNumber`. */
 export const sendMessage = mutation({
+  shard: { org: fromAuth("org") },
   args: {
     threadId: v.optional(v.id("chatThreads")),
     repoFullName: v.string(),

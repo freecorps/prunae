@@ -8,7 +8,7 @@
  */
 import { v } from "@freecorps/ember-server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { fromAuth, internalMutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 
 export const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -196,6 +196,7 @@ export function summarizeEndpoint(ctx: QueryCtx, endpoint: Doc<"llmEndpoints">, 
  * (defaults to the query time).
  */
 export const summaryByEndpoint = query({
+  shard: { org: fromAuth("org") },
   args: { endpointId: v.optional(v.id("llmEndpoints")), now: v.optional(v.number()) },
   handler: (ctx, { endpointId, now }) => {
     const at = now ?? ctx.now;
@@ -217,6 +218,7 @@ export interface StageUsage extends UsageTotals {
 
 /** Per-stage token and cost breakdown of one review, in the order stages first ran. */
 export const byReview = query({
+  shard: { org: fromAuth("org") },
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) => {
     const rows = ctx.db

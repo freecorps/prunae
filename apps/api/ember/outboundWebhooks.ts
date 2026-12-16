@@ -17,7 +17,7 @@
 import { EmberError, v } from "@freecorps/ember-server";
 import { Webhooks } from "@freecorps/ember-webhooks";
 import type { Doc, Id } from "./_generated/dataModel";
-import { components, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { components, fromAuth, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 
 export const hooks = new Webhooks(components.webhooks);
 
@@ -160,6 +160,7 @@ export const emitReviewCompleted = internalMutation({
 
 /** Adds an endpoint. Returns its id and signing secret (shown once). */
 export const createEndpoint = mutation({
+  shard: { org: fromAuth("org") },
   args: { url: v.string(), events: v.optional(v.array(v.string())), description: v.optional(v.string()) },
   handler: (ctx, args) => {
     if (hooks.endpoints(readView(ctx)).length >= MAX_ENDPOINTS) invalid(`An organization can have at most ${MAX_ENDPOINTS} webhook endpoints.`);
@@ -170,6 +171,7 @@ export const createEndpoint = mutation({
 });
 
 export const updateEndpoint = mutation({
+  shard: { org: fromAuth("org") },
   args: { endpointId: v.string(), url: v.optional(v.string()), events: v.optional(v.array(v.string())), description: v.optional(v.string()) },
   handler: (ctx, args) => {
     const events = cleanEvents(args.events);
@@ -182,29 +184,34 @@ export const updateEndpoint = mutation({
 });
 
 export const setEndpointEnabled = mutation({
+  shard: { org: fromAuth("org") },
   args: { endpointId: v.string(), enabled: v.boolean() },
   handler: (ctx, { endpointId, enabled }) => hooks.setEnabled(txView(ctx), endpointId, enabled),
 });
 
 /** Every endpoint of the org (secrets never leave the component). */
 export const listEndpoints = query({
+  shard: { org: fromAuth("org") },
   args: {},
   handler: (ctx) => hooks.endpoints(readView(ctx)),
 });
 
 /** A new signing secret (shown once); the previous one keeps signing for `graceMs` (default 24 h). */
 export const rotateSecret = mutation({
+  shard: { org: fromAuth("org") },
   args: { endpointId: v.string(), graceMs: v.optional(v.number()) },
   handler: (ctx, { endpointId, graceMs }) => hooks.rotateSecret(txView(ctx), endpointId, graceMs !== undefined ? { graceMs: Math.max(0, graceMs) } : {}),
 });
 
 export const deleteEndpoint = mutation({
+  shard: { org: fromAuth("org") },
   args: { endpointId: v.string() },
   handler: (ctx, { endpointId }) => hooks.deleteEndpoint(txView(ctx), endpointId),
 });
 
 /** Deliveries newest first (all, by status, or of one endpoint). */
 export const listDeliveries = query({
+  shard: { org: fromAuth("org") },
   args: {
     endpointId: v.optional(v.string()),
     status: v.optional(v.union(v.literal("pending"), v.literal("delivered"), v.literal("failed"), v.literal("dead"))),
@@ -219,6 +226,7 @@ export const listDeliveries = query({
 });
 
 export const replayDelivery = mutation({
+  shard: { org: fromAuth("org") },
   args: { deliveryId: v.string() },
   handler: (ctx, { deliveryId }) => hooks.replay(txView(ctx), deliveryId),
 });

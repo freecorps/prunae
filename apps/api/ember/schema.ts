@@ -1,4 +1,4 @@
-import { defineSchema, defineTable, v } from "@freecorps/ember-server";
+import { defineSchema, defineShard, defineTable, v } from "@freecorps/ember-server";
 
 const vSeverity = v.union(
   v.literal("critical"),
@@ -123,6 +123,9 @@ const vChatCitation = v.object({
  * - Large blobs (raw diffs, file snapshots, full LLM traces) live in R2 via Ember files; DO rows store keys only.
  */
 export default defineSchema({
+  // `org:<key>`: one tenant per organization. The key is the GitHub account login (webhook routing) and, for signed-in
+  // callers, the active organization claim (`shard: { org: fromAuth("org") }`).
+  shards: { org: defineShard({ key: v.string() }) },
   tables: {
     // ── Global directory (global:main) ───────────────────────────────
     installations: defineTable({

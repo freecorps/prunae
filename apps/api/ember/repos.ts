@@ -1,15 +1,17 @@
 import { v } from "@freecorps/ember-server";
-import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+import { fromAuth, internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 
 /** Defaults for a repository Prunae learns about from a webhook (overridable from the dashboard). */
 export const REPO_DEFAULTS = { defaultBranch: "main", autoReview: true, timeBudgetSeconds: 300 } as const;
 
 export const list = query({
+  shard: { org: fromAuth("org") },
   args: {},
   handler: (ctx) => ctx.db.query("repositories").collect(),
 });
 
 export const upsert = mutation({
+  shard: { org: fromAuth("org") },
   args: {
     githubRepoId: v.number(),
     owner: v.string(),

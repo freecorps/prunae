@@ -10,7 +10,11 @@ import { parseSubmitReview } from "../src/review/tools.ts";
 
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
-const USER = { authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor", "content-type": "application/json" };
+/** A signed-in member of `shard`'s organization (test tokens: `user:<sub>|<email>|<name>|<org>`). */
+const userOf = (shard: string) => ({
+  authorization: `Bearer user:heitor|heitor@freecorps.com.br|Heitor|${shard.replace(/^org:/, "")}`,
+  "content-type": "application/json",
+});
 const LLM_HOST = "https://llm.test/v1";
 const MODEL = "deepseek-v4.1-flash";
 const GH_TOKEN = "ghs_stagedreviewtoken0123456789";
@@ -23,7 +27,7 @@ const PR = 7;
 // ---------------------------------------------------------------------------------------------------------------
 
 async function ok(kind: "query" | "mutation", fn: string, args: unknown, shard: string): Promise<any> {
-  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: USER, body: JSON.stringify({ fn, args, shard }) });
+  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: userOf(shard), body: JSON.stringify({ fn, args, shard }) });
   const body = (await res.json()) as any;
   expect(res.status, JSON.stringify(body)).toBe(200);
   return body.value;
@@ -367,6 +371,10 @@ interface Setup {
   timeBudgetSeconds: number;
   runtime: Partial<ReviewRuntime>;
   script: Script;
+  /** Endpoint overrides (`maxConcurrency` 8 by default). */
+  endpoint?: { maxConcurrency?: number; headroomSlots?: number };
+  /** Wraps the fake provider (to observe or answer calls the script does not classify). */
+  wrapLlm?: (fetch: FetchLike) => FetchLike;
 }
 
 async function startReview(setup: Setup) {
@@ -374,7 +382,7 @@ async function startReview(setup: Setup) {
   const llm = fakeLlm(setup.script);
   setReviewRuntime({
     github: () => new GitHubClient({ auth: { token: GH_TOKEN }, fetch: github.fetch, sleep: async () => undefined }),
-    llmFetch: llm.fetch,
+    llmFetch: setup.wrapLlm ? setup.wrapLlm(llm.fetch) : llm.fetch,
     ...setup.runtime,
   });
   const repoId = await ok(
@@ -386,7 +394,7 @@ async function startReview(setup: Setup) {
   const endpointId = await ok(
     "mutation",
     "endpoints:create",
-    { name: "review-llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 8 },
+    { name: "review-llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 8, ...setup.endpoint },
     setup.shard,
   );
   await run(
@@ -631,6 +639,81 @@ describe("staged review workflow", () => {
     const stages = Object.fromEntries(usage.stages.map((s: any) => [s.stage, s.calls]));
     expect(stages).toEqual({ review_part: 3, system_pass: 1, critique: 1 });
     expect(review.totalInputTokens).toBe(5000);
+  });
+
+  it("runs every LLM stage as a review-lane item of components.llmPool: lane cap, chat headroom and priority apply", async () => {
+    const shard = "org:staged-pool";
+    // maxConcurrency 2, one slot of chat headroom: review traffic gets one slot, chat may take the second.
+    let releaseTurn1!: () => void;
+    const turn1Gate = new Promise<void>((resolve) => (releaseTurn1 = resolve));
+    let gated = false;
+    let inFlight = 0;
+    let reviewInFlight = 0;
+    let maxReviewInFlight = 0;
+    const order: string[] = [];
+    const PROBE = "chat-lane probe";
+    const { reviewId, endpointId, llm } = await startReview({
+      shard,
+      diff: INVOICE_DIFF + ROUTES_DIFF,
+      timeBudgetSeconds: 60,
+      endpoint: { maxConcurrency: 2, headroomSlots: 1 },
+      runtime: { chunk: twoPartChunk, budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 2 } },
+      script: async (call) => {
+        if (call.kind === "critique") return gradeAll(call);
+        if (call.kind === "turn1" && !gated) {
+          gated = true;
+          await turn1Gate; // holds the review lane's only slot
+        }
+        return submit([]);
+      },
+      wrapLlm: (inner) => async (input, init) => {
+        const body = JSON.parse(String(init.body));
+        const probe = body.messages?.[0]?.content === PROBE;
+        order.push(probe ? "chat" : String(classify(body).part ?? classify(body).kind));
+        inFlight++;
+        if (!probe) maxReviewInFlight = Math.max(maxReviewInFlight, ++reviewInFlight);
+        try {
+          return probe ? submit([]) : await inner(input, init);
+        } finally {
+          inFlight--;
+          if (!probe) reviewInFlight--;
+        }
+      },
+    });
+
+    // The first part holds the lane's single slot: the pool says so, and its cap is the review lane's.
+    const deadline = Date.now() + 10_000;
+    while (!gated) {
+      if (Date.now() > deadline) throw new Error("no Turn 1 call reached the provider");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const busy = await ok("query", "llm:poolStatus", { endpointId }, shard);
+    expect(busy.lanes).toEqual({ chat: 2, review: 1, background: 1 });
+    expect(busy.stats).toMatchObject({ running: 1, maxParallelism: 1 });
+
+    // A chat call arriving now gets the headroom slot (the cap opens to 2) at chat priority.
+    const chat = await run(
+      "llm:schedule",
+      { endpointId, stage: "chat", request: { model: MODEL, messages: [{ role: "system", content: PROBE }, { role: "user", content: "hi" }], reasoningMode: "none" } },
+      shard,
+    );
+    expect(chat).toMatchObject({ lane: "chat", priority: 10, poolCap: 2 });
+    releaseTurn1();
+
+    const { review, parts } = await waitForReview(shard, reviewId);
+    expect(review).toMatchObject({ status: "completed" });
+    expect(parts.map((p: any) => p.status).sort()).toEqual(["completed", "completed"]);
+
+    // Every stage went through the pool: 2 parts + system pass + security pass (critique had no drafts: still an item).
+    const settled = await ok("query", "llm:poolStatus", { endpointId }, shard);
+    expect(settled.stats).toMatchObject({ running: 0, pending: 0, maxParallelism: 1 });
+    expect(settled.stats.totals.enqueued).toBeGreaterThanOrEqual(6); // 5 review-lane items + the chat call
+    expect(settled.stats.finished.success).toBe(settled.stats.totals.enqueued);
+    // Review calls never overlapped (one review slot), and the chat call ran before the next review stage did.
+    expect(maxReviewInFlight).toBe(1);
+    expect(inFlight).toBe(0);
+    expect(order.indexOf("chat")).toBe(1);
+    expect(llm.calls.filter((c) => c.kind === "turn1")).toHaveLength(2);
   });
 
   it("Turn 1 timeout degrades exactly once; a part whose degraded call also fails is failed and its files skipped", async () => {

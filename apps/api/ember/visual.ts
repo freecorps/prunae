@@ -14,7 +14,7 @@ import { v } from "@freecorps/ember-server";
 import { diffFilePath, parseUnifiedDiff } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, internalQuery, query } from "./_generated/server";
+import { fromAuth, internalAction, internalMutation, internalQuery, query } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo, loadPrunaeConfig } from "./githubAccess";
 import {
   browserRenderingConfig,
@@ -249,6 +249,7 @@ export const run = internalAction({
 
 /** Visual checks of a review (newest first). */
 export const listByReview = query({
+  shard: { org: fromAuth("org") },
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) =>
     ctx.db
@@ -260,6 +261,7 @@ export const listByReview = query({
 
 /** Visual checks of a pull request across its heads (newest first). */
 export const listByPullRequest = query({
+  shard: { org: fromAuth("org") },
   args: { repoId: v.id("repositories"), prNumber: v.number() },
   handler: (ctx, { repoId, prNumber }) =>
     ctx.db

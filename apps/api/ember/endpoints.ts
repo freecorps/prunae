@@ -10,7 +10,7 @@
  */
 import { EmberError, v } from "@freecorps/ember-server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { fromAuth, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { getPreset, planConcurrency, resolveBaseUrl, type ProviderId } from "../src/llm/presets.ts";
 import { isLlmError } from "../src/llm/errors.ts";
 
@@ -195,11 +195,13 @@ function checkName(ctx: MutationCtx, name: string, self?: Id<"llmEndpoints">): s
 // ---------------------------------------------------------------------------------------------------------------
 
 export const list = query({
+  shard: { org: fromAuth("org") },
   args: {},
   handler: (ctx) => ctx.db.query("llmEndpoints").collect().map(toPublicEndpoint),
 });
 
 export const get = query({
+  shard: { org: fromAuth("org") },
   args: { endpointId: v.id("llmEndpoints") },
   handler: (ctx, { endpointId }) => {
     const doc = ctx.db.get(endpointId);
@@ -214,6 +216,7 @@ export const getInternal = internalQuery({
 });
 
 export const create = mutation({
+  shard: { org: fromAuth("org") },
   args: {
     name: v.string(),
     provider: vProvider,
@@ -259,6 +262,7 @@ export const create = mutation({
  * `headroomSlots` is given, headroom is re-derived from the new cap.
  */
 export const update = mutation({
+  shard: { org: fromAuth("org") },
   args: {
     endpointId: v.id("llmEndpoints"),
     name: v.optional(v.string()),
@@ -326,6 +330,7 @@ export const update = mutation({
 
 /** Deletes an endpoint and unlinks it from repositories (ledger rows keep their historical `endpointId`). */
 export const remove = mutation({
+  shard: { org: fromAuth("org") },
   args: { endpointId: v.id("llmEndpoints") },
   handler: (ctx, { endpointId }) => {
     ctx.auth.require();

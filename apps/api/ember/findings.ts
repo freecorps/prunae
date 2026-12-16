@@ -13,7 +13,7 @@
 import { EmberError, v } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, mutation, type MutationCtx } from "./_generated/server";
+import { fromAuth, internalMutation, mutation, type MutationCtx } from "./_generated/server";
 import { scheduleCompletion } from "./llm";
 import { auditLog } from "./rules";
 import { ruleCoversPath } from "../src/context/rulesRetrieval.ts";
@@ -130,6 +130,7 @@ export function applyFindingFeedback(
 
 /** Dashboard feedback on a finding (accept / dismiss). */
 export const feedback = mutation({
+  shard: { org: fromAuth("org") },
   args: {
     findingId: v.id("findings"),
     feedback: vFindingFeedback,

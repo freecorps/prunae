@@ -640,7 +640,39 @@ http.route({
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// Review traces: GET /traces/<reviewId>?org=<orgShardKey> (signed-in users; the redacted R2 trace JSON)
+// Tenant authorization for signed-in HTTP routes (/traces, /mcp)
+// ---------------------------------------------------------------------------------------------------------------
+
+const ORG_SHARD_PATTERN = /^org:[A-Za-z0-9._-]{1,100}$/;
+
+/** The organization a request names (`?org=`, `?shard=`, then `x-prunae-org`), or null when it names none. */
+function requestedOrg(request: Request): string | null {
+  const url = new URL(request.url);
+  const param = url.searchParams.get("org") ?? url.searchParams.get("shard") ?? request.headers.get("x-prunae-org");
+  return param === null || param.trim() === "" ? null : param.trim();
+}
+
+type OrgAccess = { ok: true; shard: string } | { ok: false; reason: "no_active_organization" | "wrong_organization" };
+
+/**
+ * The only org shard the caller may reach: `org:<claims.org>`, the token's active organization (the same rule as the
+ * RPC functions' `shard: { org: fromAuth("org") }`). A request that names an organization (`acme` or `org:acme`) must
+ * name that one; naming none defaults to it.
+ */
+function callerOrgShard(identity: { claims?: { org?: unknown } }, requested: string | null): OrgAccess {
+  const org = identity.claims?.org;
+  if (typeof org !== "string" || org.trim() === "") return { ok: false, reason: "no_active_organization" };
+  const allowed = orgShard(org);
+  if (allowed === GLOBAL_SHARD || !ORG_SHARD_PATTERN.test(allowed)) return { ok: false, reason: "no_active_organization" };
+  if (requested !== null) {
+    const shard = requested.startsWith("org:") ? requested : orgShard(requested);
+    if (shard !== allowed) return { ok: false, reason: "wrong_organization" };
+  }
+  return { ok: true, shard: allowed };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review traces: GET /traces/<reviewId>[?org=<orgShardKey>] (members of the org; the redacted R2 trace JSON)
 // ---------------------------------------------------------------------------------------------------------------
 
 http.route({
@@ -651,12 +683,12 @@ http.route({
     if (!identity) return json({ error: "unauthenticated" }, 401);
     const url = new URL(request.url);
     const reviewId = decodeSegment(url.pathname.slice("/traces/".length).replace(/\/+$/, ""));
-    const shardParam = url.searchParams.get("shard") ?? url.searchParams.get("org");
-    if (!reviewId || reviewId.includes("/") || !shardParam) {
-      return json({ error: "bad_request", hint: "GET /traces/<reviewId>?org=<orgShardKey>" }, 400);
+    if (!reviewId || reviewId.includes("/")) {
+      return json({ error: "bad_request", hint: "GET /traces/<reviewId>[?org=<orgShardKey>]" }, 400);
     }
-    const shard = shardParam.startsWith("org:") ? shardParam : orgShard(shardParam);
-    if (shard === GLOBAL_SHARD || !/^org:[A-Za-z0-9._-]{1,100}$/.test(shard)) return json({ error: "bad_request" }, 400);
+    const access = callerOrgShard(identity, requestedOrg(request));
+    if (!access.ok) return json({ error: "forbidden", reason: access.reason }, 403);
+    const { shard } = access;
 
     let found: { r2TraceKey: string; status: string } | null;
     try {
@@ -683,18 +715,11 @@ http.route({
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// MCP: POST /mcp?org=<orgShardKey> (signed-in users; JSON-RPC 2.0, read-only coding-agent tools)
+// MCP: POST /mcp[?org=<orgShardKey>] (members of the org; JSON-RPC 2.0, read-only coding-agent tools)
 // ---------------------------------------------------------------------------------------------------------------
 
 const MCP_MAX_BODY_BYTES = 256 * 1024;
 
-function mcpShard(request: Request): string | null {
-  const url = new URL(request.url);
-  const param = url.searchParams.get("org") ?? url.searchParams.get("shard") ?? request.headers.get("x-prunae-org");
-  if (!param) return null;
-  const shard = param.startsWith("org:") ? param : orgShard(param);
-  return shard !== GLOBAL_SHARD && /^org:[A-Za-z0-9._-]{1,100}$/.test(shard) ? shard : null;
-}
 
 http.route({
   path: "/mcp",
@@ -707,8 +732,15 @@ http.route({
         headers: { "content-type": "application/json; charset=utf-8", "www-authenticate": 'Bearer realm="prunae-mcp"' },
       });
     }
-    const shard = mcpShard(request);
-    if (!shard) return json({ jsonrpc: "2.0", id: null, error: { code: -32602, message: "Pass the organization: POST /mcp?org=<orgShardKey>" } }, 400);
+    const access = callerOrgShard(identity, requestedOrg(request));
+    if (!access.ok) {
+      const message =
+        access.reason === "no_active_organization"
+          ? "Forbidden: the token carries no active organization (org claim)"
+          : "Forbidden: the requested organization is not the token's active organization";
+      return json({ jsonrpc: "2.0", id: null, error: { code: -32003, message } }, 403);
+    }
+    const { shard } = access;
     const length = Number(request.headers.get("content-length") ?? "0");
     if (Number.isFinite(length) && length > MCP_MAX_BODY_BYTES) return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request too large" } }, 413);
     const body = await request.text();

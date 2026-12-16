@@ -17,7 +17,7 @@ import { v } from "@freecorps/ember-server";
 import { diffFilePath, extractDependencyChanges, parseUnifiedDiff } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, query, type ActionCtx } from "./_generated/server";
+import { fromAuth, internalAction, internalMutation, query, type ActionCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo, loadPrunaeConfig } from "./githubAccess";
 import { estimateCallCost, resolveApiKey } from "./llm";
 import { emitCheckFailed } from "./outboundWebhooks";
@@ -303,6 +303,7 @@ export const runPremerge = internalAction({
 
 /** Pre-merge check runs of a review (newest first). */
 export const listByReview = query({
+  shard: { org: fromAuth("org") },
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) =>
     ctx.db

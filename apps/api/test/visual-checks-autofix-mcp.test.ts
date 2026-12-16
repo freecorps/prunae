@@ -17,7 +17,11 @@ import { DIAGNOSTICS_ELEMENT_ID, screenshotKey } from "../src/visual/browserRend
 const BASE = "http://prunae.test";
 const WEBHOOK_SECRET = "whsec_test_prunae";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
-const USER = { authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor", "content-type": "application/json" };
+/** A signed-in member of `shard`'s organization (test tokens: `user:<sub>|<email>|<name>|<org>`). */
+const userOf = (shard: string) => ({
+  authorization: `Bearer user:heitor|heitor@freecorps.com.br|Heitor|${shard.replace(/^org:/, "")}`,
+  "content-type": "application/json",
+});
 const LLM_HOST = "https://llm.test/v1";
 const MODEL = "deepseek-v4.1-flash";
 const BASE_SHA = "0000000000000000000000000000000000000abc";
@@ -45,7 +49,7 @@ async function deliver(event: string, payload: unknown) {
 }
 
 async function ok(kind: "query" | "mutation", fn: string, args: unknown, shard: string): Promise<any> {
-  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: USER, body: JSON.stringify({ fn, args, shard }) });
+  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: userOf(shard), body: JSON.stringify({ fn, args, shard }) });
   const body = (await res.json()) as any;
   expect(res.status, JSON.stringify(body)).toBe(200);
   return body.value;
@@ -881,7 +885,8 @@ describe("#28 @prunae fix (GitHub API autofix)", () => {
 // #28: outbound webhooks, weekly digest, MCP
 // ---------------------------------------------------------------------------------------------------------------
 
-async function mcp(org: string | null, body: unknown, headers: Record<string, string> = USER) {
+/** POST /mcp as a member of `org` (or with `headers`); `org` is also named in `?org=` unless null. */
+async function mcp(org: string | null, body: unknown, headers: Record<string, string> = userOf(org ?? "")) {
   const res = await SELF.fetch(`${BASE}/mcp${org ? `?org=${org}` : ""}`, { method: "POST", headers, body: JSON.stringify(body) });
   const text = await res.text();
   return { status: res.status, headers: res.headers, body: text ? (JSON.parse(text) as any) : null };
@@ -921,7 +926,7 @@ describe("#28 outbound webhooks, weekly digest and MCP", () => {
     // Validation: https only, known events only.
     const insecure = await SELF.fetch(`${BASE}/api/mutation`, {
       method: "POST",
-      headers: USER,
+      headers: userOf(org.shard),
       body: JSON.stringify({ fn: "outboundWebhooks:createEndpoint", args: { url: "http://hooks.example.com/x" }, shard: org.shard }),
     });
     expect(insecure.status).not.toBe(200);
@@ -996,8 +1001,14 @@ describe("#28 outbound webhooks, weekly digest and MCP", () => {
     expect(anonymous.headers.get("www-authenticate")).toContain("Bearer");
     expect(anonymous.body).toMatchObject({ jsonrpc: "2.0", error: { code: -32001 } });
 
-    const noOrg = await mcp(null, { jsonrpc: "2.0", id: 1, method: "tools/list" });
-    expect(noOrg.status).toBe(400);
+    // No `?org=`: the token's active organization.
+    const implicitOrg = await mcp(null, { jsonrpc: "2.0", id: 1, method: "tools/list" }, userOf(org.shard));
+    expect(implicitOrg.status).toBe(200);
+    expect(implicitOrg.body.result.tools.length).toBeGreaterThan(0);
+    // A token without an active organization reaches no org.
+    const noOrgClaim = await mcp(org.orgKey, { jsonrpc: "2.0", id: 1, method: "tools/list" }, userOf(""));
+    expect(noOrgClaim.status).toBe(403);
+    expect(noOrgClaim.body).toMatchObject({ jsonrpc: "2.0", error: { code: -32003 } });
 
     const init = await mcp(org.orgKey, {
       jsonrpc: "2.0",

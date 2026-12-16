@@ -12,7 +12,7 @@
 import { EmberError, v } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
+import { fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo } from "./githubAccess";
 import { estimateCallCost, resolveApiKey } from "./llm";
 import { ensureInstalledRepository } from "./repos";
@@ -122,6 +122,7 @@ export const request = internalMutation({
 
 /** Dashboard: an autofix of one finding. */
 export const requestForFinding = mutation({
+  shard: { org: fromAuth("org") },
   args: { findingId: v.id("findings"), mode: v.optional(vMode), instruction: v.optional(v.string()) },
   handler: (ctx, { findingId, mode, instruction }) => {
     const finding = ctx.db.get(findingId);
@@ -358,6 +359,7 @@ export const run = internalAction({
 
 /** Autofix jobs of a review (newest first). */
 export const listByReview = query({
+  shard: { org: fromAuth("org") },
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) =>
     ctx.db
@@ -369,6 +371,7 @@ export const listByReview = query({
 
 /** Autofix jobs of a pull request (newest first). */
 export const listByPullRequest = query({
+  shard: { org: fromAuth("org") },
   args: { repoId: v.id("repositories"), prNumber: v.number() },
   handler: (ctx, { repoId, prNumber }) =>
     ctx.db

@@ -7,7 +7,7 @@
  */
 import { v } from "@freecorps/ember-server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import { fromAuth, mutation, query, type QueryCtx } from "./_generated/server";
 import { hooks, txView } from "./outboundWebhooks";
 import { median, renderDigestHtml, renderDigestMarkdown, type DigestData, type DigestFinding, type DigestSeverity } from "../src/digests/render.ts";
 
@@ -158,6 +158,7 @@ function windowDays(days: number | undefined): number {
 
 /** The digest (data, Markdown and HTML) of the last `days` (default 7) ending at `now` (default: query time). */
 export const generate = query({
+  shard: { org: fromAuth("org") },
   args: vDigestArgs,
   handler: (ctx, { now, days, orgName }) => {
     const data = buildDigestData(ctx, { now: now ?? ctx.now, days: windowDays(days), orgName: orgNameOf(orgName) });
@@ -167,6 +168,7 @@ export const generate = query({
 
 /** Generates the digest and queues it as a `digest.weekly` outbound webhook (endpoints subscribed to it or `*`). */
 export const publish = mutation({
+  shard: { org: fromAuth("org") },
   args: vDigestArgs,
   handler: (ctx, { now, days, orgName }) => {
     const data = buildDigestData(ctx, { now: now ?? ctx.now, days: windowDays(days), orgName: orgNameOf(orgName) });

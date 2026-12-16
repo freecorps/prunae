@@ -20,9 +20,17 @@
  *
  * The handler only sequences steps; every effect is a step. Action steps never retry (`retry` unset), so a part is
  * never re-run from scratch: its own runner already degrades once on failure.
+ *
+ * LLM concurrency: every stage that calls the model (each part, each side pass, the self-critique) runs as one item of
+ * the `review` lane of `components.llmPool` (ember/llm.ts, `enqueueLaneAction`), never as a bare step action. The
+ * workflow enqueues the item in a mutation step and waits for its `onComplete` as an event (`step.waitForEvent`), so
+ * the endpoint's `maxConcurrency - headroomSlots` cap and chat's headroom and priority govern review traffic exactly
+ * as they govern chat, and no job ever blocks waiting on another (a shard without an actions queue runs action jobs
+ * one at a time). Without an enabled endpoint the stage runs as a plain step, which fails it as before.
  */
-import { v } from "@freecorps/ember-server";
+import { v, type Infer } from "@freecorps/ember-server";
 import { WorkflowManager, type WorkflowStep } from "@freecorps/ember-workflows";
+import { vOnCompleteArgs, type WorkResult } from "@freecorps/ember-workpool";
 import {
   chunkDiffFiles,
   detectLanguage,
@@ -38,9 +46,11 @@ import {
 } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { components, internalAction, type ActionCtx } from "./_generated/server";
+import { components, internalAction, internalMutation, type ActionCtx } from "./_generated/server";
 import type { PremergeSummary } from "./checks";
-import { estimateCallCost, resolveApiKey } from "./llm";
+import { laneCapacity } from "./endpoints";
+import { cancelLaneItem, enqueueLaneAction, estimateCallCost, resolveApiKey } from "./llm";
+import { pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
 import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
@@ -1072,6 +1082,8 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     budget,
     model: models.review,
     ...(runtime.critiqueBatchSize !== undefined ? { batchSize: runtime.critiqueBatchSize } : {}),
+    // The critique holds one review-lane slot; its batches never run more calls at once than the lane allows.
+    concurrency: laneCapacity(models.endpoint).review,
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
   });
 
@@ -1398,7 +1410,9 @@ async function afterReviewing(
   await step.runMutation(internal.reviews.markStatus, { reviewId, status: "critiquing" });
   let critiqued: CritiqueStepSummary;
   try {
-    critiqued = await step.runAction(internal.reviewPipeline.critique, { reviewId, plan }, { name: "critique" });
+    critiqued = await runLaneStage<CritiqueStepSummary>(step, reviewId, { kind: "critique" }, plan, () =>
+      step.runAction(internal.reviewPipeline.critique, { reviewId, plan }, { name: "critique" }),
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     critiqued = emptyCritique(reviewed.findingsDrafted, [`self-critique step failed: ${message}`.slice(0, 500)]);
@@ -1466,6 +1480,107 @@ export type ReviewWorkflowResult =
   | { status: "failed"; code: string; error: string }
   | { status: "canceled" };
 
+// ---------------------------------------------------------------------------------------------------------------
+// The review lane: each LLM stage is one `components.llmPool` item the workflow awaits
+// ---------------------------------------------------------------------------------------------------------------
+
+const vLaneStage = v.union(
+  v.object({ kind: v.literal("part"), partIndex: v.number() }),
+  v.object({ kind: v.literal("side_pass"), pass: vSidePassKind }),
+  v.object({ kind: v.literal("critique") }),
+);
+type LaneStage = Infer<typeof vLaneStage>;
+
+function laneStageLabel(stage: LaneStage): string {
+  return stage.kind === "part" ? `part-${stage.partIndex}` : stage.kind === "side_pass" ? stage.pass : "critique";
+}
+
+export type StageTicket = { enqueued: true; workId: string; event: string } | { enqueued: false; reason: string };
+
+/**
+ * Enqueues one LLM stage of a review on `llmPool`'s `review` lane (atomic with the workflow's journal entry). Its
+ * result comes back to the workflow as the event `ticket.event` (`stageSettled`).
+ */
+export const enqueueStage = internalMutation({
+  args: { reviewId: v.id("reviews"), workflowId: v.string(), stage: vLaneStage, plan: vPlan },
+  handler: (ctx, { reviewId, workflowId, stage, plan }): StageTicket => {
+    const review = ctx.db.get(reviewId);
+    const repo = review ? ctx.db.get(review.repoId) : null;
+    if (!review || !repo) return { enqueued: false, reason: "review or repository not found" };
+    const endpoint = pipelineEndpoint(ctx, repo);
+    if (!endpoint) return { enqueued: false, reason: "no enabled LLM endpoint" };
+    const event = `llm:${laneStageLabel(stage)}`;
+    const item = {
+      endpointId: endpoint._id,
+      lane: "review" as const,
+      onComplete: internal.reviewPipeline.stageSettled,
+      context: { workflowId, event },
+    };
+    const scheduled =
+      stage.kind === "part"
+        ? enqueueLaneAction(ctx, { ...item, stage: "review_part", fn: internal.reviewPipeline.reviewPart, args: { reviewId, partIndex: stage.partIndex, plan } })
+        : stage.kind === "side_pass"
+          ? enqueueLaneAction(ctx, { ...item, stage: stage.pass, fn: internal.reviewPipeline.sidePass, args: { reviewId, kind: stage.pass, plan } })
+          : enqueueLaneAction(ctx, { ...item, stage: "critique", fn: internal.reviewPipeline.critique, args: { reviewId, plan } });
+    return { enqueued: true, workId: scheduled.workId, event };
+  },
+});
+
+/** `onComplete` of a stage item (forwarded by `llm:completionSettled`): hands its result to the waiting workflow. */
+export const stageSettled = internalMutation({
+  args: vOnCompleteArgs,
+  handler: (ctx, { context, result }) => {
+    const { workflowId, event } = (context ?? {}) as { workflowId?: string; event?: string };
+    if (typeof workflowId !== "string" || typeof event !== "string") return null;
+    try {
+      // False when the workflow is no longer running (a superseded review was canceled): nothing waits for it.
+      workflow.sendEvent(ctx, workflowId, event, result);
+    } catch (error) {
+      console.error(`prunae: ${event} of workflow ${workflowId} not delivered: ${describe(error)}`);
+    }
+    return null;
+  },
+});
+
+/** The workflow stopped waiting for a stage (its wait timed out): the queued or running item is cancelled. */
+export const cancelStage = internalMutation({
+  args: { workId: v.string() },
+  handler: (ctx, { workId }) => cancelLaneItem(ctx, workId),
+});
+
+/** Beyond the review's own budget, how long a stage may wait for a review-lane slot before the workflow gives up on it. */
+const STAGE_WAIT_GRACE_MS = 10 * 60_000;
+
+/**
+ * Runs one LLM stage on the review lane and returns its action's result: enqueue (a mutation step), then wait for the
+ * settle event. A failed or cancelled item rejects, as a failed step would. `direct` runs it as a plain action step
+ * when it cannot be enqueued (no enabled endpoint: the stage fails on its own, with the setup error).
+ */
+async function runLaneStage<R>(
+  step: WorkflowStep,
+  reviewId: Id<"reviews">,
+  stage: LaneStage,
+  plan: ReviewBudgetPlan,
+  direct: () => Promise<R>,
+): Promise<R> {
+  const label = laneStageLabel(stage);
+  const ticket = await step.runMutation(
+    internal.reviewPipeline.enqueueStage,
+    { reviewId, workflowId: step.workflowId, stage, plan },
+    { name: `enqueue-${label}` },
+  );
+  if (!ticket.enqueued) return direct();
+  let result: WorkResult;
+  try {
+    result = await step.waitForEvent<WorkResult>(ticket.event, { timeoutMs: plan.timeBudgetMs + STAGE_WAIT_GRACE_MS, name: label });
+  } catch (error) {
+    await step.runMutation(internal.reviewPipeline.cancelStage, { workId: ticket.workId }, { name: `cancel-${label}` });
+    throw error;
+  }
+  if (result.kind === "success") return result.returnValue as R;
+  throw new Error(result.kind === "failed" ? result.error : `${label} was canceled`);
+}
+
 export const runReview = workflow.define({
   args: { reviewId: v.id("reviews") },
   handler: async (step, { reviewId }): Promise<ReviewWorkflowResult> => {
@@ -1497,11 +1612,14 @@ export const runReview = workflow.define({
     // Stage 2: every part and side pass in one parallel batch.
     const { plan } = prepared;
     const partSteps = prepared.parts.map((part) =>
-      step.runAction(internal.reviewPipeline.reviewPart, { reviewId, partIndex: part.partIndex, plan }, { name: `part-${part.partIndex}` }),
+      runLaneStage<PartStepSummary>(step, reviewId, { kind: "part", partIndex: part.partIndex }, plan, () =>
+        step.runAction(internal.reviewPipeline.reviewPart, { reviewId, partIndex: part.partIndex, plan }, { name: `part-${part.partIndex}` }),
+      ),
     );
     const passSteps = prepared.sidePasses.map((kind) =>
-      step
-        .runAction(internal.reviewPipeline.sidePass, { reviewId, kind, plan }, { name: kind })
+      runLaneStage<SidePassStepSummary>(step, reviewId, { kind: "side_pass", pass: kind }, plan, () =>
+        step.runAction(internal.reviewPipeline.sidePass, { reviewId, kind, plan }, { name: kind }),
+      )
         .catch((error: unknown) => ({
           kind,
           status: "left_out" as const,

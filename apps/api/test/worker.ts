@@ -9,13 +9,12 @@ export default createEmberWorker({
   app,
   http,
   auth: {
+    // Test tokens: `user:<sub>|<email>|<name>|<org>`; `org` (the active organization claim) only when non-empty.
     verify: (token) => {
       if (!token.startsWith("user:")) return null;
-      const [subject, email, name] = token.slice(5).split("|");
-      return {
-        subject: subject!,
-        ...(email || name ? { claims: { ...(email ? { email } : {}), ...(name ? { name } : {}) } } : {}),
-      };
+      const [subject, email, name, org] = token.slice(5).split("|");
+      const claims = { ...(email ? { email } : {}), ...(name ? { name } : {}), ...(org ? { org } : {}) };
+      return { subject: subject!, ...(Object.keys(claims).length > 0 ? { claims } : {}) };
     },
   },
   scheduler: { maxAttempts: 3, backoffBaseMs: 20, backoffMaxMs: 100 },

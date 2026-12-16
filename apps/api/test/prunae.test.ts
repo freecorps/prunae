@@ -8,7 +8,7 @@ const WEBHOOK_SECRET = "whsec_test_prunae";
 async function rpc(kind: "query" | "mutation", fn: string, args: unknown, shard = "org:freecorps") {
   const res = await SELF.fetch(`${BASE}/api/${kind}`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor" },
+    headers: { "content-type": "application/json", authorization: `Bearer user:heitor|heitor@freecorps.com.br|Heitor|${shard.replace(/^org:/, "")}` },
     body: JSON.stringify({ fn, args, shard }),
   });
   return { status: res.status, body: (await res.json()) as any };

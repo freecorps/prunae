@@ -1,0 +1,19 @@
+// The Prunae dashboard on Cloudflare Workers (static assets + the same-origin proxy in index.ts). Fill PRUNAE_API_URL
+// (and the service binding) for your account before deploying: the values below are placeholders.
+{
+  "name": "prunae-web",
+  "main": "index.ts",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/ws", "/webhooks/*", "/mcp", "/badges/*", "/traces/*", "/health", "/status"],
+  },
+  "vars": {
+    "PRUNAE_API_URL": "https://api.prunae.example",
+  },
+  // Preferred: call the API Worker directly (uncomment with your environment's Worker name).
+  // "services": [{ "binding": "API", "service": "ember-prunae-prod" }],
+  "observability": { "enabled": true },
+}

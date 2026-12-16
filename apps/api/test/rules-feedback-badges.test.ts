@@ -10,7 +10,11 @@ import { setReviewRuntime } from "../src/review/runtime.ts";
 const BASE = "http://prunae.test";
 const WEBHOOK_SECRET = "whsec_test_prunae";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
-const USER = { authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor", "content-type": "application/json" };
+/** A signed-in member of `shard`'s organization (test tokens: `user:<sub>|<email>|<name>|<org>`). */
+const userOf = (shard: string) => ({
+  authorization: `Bearer user:heitor|heitor@freecorps.com.br|Heitor|${shard.replace(/^org:/, "")}`,
+  "content-type": "application/json",
+});
 const MODEL = "deepseek-v4.1-flash";
 
 let deliverySeq = 0;
@@ -31,7 +35,7 @@ async function deliver(event: string, payload: unknown) {
 }
 
 async function call(kind: "query" | "mutation", fn: string, args: unknown, shard: string) {
-  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: USER, body: JSON.stringify({ fn, args, shard }) });
+  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: userOf(shard), body: JSON.stringify({ fn, args, shard }) });
   return { status: res.status, body: (await res.json()) as any };
 }
 
@@ -410,9 +414,13 @@ describe("GET /traces/:reviewId", () => {
     const noTrace = await seedReview(shard, repoIds.svc!);
 
     expect((await SELF.fetch(`${BASE}/traces/${reviewId}?org=traceco`)).status).toBe(401);
-    const auth = { authorization: USER.authorization };
-    expect((await SELF.fetch(`${BASE}/traces/${reviewId}`, { headers: auth })).status).toBe(400);
-    expect((await SELF.fetch(`${BASE}/traces/${reviewId}?org=${encodeURIComponent("bad shard!")}`, { headers: auth })).status).toBe(400);
+    const auth = { authorization: userOf(shard).authorization };
+    // No org named: the caller's active organization (its `org` claim).
+    const implicit = await SELF.fetch(`${BASE}/traces/${reviewId}`, { headers: auth });
+    expect(implicit.status).toBe(200);
+    await implicit.arrayBuffer();
+    // Naming any other organization (or a malformed one) is forbidden, never a lookup elsewhere.
+    expect((await SELF.fetch(`${BASE}/traces/${reviewId}?org=${encodeURIComponent("bad shard!")}`, { headers: auth })).status).toBe(403);
     expect((await SELF.fetch(`${BASE}/traces/${noTrace}?org=traceco`, { headers: auth })).status).toBe(404);
     expect((await SELF.fetch(`${BASE}/traces/not-an-id?org=traceco`, { headers: auth })).status).toBe(404);
 

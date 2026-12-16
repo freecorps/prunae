@@ -1,5 +1,6 @@
-import { v } from "@freecorps/ember-server";
-import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+import { EmberError, v } from "@freecorps/ember-server";
+import { internal } from "./_generated/api";
+import { action, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 
 /**
  * Global directory (`global:main`): maps GitHub App installations & repositories to org shards.
@@ -121,12 +122,72 @@ export const syncInstallation = internalMutation({
     repositories: v.array(vRepoRef),
   },
   handler: (ctx, { repositories, ...installation }) => {
-    const orgShardKey = orgShardKeyForLogin(installation.accountLogin);
+    const existing = ctx.db
+      .query("installations")
+      .withIndex("by_installation_id", (q) => q.eq("githubInstallationId", installation.githubInstallationId))
+      .first();
+    const orgShardKey = existing?.orgShardKey ?? orgShardKeyForLogin(installation.accountLogin);
     putInstallation(ctx, { ...installation, orgShardKey });
     for (const repo of repositories) {
       putRepoRoute(ctx, { ...repo, githubInstallationId: installation.githubInstallationId, orgShardKey });
     }
     return { orgShardKey, routed: repositories.length };
+  },
+});
+
+/**
+ * Re-binds a GitHub App installation (and all of its repository routes) from its default GitHub-login shard key to a
+ * Better Auth organization shard key (`org:<organizationId>`). Refuses if already bound to a different org.
+ */
+export const bindInstallationOrg = internalMutation({
+  args: { githubInstallationId: v.number(), orgShardKey: v.string() },
+  handler: (ctx, { githubInstallationId, orgShardKey }) => {
+    const existing = ctx.db
+      .query("installations")
+      .withIndex("by_installation_id", (q) => q.eq("githubInstallationId", githubInstallationId))
+      .first();
+    if (!existing) throw new EmberError("NotFound", "GitHub App installation not found");
+    const defaultKey = orgShardKeyForLogin(existing.accountLogin);
+    if (existing.orgShardKey !== defaultKey && existing.orgShardKey !== orgShardKey) {
+      throw new EmberError("Forbidden", "GitHub App installation is already linked to another organization");
+    }
+    ctx.db.patch(existing._id, { orgShardKey, updatedAt: ctx.now });
+    const routes = ctx.db
+      .query("repoDirectory")
+      .withIndex("by_installation_id", (q) => q.eq("githubInstallationId", githubInstallationId))
+      .collect();
+    for (const route of routes) {
+      ctx.db.patch(route._id, { orgShardKey, updatedAt: ctx.now });
+    }
+    return {
+      orgShardKey,
+      accountLogin: existing.accountLogin,
+      repositories: routes.map((r) => ({ githubRepoId: r.githubRepoId, fullName: r.fullName })),
+    };
+  },
+});
+
+/**
+ * Links an installed GitHub App (`?installation_id=...` after GitHub's setup redirect) to the caller's active Better
+ * Auth organization so webhooks and dashboard queries target the exact same `org:<claims.org>` shard.
+ */
+export const linkToActiveOrg = action({
+  args: { githubInstallationId: v.number() },
+  handler: async (ctx, { githubInstallationId }) => {
+    const identity = await ctx.auth.require();
+    const orgId = typeof identity.claims?.org === "string" ? identity.claims.org.trim() : "";
+    if (!orgId) {
+      throw new EmberError("Forbidden", "Select or create an organization before linking a GitHub App installation");
+    }
+    const bound = await ctx
+      .onShard("global:main")
+      .runMutation(internal.installations.bindInstallationOrg, { githubInstallationId, orgShardKey: orgId });
+    if (bound.repositories.length > 0) {
+      await ctx
+        .onShard(`org:${orgId}`)
+        .runMutation(internal.repos.syncInstalled, { repositories: bound.repositories });
+    }
+    return { orgShardKey: bound.orgShardKey, accountLogin: bound.accountLogin, repositoriesSynced: bound.repositories.length };
   },
 });
 

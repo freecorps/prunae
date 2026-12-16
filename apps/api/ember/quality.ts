@@ -41,7 +41,7 @@ import {
 } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, components, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { action, components, fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { enqueueLaneAction, estimateCallCost, resolveApiKey, scheduleCompletion } from "./llm";
 import { auditLog, ruleStatus } from "./rules";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
@@ -387,6 +387,7 @@ function scheduleRuleRewrite(ctx: MutationCtx, repo: Doc<"repositories">, ruleId
 
 /** Records peer issues of a PR (bot / human comments, post-merge bugfix hunks). */
 export const recordPeerComments = mutation({
+  shard: { org: fromAuth("org") },
   args: { repoId: v.id("repositories"), prNumber: v.number(), comments: v.array(vPeerCommentInput) },
   handler: (ctx, { repoId, prNumber, comments }) => recordComments(ctx, repoId, prNumber, comments),
 });
@@ -399,6 +400,7 @@ export const recordCollectedPeerComments = internalMutation({
 
 /** Scores a PR's recorded peer issues against Prunae's findings now; misses become pending rule proposals. */
 export const evaluatePeerRecall = mutation({
+  shard: { org: fromAuth("org") },
   args: { repoId: v.id("repositories"), prNumber: v.number() },
   handler: (ctx, { repoId, prNumber }): PeerRecallOutcome => evaluatePullRequest(ctx, repoId, prNumber),
 });
@@ -499,6 +501,7 @@ function sourceLabel(source: string, kind: "bot" | "human" | "bugfix"): string {
 
 /** The dashboard's peer-recall report over the 30 days before the latest evaluation; `null` before any. */
 export const listPeerRecall = query({
+  shard: { org: fromAuth("org") },
   args: { repoId: v.optional(v.id("repositories")) },
   handler: (ctx, { repoId }) => peerRecallReport(ctx, repoId),
 });
@@ -660,6 +663,7 @@ export const recordFixture = internalMutation({
  * snapshots and the labelled ground-truth findings, every text redacted. Returns the metadata row.
  */
 export const archiveFixture = action({
+  shard: { org: fromAuth("org") },
   args: {
     name: v.optional(v.string()),
     repoFullName: v.string(),
@@ -734,6 +738,7 @@ function fixtureView(f: Doc<"backtestFixtures">) {
 
 /** The org's archived fixtures, newest first. */
 export const listFixtures = query({
+  shard: { org: fromAuth("org") },
   args: {},
   handler: (ctx) => ctx.db.query("backtestFixtures").withIndex("by_created").order("desc").take(500).map(fixtureView),
 });
@@ -752,6 +757,7 @@ function cleanConfig(config: BacktestArmConfig, arm: "A" | "B"): BacktestArmConf
  * means every archived fixture, newest first, up to `MAX_FIXTURES_PER_RUN`). Returns the run id.
  */
 export const startBacktest = mutation({
+  shard: { org: fromAuth("org") },
   args: { configA: vBacktestConfig, configB: vBacktestConfig, fixtureKeys: v.array(v.string()), name: v.optional(v.string()) },
   handler: (ctx, args): Id<"backtestRuns"> => {
     const configA = cleanConfig(args.configA, "A");
@@ -1162,6 +1168,7 @@ function armView(result: ArmResult | undefined) {
 
 /** Backtest runs of the org, newest first, in the dashboard's `LiveBacktestDoc` shape. */
 export const listBacktests = query({
+  shard: { org: fromAuth("org") },
   args: {},
   handler: (ctx) => {
     const runs = ctx.db.query("backtestRuns").withIndex("by_created").order("desc").take(50);
@@ -1224,6 +1231,7 @@ export const listBacktests = query({
 
 /** One run with its R2 report key and workflow state (tests, tooling). */
 export const getBacktest = query({
+  shard: { org: fromAuth("org") },
   args: { runId: v.id("backtestRuns") },
   handler: (ctx, { runId }) => {
     const run = ctx.db.get(runId);

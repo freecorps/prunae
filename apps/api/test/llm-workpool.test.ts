@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
-const USER = { authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor", "content-type": "application/json" };
+/** A signed-in member of `shard`'s organization (test tokens: `user:<sub>|<email>|<name>|<org>`). */
+const userOf = (shard: string) => ({
+  authorization: `Bearer user:heitor|heitor@freecorps.com.br|Heitor|${shard.replace(/^org:/, "")}`,
+  "content-type": "application/json",
+});
 const LLM_HOST = "https://llm.test/v1";
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -11,7 +15,7 @@ const DAY = 24 * HOUR;
 async function rpc(kind: "query" | "mutation", fn: string, args: unknown, shard: string) {
   const res = await SELF.fetch(`${BASE}/api/${kind}`, {
     method: "POST",
-    headers: USER,
+    headers: userOf(shard),
     body: JSON.stringify({ fn, args, shard }),
   });
   return { status: res.status, body: (await res.json()) as any };
