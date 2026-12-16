@@ -23,7 +23,21 @@ import type { LookupLimits } from "./lookups.ts";
 export type ReviewGitHub = SnapshotSource &
   Pick<GitHubClient, "getPullRequest" | "getPullRequestDiff"> &
   Partial<
-    Pick<GitHubClient, "compareCommits" | "compareCommitsDiff" | "createCheckRun" | "updateCheckRun" | "submitPullRequestReview" | "listPullRequestReviewComments">
+    Pick<
+      GitHubClient,
+      | "compareCommits"
+      | "compareCommitsDiff"
+      | "createCheckRun"
+      | "updateCheckRun"
+      | "submitPullRequestReview"
+      | "listPullRequestReviewComments"
+      // `@prunae` chat and thread verification (Epic 5): replies, reactions, thread resolution.
+      | "createIssueComment"
+      | "replyToReviewComment"
+      | "addReaction"
+      | "listReviewThreads"
+      | "resolveReviewThread"
+    >
   >;
 
 export interface ReviewGitHubRequest {
@@ -57,6 +71,8 @@ export interface ReviewRuntime {
   critiquePolicy?: Partial<CritiquePolicy>;
   /** Inline comments per review before the rest move to the summary (default 15). */
   maxInlineComments?: number;
+  /** Learned rules ranked into each part's Context Pack (default 8). */
+  learnedRulesPerPart?: number;
 }
 
 const REGISTRY = Symbol.for("prunae.review.runtime");

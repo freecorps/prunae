@@ -2,13 +2,19 @@ import { httpRouter } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { httpAction, type ActionCtx } from "./_generated/server";
+import type { ChatHandleResult } from "./chat";
 import type { WebhookEnqueueSkipReason } from "./reviews";
 import { getGitHubAppAuth, GitHubAuthError } from "../src/github/auth.ts";
 import { createInstallationClient, GitHubApiError } from "../src/github/client.ts";
 import { isPrunaeBot, parsePrunaeMention, type PrunaeCommand } from "../src/github/mentions.ts";
+import { badgeFor, renderBadge, type BadgeState } from "../src/badges/svg.ts";
+import type { SnapshotCache } from "../src/context/snapshotCache.ts";
 import { verifyGitHubSignature } from "../src/github/signature.ts";
 
 const http = httpRouter();
+
+/** The R2 bucket type, named through `SnapshotCache` so codegen does not need the Workers types. */
+type Bucket = ConstructorParameters<typeof SnapshotCache>[0]["bucket"];
 
 /** The global directory shard: installations, repository routes, webhook deliveries. */
 const GLOBAL_SHARD = "global:main";
@@ -159,18 +165,19 @@ export type WebhookDispatch =
       reason: ReviewSkipReason;
     }
   | { kind: "pull_request_closed"; orgShardKey: string; prNumber: number; canceled: number }
-  | { kind: "chat"; seam: "chat:handleComment"; status: "deferred"; request: ChatCommentRequest };
+  | ({ kind: "chat"; seam: "chat:handleComment"; request: ChatCommentRequest } & ChatHandleResult);
 
 /**
  * A comment that addresses Prunae: an `@prunae` mention that is not `review`, or a reply in a thread rooted at a
- * Prunae finding. This is the typed hand-off to the PR chat agent (Epic 5, freecorps/prunae#19), which will run on
- * `org:<orgShardKey>` with `@freecorps/ember-agent`.
+ * Prunae finding. Handed to the org shard's chat module (`chat:handleComment`, Epic 5 / freecorps/prunae#19).
  */
 export interface ChatCommentRequest {
   orgShardKey: string;
   githubInstallationId: number;
   repository: { githubRepoId: number; fullName: string };
   prNumber: number;
+  /** The PR title when the payload carries it. */
+  prTitle?: string;
   source: "issue_comment" | "pull_request_review_comment";
   trigger: "mention" | "thread_reply";
   command: PrunaeCommand;
@@ -180,11 +187,12 @@ export interface ChatCommentRequest {
 }
 
 /**
- * Seam for Epic 5 (`chat:handleComment`). Until the chat agent lands, requests are acknowledged and reported back as
- * `deferred` so deliveries stay idempotent and observable.
+ * Dispatches into `org:<orgShardKey>`: `@prunae ignore` (PR muted, or the thread's finding dismissed), reply feedback
+ * on a finding, and the queued answer (chat, or whole-fix verification for a "fixed" reply) on the `llmPool` chat lane.
  */
-async function handleChatComment(_ctx: ActionCtx, request: ChatCommentRequest): Promise<WebhookDispatch> {
-  return { kind: "chat", seam: "chat:handleComment", status: "deferred", request };
+async function handleChatComment(ctx: ActionCtx, request: ChatCommentRequest): Promise<WebhookDispatch> {
+  const result = await ctx.onShard(orgShard(request.orgShardKey)).runMutation(internal.chat.handleComment, request);
+  return { kind: "chat", seam: "chat:handleComment", request, ...result };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -415,11 +423,13 @@ async function onComment(
 
   // issue_comment fires for issues too; only PR conversations matter. Review comments always belong to a PR.
   let prNumber: number | null;
+  let prTitle: string | null = null;
   let pr: PullRequestInfo | null = null;
   if (source === "issue_comment") {
     const issue = obj(payload.issue);
     if (!obj(issue?.pull_request)) return { kind: "ignored", reason: "not_a_pull_request" };
     prNumber = num(issue, "number");
+    prTitle = str(issue, "title");
   } else {
     pr = pullRequestInfo(payload.pull_request);
     prNumber = pr?.number ?? null;
@@ -463,6 +473,7 @@ async function onComment(
     githubInstallationId: route.githubInstallationId,
     repository: { githubRepoId: repo.githubRepoId, fullName: repo.fullName },
     prNumber,
+    ...((pr?.title || prTitle) ? { prTitle: pr?.title || prTitle || "" } : {}),
     source,
     trigger: command ? "mention" : "thread_reply",
     command: command ?? { kind: "chat", instruction: body.trim() },
@@ -495,6 +506,107 @@ http.route({
   path: "/status",
   method: "GET",
   handler: httpAction(async () => json({ ok: true, service: "prunae" })),
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// README badge: GET /badges/<owner>/<repo>.svg (public, edge-cached, zero LLM cost)
+// ---------------------------------------------------------------------------------------------------------------
+
+const BADGE_CACHE_CONTROL = "public, max-age=300";
+
+function svg(body: string, status = 200): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      "content-type": "image/svg+xml; charset=utf-8",
+      "cache-control": BADGE_CACHE_CONTROL,
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+function decodeSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+http.route({
+  pathPrefix: "/badges/",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const url = new URL(request.url);
+    const [ownerSeg, fileSeg, ...rest] = url.pathname.slice("/badges/".length).split("/");
+    const owner = ownerSeg !== undefined ? decodeSegment(ownerSeg) : null;
+    const file = fileSeg !== undefined ? decodeSegment(fileSeg) : null;
+    if (!owner || !file || rest.length > 0 || !file.endsWith(".svg") || file.length <= 4) {
+      return json({ error: "not_found", hint: "GET /badges/<owner>/<repo>.svg" }, 404);
+    }
+    const fullName = `${owner}/${file.slice(0, -4)}`;
+    const coverage = url.searchParams.get("coverage") === "1";
+    let state: BadgeState = "unknown";
+    let files: { reviewed: number; changed: number } | undefined;
+    try {
+      const route = await ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepoRoute, { fullName });
+      if (route) {
+        const status = await ctx.onShard(orgShard(route.orgShardKey)).runQuery(internal.reviews.badgeStatus, { fullName });
+        if (status) {
+          state = status.state;
+          if (coverage && status.filesChanged !== undefined && status.filesReviewed !== undefined) {
+            files = { reviewed: status.filesReviewed, changed: status.filesChanged };
+          }
+        }
+      }
+    } catch (error) {
+      console.warn(`prunae: badge for ${fullName} fell back to unknown: ${error instanceof Error ? error.name : "Error"}`);
+    }
+    return svg(renderBadge(badgeFor(state, fullName, files)));
+  }),
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review traces: GET /traces/<reviewId>?org=<orgShardKey> (signed-in users; the redacted R2 trace JSON)
+// ---------------------------------------------------------------------------------------------------------------
+
+http.route({
+  pathPrefix: "/traces/",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return json({ error: "unauthenticated" }, 401);
+    const url = new URL(request.url);
+    const reviewId = decodeSegment(url.pathname.slice("/traces/".length).replace(/\/+$/, ""));
+    const shardParam = url.searchParams.get("shard") ?? url.searchParams.get("org");
+    if (!reviewId || reviewId.includes("/") || !shardParam) {
+      return json({ error: "bad_request", hint: "GET /traces/<reviewId>?org=<orgShardKey>" }, 400);
+    }
+    const shard = shardParam.startsWith("org:") ? shardParam : orgShard(shardParam);
+    if (shard === GLOBAL_SHARD || !/^org:[A-Za-z0-9._-]{1,100}$/.test(shard)) return json({ error: "bad_request" }, 400);
+
+    let found: { r2TraceKey: string; status: string } | null;
+    try {
+      found = await ctx.onShard(shard).runQuery(internal.reviews.traceKeyOf, { reviewId: reviewId as Id<"reviews"> });
+    } catch {
+      // Not an id of this shard's `reviews` table.
+      found = null;
+    }
+    if (!found) return json({ error: "not_found" }, 404);
+    const bucket = ctx.env.EMBER_FILES as Bucket | undefined;
+    if (!bucket || typeof bucket.get !== "function") return json({ error: "storage_unavailable" }, 503);
+    const object = await bucket.get(found.r2TraceKey);
+    if (!object) return json({ error: "not_found" }, 404);
+    return new Response(object.body, {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "private, no-store",
+        "content-disposition": `attachment; filename="prunae-trace-${reviewId.replace(/[^A-Za-z0-9_-]/g, "")}.json"`,
+        "x-prunae-review-status": found.status,
+      },
+    });
+  }),
 });
 
 http.route({

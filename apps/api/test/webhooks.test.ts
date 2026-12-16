@@ -402,7 +402,8 @@ describe("comment dispatch", () => {
     expect(chat.body.dispatch).toMatchObject({
       kind: "chat",
       seam: "chat:handleComment",
-      status: "deferred",
+      status: "queued",
+      mode: "chat",
       request: {
         orgShardKey: "wayne",
         githubInstallationId: installationId,
@@ -416,6 +417,7 @@ describe("comment dispatch", () => {
 
     const ignore = await deliver("issue_comment", issueComment("@prunae ignore: generated code"));
     expect(ignore.body.dispatch.request.command).toEqual({ kind: "ignore", reason: "generated code" });
+    expect(ignore.body.dispatch).toMatchObject({ status: "pr_ignored", mode: "notice" });
 
     const inCode = await deliver("issue_comment", issueComment("Run `@prunae review` or\n```\n@prunae review\n```"));
     expect(inCode.body.dispatch).toEqual({ kind: "ignored", reason: "no_mention" });
@@ -435,7 +437,7 @@ describe("comment dispatch", () => {
     expect(await rows("org:wayne", "reviews")).toHaveLength(1);
   });
 
-  it("routes replies in a prunae[bot] finding thread to the chat seam", async () => {
+  it("routes replies in a prunae[bot] finding thread to the chat module", async () => {
     await deliver("installation", installationCreated(3002, "Stark", [repo(1201, "Stark/armor")]));
     const opened = await deliver(
       "pull_request",
@@ -479,7 +481,8 @@ describe("comment dispatch", () => {
     });
     expect(reply.body.dispatch).toMatchObject({
       kind: "chat",
-      status: "deferred",
+      status: "queued",
+      mode: "chat",
       request: {
         source: "pull_request_review_comment",
         trigger: "thread_reply",

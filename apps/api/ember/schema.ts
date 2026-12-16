@@ -40,6 +40,25 @@ const vFindingStatus = v.union(
   v.literal("dismissed"),
 );
 
+const vFindingFeedback = v.union(v.literal("helpful"), v.literal("dismiss"));
+
+/** Outcome of a whole-fix thread verification (`src/threads/evidence.ts`). */
+const vFixVerdict = v.union(v.literal("fixed"), v.literal("still_open"), v.literal("unverifiable"));
+
+/**
+ * Governance state of a learned rule. `active` stays the index the pipeline reads; `status` says why a rule is
+ * inactive: a `pending` proposal, a `disabled` rule, or a `rejected` proposal kept for de-duplication and audit.
+ */
+const vRuleStatus = v.union(v.literal("pending"), v.literal("active"), v.literal("disabled"), v.literal("rejected"));
+
+const vChatCitation = v.object({
+  id: v.string(),
+  tool: v.string(),
+  label: v.string(),
+  detail: v.optional(v.string()),
+  href: v.optional(v.string()),
+});
+
 /**
  * Prunae schema:
  * - Global routing tables (`installations`, `repoDirectory`, `webhookDeliveries`) live on `global:main`
@@ -157,7 +176,8 @@ export default defineSchema({
     })
       .index("by_repo_pr", ["repoId", "prNumber"])
       .index("by_repo_sha", ["repoId", "headSha"])
-      .index("by_status", ["status"]),
+      .index("by_status", ["status"])
+      .index("by_started", ["startedAt"]),
 
     reviewParts: defineTable({
       reviewId: v.id("reviews"),
@@ -197,6 +217,13 @@ export default defineSchema({
       githubCommentId: v.optional(v.number()),
       r2EvidenceKey: v.optional(v.string()),
       createdAt: v.number(),
+      /** Latest developer feedback (dashboard, reaction or reply classification). */
+      feedback: v.optional(vFindingFeedback),
+      feedbackReason: v.optional(v.string()),
+      feedbackAt: v.optional(v.number()),
+      /** Latest whole-fix verification of a reply in the finding's thread. */
+      verification: v.optional(vFixVerdict),
+      resolvedAt: v.optional(v.number()),
     })
       .index("by_review", ["reviewId"])
       .index("by_repo_pr", ["repoId", "prNumber"]),
@@ -208,13 +235,76 @@ export default defineSchema({
       rationale: v.optional(v.string()),
       source: v.union(v.literal("manual"), v.literal("feedback"), v.literal("peer-recall")),
       active: v.boolean(),
+      /** Explicit governance state (rows written before it existed derive it from `active`). */
+      status: v.optional(vRuleStatus),
+      /** Where a proposal came from, e.g. `acme/app#12`. */
+      origin: v.optional(v.string()),
+      /** The finding whose feedback proposed this rule. */
+      sourceFindingId: v.optional(v.id("findings")),
       hitCount: v.number(),
       dismissCount: v.number(),
       createdAt: v.number(),
       updatedAt: v.number(),
     })
       .index("by_repo_active", ["repoId", "active"])
-      .index("by_active", ["active"]),
+      .index("by_active", ["active"])
+      .index("by_source_finding", ["sourceFindingId"]),
+
+    /** Per-PR switches set from GitHub (`@prunae ignore`). */
+    pullRequestSettings: defineTable({
+      repoId: v.id("repositories"),
+      prNumber: v.number(),
+      ignored: v.boolean(),
+      ignoredBy: v.optional(v.string()),
+      ignoredReason: v.optional(v.string()),
+      updatedAt: v.number(),
+    }).index("by_repo_pr", ["repoId", "prNumber"]),
+
+    /**
+     * `@prunae` conversations about one pull request: a PR conversation, one inline review thread, or a dashboard
+     * thread. Messages live in `chatMessages`.
+     */
+    chatThreads: defineTable({
+      repoId: v.id("repositories"),
+      repoFullName: v.string(),
+      prNumber: v.number(),
+      prTitle: v.string(),
+      reviewId: v.optional(v.id("reviews")),
+      findingId: v.optional(v.id("findings")),
+      origin: v.union(v.literal("github"), v.literal("dashboard")),
+      githubSource: v.optional(v.union(v.literal("issue_comment"), v.literal("pull_request_review_comment"))),
+      /** Root comment of an inline review thread (replies go under it). */
+      githubRootCommentId: v.optional(v.number()),
+      createdAt: v.number(),
+      updatedAt: v.number(),
+    })
+      .index("by_repo_pr", ["repoId", "prNumber"])
+      .index("by_updated", ["updatedAt"]),
+
+    chatMessages: defineTable({
+      threadId: v.id("chatThreads"),
+      role: v.union(v.literal("user"), v.literal("assistant")),
+      /** `chat`: an answer; `verification`: a whole-fix check; `notice`: a fixed acknowledgement (ignore, errors). */
+      kind: v.union(v.literal("chat"), v.literal("verification"), v.literal("notice")),
+      text: v.string(),
+      status: v.union(v.literal("streaming"), v.literal("done"), v.literal("error")),
+      author: v.optional(v.string()),
+      /** The GitHub comment this message came from (user) or was posted as (assistant). */
+      githubCommentId: v.optional(v.number()),
+      /** The comment that triggered an assistant message (for 👀 / 🚀 reactions). */
+      triggerCommentId: v.optional(v.number()),
+      reasoning: v.optional(v.string()),
+      reasoningMs: v.optional(v.number()),
+      citations: v.optional(v.array(vChatCitation)),
+      verdict: v.optional(vFixVerdict),
+      /** `llmPool` work item running the answer. */
+      workId: v.optional(v.string()),
+      error: v.optional(v.string()),
+      createdAt: v.number(),
+      completedAt: v.optional(v.number()),
+    })
+      .index("by_thread", ["threadId", "createdAt"])
+      .index("by_github_comment", ["githubCommentId"]),
 
     usageLedger: defineTable({
       endpointId: v.optional(v.id("llmEndpoints")),

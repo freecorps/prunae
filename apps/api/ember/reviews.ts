@@ -31,6 +31,91 @@ export const listByRepo = query({
       .take(50),
 });
 
+/** The org's most recent reviews across every repository (newest `startedAt` first), with the repository name. */
+export const listRecent = query({
+  args: { limit: v.optional(v.number()) },
+  handler: (ctx, { limit }) => {
+    const take = Math.max(1, Math.min(200, Math.floor(limit ?? 50)));
+    const reviews = ctx.db.query("reviews").withIndex("by_started").order("desc").take(take);
+    const names = new Map<Id<"repositories">, string>();
+    return reviews.map((review) => {
+      let repoFullName = names.get(review.repoId);
+      if (repoFullName === undefined) {
+        repoFullName = ctx.db.get(review.repoId)?.fullName ?? "";
+        names.set(review.repoId, repoFullName);
+      }
+      return { ...review, repoFullName };
+    });
+  },
+});
+
+export type BadgeState = "approved" | "changes_requested" | "partial" | "reviewed" | "reviewing" | "ready";
+
+/**
+ * What the README badge shows for a repository: the verdict of its most recent completed review, `reviewing` while
+ * one is in flight and nothing has completed yet, `ready` when Prunae is installed but has not reviewed anything.
+ */
+export const badgeStatus = internalQuery({
+  args: { fullName: v.string() },
+  handler: (ctx, { fullName }) => {
+    const repo = ctx.db
+      .query("repositories")
+      .withIndex("by_full_name", (q) => q.eq("fullName", fullName.toLowerCase()))
+      .first();
+    if (!repo || !repo.enabled) return null;
+    const reviews = ctx.db
+      .query("reviews")
+      .withIndex("by_repo_pr", (q) => q.eq("repoId", repo._id))
+      .collect();
+    const completed = reviews
+      .filter((r) => r.status === "completed" && r.verdict !== undefined)
+      .sort((a, b) => (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt))[0];
+    const active = reviews.some((r) => ACTIVE_REVIEW_STATUSES.includes(r.status));
+    const state: BadgeState = completed
+      ? completed.verdict === "approve"
+        ? "approved"
+        : completed.verdict === "request_changes"
+          ? "changes_requested"
+          : completed.verdict === "partial"
+            ? "partial"
+            : "reviewed"
+      : active
+        ? "reviewing"
+        : "ready";
+    return {
+      state,
+      reviews: reviews.length,
+      ...(completed
+        ? {
+            prNumber: completed.prNumber,
+            filesReviewed: completed.filesReviewed,
+            filesChanged: completed.filesChanged,
+            completedAt: completed.completedAt ?? completed.startedAt,
+          }
+        : {}),
+    };
+  },
+});
+
+/** The R2 key of a review's redacted trace (`r2TraceKey`), or `null`. */
+export const traceKeyOf = internalQuery({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    const review = ctx.db.get(reviewId);
+    return review?.r2TraceKey ? { r2TraceKey: review.r2TraceKey, status: review.status } : null;
+  },
+});
+
+/** Whether `@prunae ignore` muted automatic reviews of a PR. */
+export function isPullRequestIgnored(ctx: Pick<MutationCtx, "db">, repoId: Id<"repositories">, prNumber: number): boolean {
+  return (
+    ctx.db
+      .query("pullRequestSettings")
+      .withIndex("by_repo_pr", (q) => q.eq("repoId", repoId).eq("prNumber", prNumber))
+      .first()?.ignored === true
+  );
+}
+
 export const get = query({
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) => {
@@ -126,7 +211,7 @@ export const enqueue = mutation({
   handler: (ctx, args) => startReview(ctx, args),
 });
 
-export type WebhookEnqueueSkipReason = "repo_disabled" | "auto_review_off" | "duplicate_head_sha";
+export type WebhookEnqueueSkipReason = "repo_disabled" | "auto_review_off" | "duplicate_head_sha" | "pr_ignored";
 
 export type WebhookEnqueueResult =
   | {
@@ -147,7 +232,8 @@ export type WebhookEnqueueResult =
  * - the repository must be enabled;
  * - automatic triggers (`opened` / `synchronize`) need `autoReview` and skip a `(repoId, headSha)` that already has
  *   an active, completed or failed review (a re-sent event never retries a failed review on its own);
- * - `mention` (an explicit `@prunae review`) ignores `autoReview` and only skips while a review is still active.
+ * - `mention` (an explicit `@prunae review`) ignores `autoReview` and only skips while a review is still active;
+ * - automatic triggers skip a PR muted with `@prunae ignore` (`pullRequestSettings.ignored`).
  *
  * On `synchronize` (new commits pushed) the PR's still-active reviews of older heads are superseded: their workflows
  * are canceled and the rows marked `canceled`. The new review records the most recent completed review of the PR
@@ -183,6 +269,8 @@ export const enqueueFromWebhook = internalMutation({
     const automatic = pr.trigger === "opened" || pr.trigger === "synchronize";
     const autoReview = existing?.autoReview ?? true;
     if (automatic && !autoReview) return { status: "skipped", reason: "auto_review_off", repoId };
+    // `@prunae ignore` mutes automatic rounds of this PR; an explicit `@prunae review` still runs.
+    if (automatic && isPullRequestIgnored(ctx, repoId, pr.prNumber)) return { status: "skipped", reason: "pr_ignored", repoId };
 
     const sameHead = ctx.db
       .query("reviews")

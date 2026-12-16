@@ -41,6 +41,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { components, internalAction, type ActionCtx } from "./_generated/server";
 import { estimateCallCost, resolveApiKey } from "./llm";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
+import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
@@ -102,6 +103,8 @@ const GLOBAL_SHARD = "global:main";
 /** The R2 bucket type, named through `putJson` so codegen does not need the Workers types. */
 type Bucket = Parameters<typeof putJson>[0];
 const SIDE_PASSES: readonly SidePassKind[] = ["system_pass", "security_pass"];
+/** Learned rules ranked into each part's Context Pack. */
+const DEFAULT_RULES_PER_PART = 8;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Step payloads (journaled: keep them small)
@@ -194,7 +197,7 @@ interface PrepareRecord {
   /** Files kept for review (every finding must anchor to one of these). */
   reviewedPaths: string[];
   excluded: { path: string; reason: string; detail?: string }[];
-  parts: { partIndex: number; files: string[]; estimatedTokens: number; context: ContextPackSummary }[];
+  parts: { partIndex: number; files: string[]; estimatedTokens: number; context: ContextPackSummary; learnedRules?: string[] }[];
   plan: ReviewBudgetPlan;
   sidePasses: SidePassKind[];
   checkRun: { id?: number; error?: string };
@@ -486,9 +489,20 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     source: r.source,
     active: r.active,
     hitCount: r.hitCount,
+    dismissCount: r.dismissCount,
   }));
+  // Learned rules per part: only the top-K relevant ones (path scope + BM25 over the part's diff + keep rate).
+  const partRules = parts.map((part) =>
+    selectRelevantRules(learnedRules, {
+      paths: [...new Set(part.files.map((f) => f.path))],
+      text: renderReviewPart(part),
+      repoId: repo._id,
+      topK: runtime.learnedRulesPerPart ?? DEFAULT_RULES_PER_PART,
+    }),
+  );
+  const appliedRuleIds = [...new Set(partRules.flatMap((rules) => rules.map((r) => r.id)))];
   const packs = await Promise.all(
-    parts.map(async (part) => {
+    parts.map(async (part, i) => {
       const built = await withTimeout(
         buildContextPack({
           cache,
@@ -496,7 +510,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
           baseSha: diffBaseSha,
           part,
           touchedPaths: reviewedPaths,
-          learnedRules,
+          learnedRules: partRules[i] ?? [],
           repoId: repo._id,
           ...(runtime.contextPackTokens !== undefined ? { maxTokens: runtime.contextPackTokens } : {}),
         }),
@@ -593,6 +607,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
       files: [...new Set(part.files.map((f) => f.path))],
       estimatedTokens: part.estimatedTokens,
       context: packs[i]?.summary ?? { ok: false, tokens: 0, timedOut: false },
+      learnedRules: (partRules[i] ?? []).map((r) => r.id),
     })),
     plan,
     sidePasses,
@@ -600,6 +615,13 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     warnings,
   };
   await putJson(bucket, prepareTraceKey(org, reviewId), record);
+  if (appliedRuleIds.length > 0) {
+    try {
+      await ctx.runMutation(internal.rules.recordHits, { ruleIds: appliedRuleIds });
+    } catch (error) {
+      warnings.push(`learned-rule hits not counted: ${describe(error)}`);
+    }
+  }
 
   await ctx.runMutation(internal.reviews.recordPrepared, {
     reviewId,

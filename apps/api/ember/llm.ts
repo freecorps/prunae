@@ -24,7 +24,7 @@
  * The pool is per org shard (Ember workpools are per shard); its cap follows the endpoint being scheduled, so an org
  * with several endpoints shares one governor sized by the most recently scheduled endpoint.
  */
-import { createFunctionHandle, EmberError, v, type FunctionHandle, type Infer } from "@freecorps/ember-server";
+import { createFunctionHandle, EmberError, v, type FunctionHandle, type FunctionReference, type Infer } from "@freecorps/ember-server";
 import { vOnCompleteArgs, Workpool, type OnCompleteArgs, type OnCompleteRef, type WorkResult } from "@freecorps/ember-workpool";
 import { estimateUsage, type ModelPricing } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
@@ -35,6 +35,7 @@ import { streamLlm, type LlmRequest } from "../src/llm/client.ts";
 import { isLlmError, LlmError, type LlmErrorCategory } from "../src/llm/errors.ts";
 import { creditMultiplier, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { LlmFinishReason, LlmToolCall, ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
+import { getReviewRuntime } from "../src/review/runtime.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Lanes
@@ -373,6 +374,57 @@ function enqueueCompletion(ctx: MutationCtx, args: ExecuteArgs): ScheduledComple
   return { workId, requestId: args.requestId, lane: args.lane, priority, poolCap };
 }
 
+/** An internal action enqueued on `llmPool` as one lane item (it makes its own LLM calls). */
+type LaneActionRef = FunctionReference<"action", "internal">;
+
+export interface LaneActionInput<F extends LaneActionRef> {
+  endpointId: Id<"llmEndpoints">;
+  /** Usage-ledger stage of the calls the action makes (`chat`, `thread_reply`, …). */
+  stage: string;
+  /** Defaults to the stage's lane (`STAGE_LANE`). */
+  lane?: LlmLane;
+  fn: F;
+  args: F["_args"];
+  requestId?: string;
+  /** Receives the action's final result (success or failure) once. */
+  onComplete?: OnCompleteRef;
+  context?: unknown;
+}
+
+/**
+ * Enqueues an action that runs several LLM calls (a chat answer, a thread verification) as **one** item of a lane:
+ * same priority, same headroom governor and settle bookkeeping as `scheduleCompletion`, so a chat agent holds exactly
+ * one chat slot for its whole run. The action records its own usage rows.
+ */
+export function enqueueLaneAction<F extends LaneActionRef>(ctx: MutationCtx, input: LaneActionInput<F>): ScheduledCompletion {
+  const endpoint = ctx.db.get(input.endpointId);
+  if (!endpoint) throw new EmberError("NotFound", "LLM endpoint not found");
+  if (!endpoint.enabled) throw new EmberError("ValidationError", `LLM endpoint "${endpoint.name}" is disabled`);
+  const lane = input.lane ?? laneForStage(input.stage);
+  const requestId =
+    input.requestId ?? `lane_${ctx.now.toString(36)}_${Math.floor(ctx.random() * 2 ** 48).toString(36)}`;
+  const caps = laneCaps(endpoint);
+  const stats = llmPool.stats(ctx);
+  const idle = stats.running === 0 && stats.pending === 0;
+  const poolCap = nextPoolCap(stats.maxParallelism, caps, lane === "chat" ? "enqueue_chat" : "enqueue_low", idle);
+  const priority = LANE_PRIORITY[lane];
+  const context: SettleContext = {
+    requestId,
+    endpointId: input.endpointId,
+    lane,
+    stage: input.stage,
+    ...(input.onComplete !== undefined ? { notify: createFunctionHandle(input.onComplete) } : {}),
+    ...(input.context !== undefined ? { notifyContext: input.context } : {}),
+  };
+  const workId = poolWithCap(poolCap).enqueueAction(ctx, input.fn, input.args, {
+    priority,
+    onComplete: internal.llm.completionSettled,
+    context,
+    retry: false,
+  });
+  return { workId, requestId, lane, priority, poolCap };
+}
+
 export interface ScheduleCompletionInput {
   endpointId: Id<"llmEndpoints">;
   stage: string;
@@ -506,7 +558,12 @@ export const executeCompletion = internalAction({
     let completed;
     try {
       const apiKey = resolveApiKey(ctx.env, endpoint.secretRef);
-      completed = await streamLlm({ endpoint: endpointConfig(endpoint, apiKey) }, toLlmRequest(args.request));
+      // Tests (and future service-binding transports) inject the transport through the review runtime.
+      const transport = getReviewRuntime().llmFetch;
+      completed = await streamLlm(
+        { endpoint: endpointConfig(endpoint, apiKey), ...(transport ? { fetch: transport } : {}) },
+        toLlmRequest(args.request),
+      );
     } catch (error) {
       if (!isLlmError(error)) throw error;
       const decision = retryDecision(error, args);
