@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "vp dev",
     "build": "vp build",
+    "build:hosted": "VITE_ENABLE_LANDING=true vp build",
     "preview": "vp preview",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p worker/tsconfig.json --noEmit",
     "check": "vp check",

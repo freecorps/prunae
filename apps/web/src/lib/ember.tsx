@@ -577,7 +577,7 @@ export function PrunaeEmberProvider({
         error: error instanceof Error ? error.message : "Could not sync GitHub organizations.",
       };
     }
-  }, [activeOrgId, api, client, session?.mode]);
+  }, [activeOrgId, api, client, session]);
 
   // Once per signed-in user session, discover GitHub orgs & installations automatically in the background.
   useEffect(() => {

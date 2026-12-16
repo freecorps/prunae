@@ -28,19 +28,30 @@ const CostsModelsView = lazy(() =>
 // Quality Lab (backtest simulator, scorecards) and the @prunae chat (AI Elements, Streamdown, Shiki) load on demand.
 const QualityView = lazy(() => import("@/views/quality-view").then((module) => ({ default: module.QualityView })));
 const ChatView = lazy(() => import("@/views/chat-view").then((module) => ({ default: module.ChatView })));
+// Hosted marketing landing page: opt-in only via `VITE_ENABLE_LANDING=true`, never fetched by self-hosted builds.
+const LandingView = lazy(() => import("@/views/landing-view").then((module) => ({ default: module.LandingView })));
+
+const DEFAULT_ENABLE_LANDING = import.meta.env.VITE_ENABLE_LANDING === "true";
+
+function isSignInHash(hash: string): boolean {
+  const normalized = hash.replace(/^#\/?/, "").toLowerCase();
+  return normalized === "signin" || normalized === "login";
+}
 
 export interface AppProps {
   /** Auth/Ember provider options (tests inject `fetch`, `initialSession`, `client`). */
   auth?: Omit<PrunaeEmberProviderProps, "children">;
+  /** Show the public landing page to signed-out visitors. Default: `VITE_ENABLE_LANDING === "true"` (off for self-hosters). */
+  enableLanding?: boolean;
 }
 
-export function App({ auth }: AppProps) {
+export function App({ auth, enableLanding = DEFAULT_ENABLE_LANDING }: AppProps) {
   return (
     <MotionConfig reducedMotion="user">
       <ThemeProvider>
         <TooltipProvider delayDuration={400} skipDelayDuration={150}>
           <PrunaeEmberProvider {...auth}>
-            <AuthGate />
+            <AuthGate enableLanding={enableLanding} />
           </PrunaeEmberProvider>
           <ThemedToaster />
         </TooltipProvider>
@@ -54,8 +65,17 @@ function ThemedToaster() {
   return <Toaster position="bottom-right" theme={theme} />;
 }
 
-function AuthGate() {
+function AuthGate({ enableLanding }: { enableLanding: boolean }) {
   const { status } = useSession();
+
+  // Clear any `#/signin` hash once authenticated so a subsequent sign-out returns to the landing page.
+  useEffect(() => {
+    if (!enableLanding || status !== "signed-in" || typeof window === "undefined") return;
+    if (isSignInHash(window.location.hash)) {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    }
+  }, [enableLanding, status]);
+
   return (
     <AnimatePresence mode="wait" initial={false}>
       <motion.div
@@ -68,7 +88,7 @@ function AuthGate() {
         {status === "loading" ? (
           <BootScreen />
         ) : status === "signed-out" ? (
-          <SignInView />
+          <SignedOutGate enableLanding={enableLanding} />
         ) : (
           <WorkspaceBoundary>
             <Workspace />
@@ -79,8 +99,80 @@ function AuthGate() {
   );
 }
 
+function SignedOutGate({ enableLanding }: { enableLanding: boolean }) {
+  const [showSignIn, setShowSignIn] = useState(() =>
+    typeof window === "undefined" ? false : isSignInHash(window.location.hash),
+  );
+
+  useEffect(() => {
+    if (!enableLanding || typeof window === "undefined") return;
+    const onHashChange = () => setShowSignIn(isSignInHash(window.location.hash));
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [enableLanding]);
+
+  const showLanding = enableLanding && !showSignIn;
+
+  const openSignIn = () => {
+    if (typeof window !== "undefined") window.location.hash = "#/signin";
+    setShowSignIn(true);
+  };
+
+  const openLanding = () => {
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    }
+    setShowSignIn(false);
+  };
+
+  if (!showLanding) {
+    return <SignInView onBack={enableLanding ? openLanding : undefined} />;
+  }
+
+  return (
+    <LandingBoundary
+      fallback={(reset) => (
+        <SignInView
+          onBack={
+            enableLanding
+              ? () => {
+                  reset();
+                  openLanding();
+                }
+              : undefined
+          }
+        />
+      )}
+    >
+      <Suspense fallback={<BootScreen />}>
+        <LandingView onSignIn={openSignIn} />
+      </Suspense>
+    </LandingBoundary>
+  );
+}
+
 interface BoundaryState {
   error: Error | null;
+}
+
+/** Prevents a failed lazy landing chunk load from blanking the page; falls back cleanly to sign-in with retry. */
+class LandingBoundary extends Component<
+  { children: ReactNode; fallback: (reset: () => void) => ReactNode },
+  BoundaryState
+> {
+  override state: BoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): BoundaryState {
+    return { error };
+  }
+
+  override componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Prunae landing chunk failed to load:", error, info.componentStack);
+  }
+
+  override render() {
+    return this.state.error ? this.props.fallback(() => this.setState({ error: null })) : this.props.children;
+  }
 }
 
 class WorkspaceBoundary extends Component<{ children: ReactNode }, BoundaryState> {

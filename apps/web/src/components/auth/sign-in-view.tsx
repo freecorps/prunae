@@ -1,4 +1,4 @@
-import { ArrowRight, Github, LoaderCircle } from "lucide-react";
+import { ArrowLeft, ArrowRight, Github, LoaderCircle } from "lucide-react";
 import { motion } from "motion/react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { PrunaeMark } from "@/components/brand/prunae-mark";
@@ -31,7 +31,12 @@ function validate(mode: Mode, values: Record<Field, string>): Partial<Record<Fie
  * Centered sign-in card: GitHub OAuth first (most Prunae users arrive from GitHub), email/password below, inline
  * validation after the first submit or blur, and a quiet way into the local preview when no API is attached.
  */
-export function SignInView() {
+export interface SignInViewProps {
+  /** Optional back action shown when the hosted landing page is enabled. */
+  onBack?: () => void;
+}
+
+export function SignInView({ onBack }: SignInViewProps = {}) {
   const { signIn, signUp, backend, previewAvailable } = useSession();
   const [mode, setMode] = useState<Mode>("sign-in");
   const [values, setValues] = useState<Record<Field, string>>({ name: "", email: "", password: "" });
@@ -105,6 +110,21 @@ export function SignInView() {
         transition={{ duration: 0.24, ease: EASE_OUT }}
         className="w-full max-w-[360px]"
       >
+        {onBack ? (
+          <div className="mb-5 flex justify-center">
+            <button
+              type="button"
+              onClick={onBack}
+              className="group inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:text-foreground"
+            >
+              <ArrowLeft
+                className="size-3.5 transition-transform duration-150 ease-out-strong group-hover:-translate-x-0.5"
+                aria-hidden="true"
+              />
+              Back to prunae.dev
+            </button>
+          </div>
+        ) : null}
         <div className="mb-7 flex flex-col items-center gap-4 text-center">
           <PrunaeMark size="lg" />
           <div className="space-y-1">
