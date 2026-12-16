@@ -1,0 +1,621 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildLlmHttpRequest,
+  classifyHttpError,
+  createLlmClient,
+  creditMultiplier,
+  honoredReasoningLevels,
+  LlmError,
+  parseRetryAfterMs,
+  parseToolArguments,
+  planConcurrency,
+  redactHeaders,
+  resolveReasoningLevel,
+  SseParser,
+  streamLlm,
+  type FetchLike,
+  type LlmEndpointConfig,
+  type LlmRequest,
+  type LlmStreamDelta,
+} from "../src/llm/index.ts";
+
+// -------------------------------------------------------------------------------------------------
+// Test doubles: SSE responses with scripted timing, and a recording fetch that honors AbortSignal.
+// -------------------------------------------------------------------------------------------------
+
+type Step = string | { delay: number };
+
+interface ScriptedStream {
+  response: Response;
+  readonly cancelled: () => boolean;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function sseStream(steps: Step[], init: { status?: number; headers?: Record<string, string> } = {}): ScriptedStream {
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      void (async () => {
+        for (const step of steps) {
+          if (cancelled) return;
+          if (typeof step === "string") controller.enqueue(encoder.encode(step));
+          else await sleep(step.delay);
+        }
+        if (!cancelled) controller.close();
+      })();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return {
+    response: new Response(body, {
+      status: init.status ?? 200,
+      headers: { "content-type": "text/event-stream", ...(init.headers ?? {}) },
+    }),
+    cancelled: () => cancelled,
+  };
+}
+
+interface RecordedCall {
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, any>;
+  signal: AbortSignal;
+}
+
+function recordingFetch(handler: (call: RecordedCall, index: number) => Response | Promise<Response>) {
+  const calls: RecordedCall[] = [];
+  const fetch: FetchLike = async (url, init) => {
+    const call: RecordedCall = {
+      url,
+      headers: init.headers as Record<string, string>,
+      body: JSON.parse(String(init.body)),
+      signal: init.signal as AbortSignal,
+    };
+    calls.push(call);
+    if (call.signal.aborted) throw call.signal.reason;
+    return handler(call, calls.length - 1);
+  };
+  return { fetch, calls };
+}
+
+/** A fetch that never answers until its signal aborts. */
+function hangUntilAborted(signal: AbortSignal): Promise<Response> {
+  return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+}
+
+const data = (payload: unknown) => `data: ${typeof payload === "string" ? payload : JSON.stringify(payload)}\n\n`;
+const event = (name: string, payload: unknown) => `event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`;
+
+const OPENDESIGN: LlmEndpointConfig = { provider: "opendesign", apiKey: "sk-opendesign-secret-key", plan: "pro" };
+const ANTHROPIC: LlmEndpointConfig = { provider: "anthropic", apiKey: "sk-ant-secret-key-123" };
+
+const baseRequest = (overrides: Partial<LlmRequest> = {}): LlmRequest => ({
+  model: "deepseek-v4.1-flash",
+  messages: [
+    { role: "system", content: "You review pull requests." },
+    { role: "user", content: "Review this diff." },
+  ],
+  reasoningMode: "thinking",
+  ...overrides,
+});
+
+function openAiTextStream(text: string, extra: Step[] = []): Step[] {
+  return [
+    ...extra,
+    data({ id: "c1", model: "m", choices: [{ index: 0, delta: { role: "assistant", content: text } }] }),
+    data({ id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+    data("[DONE]"),
+  ];
+}
+
+// -------------------------------------------------------------------------------------------------
+
+describe("SseParser", () => {
+  it("handles CRLF split across chunks, multi-line data, comments and named events", () => {
+    const parser = new SseParser();
+    const events = [
+      ...parser.push(": keep-alive\r"),
+      ...parser.push("\nevent: delta\r\ndata: line one\r\ndata: line"),
+      ...parser.push(" two\r\n\r"),
+      ...parser.push("\ndata:{\"a\":1}\n\n"),
+      ...parser.push("data: tail-without-blank-line"),
+      ...parser.flush(),
+    ];
+    expect(events).toEqual([
+      { event: "delta", data: "line one\nline two" },
+      { event: "message", data: '{"a":1}' },
+      { event: "message", data: "tail-without-blank-line" },
+    ]);
+  });
+});
+
+describe("OpenAI-compatible streaming", () => {
+  it("assembles text, reasoning, fragmented tool calls and cached/reasoning usage", async () => {
+    const chunks: Step[] = [
+      data({ id: "chatcmpl-1", model: "deepseek-v4.1-flash", choices: [{ index: 0, delta: { role: "assistant" } }] }),
+      data({ choices: [{ index: 0, delta: { reasoning_content: "Check the null " } }] }),
+      data({ choices: [{ index: 0, delta: { reasoning_content: "path." } }] }),
+      data({ choices: [{ index: 0, delta: { content: "Found " } }] }),
+      // One SSE event split mid-JSON across two network chunks, CRLF line endings.
+      'data: {"choices":[{"index":0,"delta":{"content":"two issues."}}]}\r',
+      "\n\r\n",
+      data({
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [{ index: 0, id: "call_a", type: "function", function: { name: "read_file", arguments: "" } }],
+            },
+          },
+        ],
+      }),
+      data({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"pa' } }] } }] }),
+      'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\\":\\"src/a',
+      '.ts\\"}"}}]}}]}\n\n',
+      data({
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [{ index: 1, id: "call_b", type: "function", function: { name: "submit_review", arguments: '{"ok":' } }],
+            },
+          },
+        ],
+      }),
+      data({ choices: [{ index: 0, delta: { tool_calls: [{ index: 1, function: { arguments: "true}" } }] } }] }),
+      data({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
+      data({
+        choices: [],
+        usage: {
+          prompt_tokens: 1200,
+          completion_tokens: 300,
+          prompt_tokens_details: { cached_tokens: 1000 },
+          completion_tokens_details: { reasoning_tokens: 120 },
+        },
+      }),
+      data("[DONE]"),
+    ];
+    const { fetch, calls } = recordingFetch(() => sseStream(chunks).response);
+    const deltas: LlmStreamDelta[] = [];
+    const client = createLlmClient({ endpoint: OPENDESIGN, fetch });
+    const result = await client.stream(
+      baseRequest({
+        tools: [
+          { name: "read_file", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } } } },
+          { name: "submit_review", parameters: { type: "object" } },
+        ],
+        toolChoice: "auto",
+        onDelta: (d) => deltas.push(d),
+      }),
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://amr-link.open-design.ai/v1/chat/completions");
+    expect(calls[0]!.headers.authorization).toBe("Bearer sk-opendesign-secret-key");
+    expect(calls[0]!.body).toMatchObject({
+      model: "deepseek-v4.1-flash",
+      stream: true,
+      stream_options: { include_usage: true },
+      tool_choice: "auto",
+      reasoning_effort: "high",
+    });
+    expect(calls[0]!.body.tools[0]).toEqual({
+      type: "function",
+      function: { name: "read_file", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } } } },
+    });
+
+    expect(result.text).toBe("Found two issues.");
+    expect(result.reasoning).toBe("Check the null path.");
+    expect(result.toolCalls).toEqual([
+      { id: "call_a", name: "read_file", arguments: '{"path":"src/a.ts"}' },
+      { id: "call_b", name: "submit_review", arguments: '{"ok":true}' },
+    ]);
+    expect(parseToolArguments(result.toolCalls[0]!)).toEqual({ path: "src/a.ts" });
+    expect(result.finishReason).toBe("tool_calls");
+    expect(result.usage).toEqual({ inputTokens: 1200, cachedInputTokens: 1000, outputTokens: 300, reasoningTokens: 120 });
+    expect(result.model).toBe("deepseek-v4.1-flash");
+    expect(result.hedged).toBe(false);
+    expect(result.attempts).toBe(1);
+    expect(result.reasoningEffort).toBe("high");
+    expect(deltas.filter((d) => d.type === "text").map((d) => (d as { text: string }).text).join("")).toBe(
+      "Found two issues.",
+    );
+    expect(deltas.some((d) => d.type === "tool_call" && d.name === "submit_review")).toBe(true);
+  });
+
+  it("reads DeepSeek-style prompt_cache_hit_tokens usage", async () => {
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }] }),
+          data({ choices: [], usage: { prompt_tokens: 50, completion_tokens: 5, prompt_cache_hit_tokens: 40 } }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ reasoningMode: "none" }));
+    expect(result.usage).toEqual({ inputTokens: 50, cachedInputTokens: 40, outputTokens: 5, reasoningTokens: 0 });
+  });
+
+  it("fails with a transient error when the stream ends before completing", async () => {
+    const { fetch } = recordingFetch(
+      () => sseStream([data({ choices: [{ index: 0, delta: { content: "partial" } }] })]).response,
+    );
+    const error = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(LlmError);
+    expect((error as LlmError).category).toBe("transient");
+  });
+
+  it("classifies malformed SSE JSON as parse_error", async () => {
+    const { fetch } = recordingFetch(() => sseStream(["data: {not json\n\n"]).response);
+    const error = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest()).catch((e: unknown) => e);
+    expect((error as LlmError).category).toBe("parse_error");
+  });
+});
+
+describe("reasoningMode", () => {
+  it('sends reasoning_effort "none" on OpenDesign and OpenAI-compatible presets for mechanical calls', async () => {
+    for (const endpoint of [
+      OPENDESIGN,
+      { provider: "openai-compatible", baseUrl: "https://llm.example.com/v1/", apiKey: "k" } as LlmEndpointConfig,
+    ]) {
+      const { fetch, calls } = recordingFetch(() => sseStream(openAiTextStream("done")).response);
+      // extraBody cannot sneak thinking back in.
+      const result = await streamLlm(
+        { endpoint, fetch },
+        baseRequest({ reasoningMode: "none", extraBody: { reasoning_effort: "high", top_p: 0.9 } }),
+      );
+      expect(calls[0]!.body.reasoning_effort).toBe("none");
+      expect(calls[0]!.body.top_p).toBe(0.9);
+      expect(result.reasoningEffort).toBe("none");
+    }
+  });
+
+  it("maps thinking requests onto the levels a model honors", () => {
+    expect(honoredReasoningLevels("opendesign", "deepseek-v4.1-flash-eco")).toEqual(["none", "high"]);
+    expect(resolveReasoningLevel(["none", "high"], "thinking", "low")).toBe("high");
+    expect(resolveReasoningLevel(["none", "low", "medium", "high"], "thinking", "medium")).toBe("medium");
+    expect(resolveReasoningLevel(["low", "medium", "high"], "none")).toBe("low");
+    expect(resolveReasoningLevel([], "none")).toBeUndefined();
+    const gpt4 = buildLlmHttpRequest({ provider: "openai", apiKey: "k" }, baseRequest({ model: "gpt-4.1", reasoningMode: "none" }));
+    expect(gpt4.body.reasoning_effort).toBeUndefined();
+    const gpt55 = buildLlmHttpRequest(
+      { provider: "openai", apiKey: "k" },
+      baseRequest({ model: "gpt-5.5", reasoningMode: "thinking", reasoningEffort: "xhigh", maxOutputTokens: 4000 }),
+    );
+    expect(gpt55.body).toMatchObject({ reasoning_effort: "xhigh", max_completion_tokens: 4000 });
+  });
+
+  it("disables Anthropic thinking per model family in none mode, and enables adaptive thinking otherwise", () => {
+    const none = (model: string) => buildLlmHttpRequest(ANTHROPIC, baseRequest({ model, reasoningMode: "none" })).body;
+    expect(none("claude-opus-4-8").thinking).toEqual({ type: "disabled" });
+    expect(none("claude-haiku-4-5").thinking).toEqual({ type: "disabled" });
+    expect(none("claude-sonnet-5-5").thinking).toEqual({ type: "between_tools" });
+    const opus55 = none("claude-opus-5-5");
+    expect(opus55.thinking).toBeUndefined();
+    expect(opus55.output_config).toEqual({ effort: "low" });
+
+    const thinking = buildLlmHttpRequest(
+      ANTHROPIC,
+      baseRequest({ model: "claude-opus-5-5", reasoningMode: "thinking", reasoningEffort: "xhigh" }),
+    ).body;
+    expect(thinking.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    expect(thinking.output_config).toEqual({ effort: "xhigh" });
+
+    const legacy = buildLlmHttpRequest(
+      ANTHROPIC,
+      baseRequest({ model: "claude-haiku-4-5", reasoningMode: "thinking", maxOutputTokens: 2000 }),
+    ).body;
+    expect(legacy.thinking).toEqual({ type: "enabled", budget_tokens: 16_384 });
+    expect(legacy.max_tokens).toBeGreaterThan(16_384);
+  });
+});
+
+describe("Anthropic Messages streaming", () => {
+  it("assembles thinking, text, fragmented tool_use input and normalized usage", async () => {
+    const chunks: Step[] = [
+      event("message_start", {
+        type: "message_start",
+        message: {
+          id: "msg_1",
+          model: "claude-opus-4-8",
+          usage: { input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens: 50, output_tokens: 1 },
+        },
+      }),
+      event("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } }),
+      event("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Look at " } }),
+      event("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "the lock." } }),
+      event("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig-1" } }),
+      event("content_block_stop", { type: "content_block_stop", index: 0 }),
+      event("ping", { type: "ping" }),
+      event("content_block_start", { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } }),
+      event("content_block_delta", { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Race " } }),
+      event("content_block_delta", { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "found." } }),
+      event("content_block_stop", { type: "content_block_stop", index: 1 }),
+      event("content_block_start", {
+        type: "content_block_start",
+        index: 2,
+        content_block: { type: "tool_use", id: "toolu_1", name: "submit_review", input: {} },
+      }),
+      event("content_block_delta", { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "" } }),
+      event("content_block_delta", {
+        type: "content_block_delta",
+        index: 2,
+        delta: { type: "input_json_delta", partial_json: '{"findings":[{"line"' },
+      }),
+      // Split one SSE event across network chunks.
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":":42}]',
+      '}"}}\n\n',
+      event("content_block_stop", { type: "content_block_stop", index: 2 }),
+      event("message_delta", { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 240 } }),
+      event("message_stop", { type: "message_stop" }),
+    ];
+    const { fetch, calls } = recordingFetch(() => sseStream(chunks).response);
+    const result = await streamLlm(
+      { endpoint: ANTHROPIC, fetch },
+      baseRequest({
+        model: "claude-opus-4-8",
+        reasoningMode: "thinking",
+        tools: [{ name: "submit_review", description: "Submit", parameters: { type: "object" } }],
+        toolChoice: "required",
+        messages: [
+          { role: "system", content: "You review pull requests." },
+          { role: "user", content: "Review." },
+          {
+            role: "assistant",
+            content: "",
+            toolCalls: [{ id: "toolu_0", name: "read_file", arguments: '{"path":"a.ts"}' }],
+          },
+          { role: "tool", toolCallId: "toolu_0", content: "file body" },
+        ],
+      }),
+    );
+
+    const call = calls[0]!;
+    expect(call.url).toBe("https://api.anthropic.com/v1/messages");
+    expect(call.headers["x-api-key"]).toBe("sk-ant-secret-key-123");
+    expect(call.headers["anthropic-version"]).toBe("2023-06-01");
+    expect(call.headers.authorization).toBeUndefined();
+    expect(call.body).toMatchObject({
+      model: "claude-opus-4-8",
+      stream: true,
+      system: "You review pull requests.",
+      max_tokens: 32_000,
+      thinking: { type: "adaptive", display: "summarized" },
+      output_config: { effort: "high" },
+      tool_choice: { type: "any" },
+      tools: [{ name: "submit_review", description: "Submit", input_schema: { type: "object" } }],
+    });
+    expect(call.body.messages).toEqual([
+      { role: "user", content: [{ type: "text", text: "Review." }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_0", name: "read_file", input: { path: "a.ts" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_0", content: "file body" }] },
+    ]);
+
+    expect(result.reasoning).toBe("Look at the lock.");
+    expect(result.reasoningSignature).toBe("sig-1");
+    expect(result.text).toBe("Race found.");
+    expect(result.toolCalls).toEqual([{ id: "toolu_1", name: "submit_review", arguments: '{"findings":[{"line":42}]}' }]);
+    expect(result.finishReason).toBe("tool_calls");
+    expect(result.rawFinishReason).toBe("tool_use");
+    expect(result.usage).toEqual({ inputTokens: 1050, cachedInputTokens: 900, outputTokens: 240, reasoningTokens: 0 });
+    expect(result.protocol).toBe("anthropic-messages");
+  });
+
+  it("classifies an in-stream overloaded error as transient and rate limits as concurrency_limit", async () => {
+    for (const [type, category] of [
+      ["overloaded_error", "transient"],
+      ["rate_limit_error", "concurrency_limit"],
+    ] as const) {
+      const { fetch } = recordingFetch(
+        () =>
+          sseStream([
+            event("message_start", { type: "message_start", message: { id: "m", usage: { input_tokens: 1 } } }),
+            event("error", { type: "error", error: { type, message: "busy" } }),
+          ]).response,
+      );
+      const error = await streamLlm({ endpoint: ANTHROPIC, fetch }, baseRequest({ model: "claude-opus-4-8" })).catch(
+        (e: unknown) => e,
+      );
+      expect((error as LlmError).category).toBe(category);
+    }
+  });
+});
+
+describe("stream hedging", () => {
+  it("launches a duplicate when the first event is late; first stream to emit wins and aborts the sibling", async () => {
+    const streams: ScriptedStream[] = [];
+    const { fetch, calls } = recordingFetch((_call, index) => {
+      const stream =
+        index === 0
+          ? sseStream(openAiTextStream("slow primary", [{ delay: 1_000 }]))
+          : sseStream(openAiTextStream("fast hedge"));
+      streams.push(stream);
+      return stream.response;
+    });
+    const started = Date.now();
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ hedgeAfterMs: 30, deadlineMs: 5_000 }));
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.body).toEqual(calls[0]!.body);
+    expect(result.text).toBe("fast hedge");
+    expect(result.hedged).toBe(true);
+    expect(result.winner).toBe("hedge");
+    expect(result.attempts).toBe(2);
+    expect(Date.now() - started).toBeLessThan(800);
+    expect(calls[0]!.signal.aborted).toBe(true);
+    expect(calls[1]!.signal.aborted).toBe(false);
+    await sleep(10);
+    expect(streams[0]!.cancelled()).toBe(true);
+  });
+
+  it("keeps the primary when it emits first even after the hedge was launched", async () => {
+    const { fetch, calls } = recordingFetch((call, index) =>
+      index === 0
+        ? sseStream(openAiTextStream("primary", [{ delay: 60 }])).response
+        : hangUntilAborted(call.signal),
+    );
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ hedgeAfterMs: 20 }));
+    expect(calls).toHaveLength(2);
+    expect(result.text).toBe("primary");
+    expect(result.hedged).toBe(true);
+    expect(result.winner).toBe("primary");
+    expect(calls[1]!.signal.aborted).toBe(true);
+  });
+
+  it("does not hedge when the first event arrives in time", async () => {
+    const { fetch, calls } = recordingFetch(() => sseStream(openAiTextStream("quick")).response);
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ hedgeAfterMs: 200 }));
+    await sleep(250);
+    expect(calls).toHaveLength(1);
+    expect(result.hedged).toBe(false);
+    expect(result.winner).toBe("primary");
+  });
+
+  it("waits for the hedge when the primary fails after the hedge was launched", async () => {
+    const { fetch } = recordingFetch(async (_call, index) => {
+      if (index === 0) {
+        await sleep(60);
+        return new Response("upstream reset", { status: 502 });
+      }
+      return sseStream(openAiTextStream("rescued", [{ delay: 80 }])).response;
+    });
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ hedgeAfterMs: 20 }));
+    expect(result.text).toBe("rescued");
+    expect(result.winner).toBe("hedge");
+  });
+});
+
+describe("deadlines and cancellation", () => {
+  it("aborts with a timeout error when the request hangs past the deadline", async () => {
+    const { fetch, calls } = recordingFetch((call) => hangUntilAborted(call.signal));
+    const started = Date.now();
+    const error = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ deadlineMs: 50 })).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(LlmError);
+    expect((error as LlmError).category).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(calls[0]!.signal.aborted).toBe(true);
+  });
+
+  it("aborts a stream that stalls mid-body and cancels its reader", async () => {
+    const stream = sseStream([
+      data({ choices: [{ index: 0, delta: { content: "start" } }] }),
+      { delay: 2_000 },
+      data("[DONE]"),
+    ]);
+    const { fetch } = recordingFetch(() => stream.response);
+    const error = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ deadlineMs: 80, hedgeAfterMs: 10 })).catch(
+      (e: unknown) => e,
+    );
+    expect((error as LlmError).category).toBe("timeout");
+    await sleep(10);
+    expect(stream.cancelled()).toBe(true);
+  });
+
+  it("does not keep a deadline timer alive after success", async () => {
+    const { fetch } = recordingFetch(() => sseStream(openAiTextStream("fine")).response);
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ deadlineMs: 30 }));
+    await sleep(60); // the deadline passing later must not abort or throw anything
+    expect(result.text).toBe("fine");
+  });
+
+  it("rejects with the caller's abort reason", async () => {
+    const controller = new AbortController();
+    const { fetch, calls } = recordingFetch((call) => hangUntilAborted(call.signal));
+    const pending = streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ signal: controller.signal }));
+    setTimeout(() => controller.abort(new Error("review cancelled")), 20);
+    await expect(pending).rejects.toThrow("review cancelled");
+    expect(calls[0]!.signal.aborted).toBe(true);
+  });
+});
+
+describe("error classification", () => {
+  it("classifies 400 tier_limit_exceeded as concurrency_limit with the reset time, never bad_request", async () => {
+    const body = JSON.stringify({
+      error: {
+        type: "tier_limit_exceeded",
+        message: "Concurrency limit reached for plan Go (10). Try again later.",
+        reset_in_seconds: 7,
+      },
+    });
+    const { fetch } = recordingFetch(() => new Response(body, { status: 400, headers: { "content-type": "application/json" } }));
+    const error = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(LlmError);
+    const llmError = error as LlmError;
+    expect(llmError.category).toBe("concurrency_limit");
+    expect(llmError.status).toBe(400);
+    expect(llmError.retryAfterMs).toBe(7_000);
+    expect(llmError.code).toBe("tier_limit_exceeded");
+    expect(llmError.retryable).toBe(true);
+  });
+
+  it('treats a 400 "concurrency limit" message and 429s as concurrency_limit', () => {
+    expect(classifyHttpError(400, '{"error":{"message":"concurrency limit exceeded, retry in 3s"}}').category).toBe(
+      "concurrency_limit",
+    );
+    expect(classifyHttpError(400, '{"error":{"message":"concurrency limit exceeded, retry in 3s"}}').retryAfterMs).toBe(3_000);
+    const rateLimited = classifyHttpError(429, "slow down", new Headers({ "retry-after": "12" }));
+    expect(rateLimited.category).toBe("concurrency_limit");
+    expect(rateLimited.retryAfterMs).toBe(12_000);
+    const now = Date.parse("2026-12-16T10:00:00Z");
+    expect(
+      classifyHttpError(429, "{}", new Headers({ "anthropic-ratelimit-requests-reset": "2026-12-16T10:00:30Z" }), now)
+        .retryAfterMs,
+    ).toBe(30_000);
+    expect(parseRetryAfterMs(new Headers({ "x-ratelimit-reset-requests": "1m30s" }), "")).toBe(90_000);
+  });
+
+  it("classifies auth, transient, timeout and plain bad requests", () => {
+    expect(classifyHttpError(401, '{"error":{"message":"bad key Bearer sk-abcdefghijkl"}}').category).toBe("auth_error");
+    expect(classifyHttpError(401, '{"error":{"message":"bad key Bearer sk-abcdefghijkl"}}').message).not.toContain(
+      "sk-abcdefghijkl",
+    );
+    expect(classifyHttpError(503, "unavailable").category).toBe("transient");
+    expect(classifyHttpError(529, '{"type":"error","error":{"type":"overloaded_error"}}').category).toBe("transient");
+    expect(classifyHttpError(504, "gateway timeout").category).toBe("timeout");
+    const bad = classifyHttpError(400, '{"error":{"message":"messages: field required","type":"invalid_request_error"}}');
+    expect(bad.category).toBe("bad_request");
+    expect(bad.retryable).toBe(false);
+  });
+});
+
+describe("presets", () => {
+  it("exposes OpenDesign plan concurrency and model credit multipliers", () => {
+    expect(planConcurrency({ provider: "opendesign", plan: "go" })).toBe(10);
+    expect(planConcurrency({ provider: "opendesign", plan: "plus" })).toBe(20);
+    expect(planConcurrency({ provider: "opendesign", plan: "pro" })).toBe(30);
+    expect(planConcurrency({ provider: "opendesign", plan: "Max" })).toBe(50);
+    expect(planConcurrency({ provider: "opendesign", plan: "go", concurrency: 4 })).toBe(4);
+    expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-eco")).toBe(0.27);
+    expect(creditMultiplier("opendesign", "deepseek-v4.1-flash")).toBe(0.5);
+    expect(creditMultiplier("opendesign", "some-other-model")).toBe(1);
+  });
+
+  it("builds Cloudflare URLs and gateway auth, and redacts secrets", () => {
+    const gateway = buildLlmHttpRequest(
+      { provider: "cloudflare-gateway", accountId: "acc", gatewayId: "gw", apiKey: "sk-provider-key", gatewayToken: "cf-token" },
+      baseRequest({ model: "openai/gpt-5.5", reasoningMode: "none" }),
+    );
+    expect(gateway.url).toBe("https://gateway.ai.cloudflare.com/v1/acc/gw/compat/chat/completions");
+    expect(gateway.headers["cf-aig-authorization"]).toBe("Bearer cf-token");
+    expect(gateway.body.reasoning_effort).toBe("none");
+    expect(redactHeaders(gateway.headers)).toMatchObject({
+      authorization: "[redacted]",
+      "cf-aig-authorization": "[redacted]",
+      "content-type": "application/json",
+    });
+
+    const workersAi = buildLlmHttpRequest(
+      { provider: "workers-ai", accountId: "acc", apiKey: "cf" },
+      baseRequest({ model: "@cf/meta/llama-4-scout", reasoningMode: "none" }),
+    );
+    expect(workersAi.url).toBe("https://api.cloudflare.com/client/v4/accounts/acc/ai/v1/chat/completions");
+    expect(workersAi.body.reasoning_effort).toBeUndefined();
+
+    expect(() => buildLlmHttpRequest({ provider: "workers-ai", apiKey: "cf" }, baseRequest())).toThrow(LlmError);
+    expect(() => buildLlmHttpRequest({ provider: "openai-compatible" }, baseRequest())).toThrow(LlmError);
+  });
+});

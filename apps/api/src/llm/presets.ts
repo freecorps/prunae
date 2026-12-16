@@ -1,0 +1,347 @@
+/**
+ * Provider presets: where an endpoint lives, which wire protocol it speaks, which reasoning levels each model
+ * honors, and (for OpenDesign Cloud) plan concurrency caps and per-model credit multipliers.
+ *
+ * Model rules are matched in order with `*` globs. Each field of a model profile comes from the first matching rule
+ * that defines it, so a narrow rule (a multiplier for one model) can sit above a broad rule (levels for a family).
+ */
+import { LlmError } from "./errors.ts";
+import { REASONING_LEVEL_ORDER, type LlmProtocol, type ReasoningLevel, type ReasoningMode } from "./types.ts";
+
+export type ProviderId =
+  | "opendesign"
+  | "openai"
+  | "anthropic"
+  | "cloudflare-gateway"
+  | "workers-ai"
+  | "openai-compatible";
+
+/**
+ * How an Anthropic model is kept from thinking, and how it is asked to think.
+ *
+ * - `disabled`: `thinking: { type: "disabled" }`.
+ * - `between_tools`: `thinking: { type: "between_tools" }` (models that reject `disabled`).
+ * - `lowest_effort`: thinking cannot be turned off on these models; omit `thinking` and send `effort: "low"`, the
+ *   cheapest setting the API accepts.
+ * - `adaptive`: `thinking: { type: "adaptive" }` plus `output_config.effort`.
+ * - `budget`: legacy `thinking: { type: "enabled", budget_tokens }`.
+ */
+export interface AnthropicThinkingProfile {
+  disable: "disabled" | "between_tools" | "lowest_effort";
+  enable: "adaptive" | "budget";
+}
+
+export interface ModelProfile {
+  /** Plan credit multiplier (OpenDesign Cloud); 1 when unset. */
+  creditMultiplier?: number;
+  /** Reasoning levels the model honors. Empty means the model takes no reasoning parameter at all. */
+  reasoningLevels?: readonly ReasoningLevel[];
+  anthropicThinking?: AnthropicThinkingProfile;
+}
+
+export interface ModelRule extends ModelProfile {
+  /** Model id glob, matched case-insensitively; `*` matches any run of characters. */
+  match: string;
+}
+
+export interface PlanInfo {
+  label: string;
+  /** Maximum concurrent in-flight requests allowed by the plan. */
+  concurrency: number;
+}
+
+export interface ProviderPreset {
+  id: ProviderId;
+  label: string;
+  protocol: LlmProtocol;
+  /** Base URL; may contain `{accountId}` / `{gatewayId}` placeholders. Empty when the endpoint must supply one. */
+  baseUrl: string;
+  defaultHeaders: Readonly<Record<string, string>>;
+  /** Field carrying the output-token cap on OpenAI-style bodies. */
+  maxTokensField: "max_tokens" | "max_completion_tokens";
+  /** Whether assistant tool-call turns echo `reasoning_content` back (DeepSeek-style thinking with tools). */
+  echoReasoningContent: boolean;
+  /** Levels assumed for models no rule describes. */
+  defaultReasoningLevels: readonly ReasoningLevel[];
+  defaultMaxOutputTokens: number;
+  models: readonly ModelRule[];
+  plans?: Readonly<Record<string, PlanInfo>>;
+}
+
+export type OpenDesignPlan = "go" | "plus" | "pro" | "max";
+
+export const OPENDESIGN_PLANS: Readonly<Record<OpenDesignPlan, PlanInfo>> = {
+  go: { label: "Go", concurrency: 10 },
+  plus: { label: "Plus", concurrency: 20 },
+  pro: { label: "Pro", concurrency: 30 },
+  max: { label: "Max", concurrency: 50 },
+};
+
+const OPENAI_STYLE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high"];
+const ADAPTIVE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high", "xhigh", "max"];
+
+const ANTHROPIC_MODELS: readonly ModelRule[] = [
+  // Thinking is always on: "none" falls back to the lowest effort the API accepts.
+  { match: "claude-fable-*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "lowest_effort", enable: "adaptive" } },
+  { match: "claude-mythos-*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "lowest_effort", enable: "adaptive" } },
+  { match: "claude-opus-5-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "lowest_effort", enable: "adaptive" } },
+  // Rejects `disabled`; `between_tools` is its thinking-off switch.
+  { match: "claude-sonnet-5-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "between_tools", enable: "adaptive" } },
+  { match: "claude-opus-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
+  { match: "claude-sonnet-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
+  { match: "claude-haiku-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
+  { match: "claude-opus-4-8*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
+  { match: "claude-opus-4-7*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
+  {
+    match: "claude-opus-4-6*",
+    reasoningLevels: ["none", "low", "medium", "high", "max"],
+    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+  },
+  {
+    match: "claude-sonnet-4-6*",
+    reasoningLevels: ["none", "low", "medium", "high", "max"],
+    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+  },
+  // Older models (Haiku 4.5, Sonnet 4.5, …) only know fixed thinking budgets.
+  { match: "claude-*", reasoningLevels: ["none", "low", "medium", "high"], anthropicThinking: { disable: "disabled", enable: "budget" } },
+];
+
+export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
+  opendesign: {
+    id: "opendesign",
+    label: "OpenDesign Cloud",
+    protocol: "openai-chat",
+    baseUrl: "https://amr-link.open-design.ai/v1",
+    defaultHeaders: {},
+    maxTokensField: "max_tokens",
+    echoReasoningContent: true,
+    defaultReasoningLevels: OPENAI_STYLE_LEVELS,
+    defaultMaxOutputTokens: 32_000,
+    models: [
+      { match: "deepseek-v4.1-flash-eco", creditMultiplier: 0.27 },
+      { match: "deepseek-v4.1-flash", creditMultiplier: 0.5 },
+      // DeepSeek is either thinking or not: any thinking request maps to "high".
+      { match: "deepseek-*", reasoningLevels: ["none", "high"] },
+    ],
+    plans: OPENDESIGN_PLANS,
+  },
+  openai: {
+    id: "openai",
+    label: "OpenAI",
+    protocol: "openai-chat",
+    baseUrl: "https://api.openai.com/v1",
+    defaultHeaders: {},
+    maxTokensField: "max_completion_tokens",
+    echoReasoningContent: false,
+    defaultReasoningLevels: ["none", "low", "medium", "high", "xhigh"],
+    defaultMaxOutputTokens: 32_000,
+    models: [
+      { match: "gpt-5", reasoningLevels: ["minimal", "low", "medium", "high"] },
+      { match: "gpt-5-*", reasoningLevels: ["minimal", "low", "medium", "high"] },
+      { match: "gpt-5.*", reasoningLevels: ["none", "low", "medium", "high", "xhigh"] },
+      { match: "o1*", reasoningLevels: ["low", "medium", "high"] },
+      { match: "o3*", reasoningLevels: ["low", "medium", "high"] },
+      { match: "o4*", reasoningLevels: ["low", "medium", "high"] },
+      { match: "gpt-4*", reasoningLevels: [] },
+    ],
+  },
+  anthropic: {
+    id: "anthropic",
+    label: "Anthropic",
+    protocol: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com/v1",
+    defaultHeaders: { "anthropic-version": "2023-06-01" },
+    maxTokensField: "max_tokens",
+    echoReasoningContent: false,
+    defaultReasoningLevels: ["none", "low", "medium", "high"],
+    defaultMaxOutputTokens: 32_000,
+    models: ANTHROPIC_MODELS,
+  },
+  "cloudflare-gateway": {
+    id: "cloudflare-gateway",
+    label: "Cloudflare AI Gateway",
+    protocol: "openai-chat",
+    // Unified OpenAI-compatible endpoint; models are addressed as `<provider>/<model>`.
+    baseUrl: "https://gateway.ai.cloudflare.com/v1/{accountId}/{gatewayId}/compat",
+    defaultHeaders: {},
+    maxTokensField: "max_tokens",
+    echoReasoningContent: false,
+    defaultReasoningLevels: OPENAI_STYLE_LEVELS,
+    defaultMaxOutputTokens: 32_000,
+    models: [
+      { match: "workers-ai/*", reasoningLevels: [] },
+      { match: "openai/gpt-4*", reasoningLevels: [] },
+    ],
+  },
+  "workers-ai": {
+    id: "workers-ai",
+    label: "Workers AI",
+    protocol: "openai-chat",
+    baseUrl: "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1",
+    defaultHeaders: {},
+    maxTokensField: "max_tokens",
+    echoReasoningContent: false,
+    // Most Workers AI models validate inputs strictly, so only send reasoning params to models known to take them.
+    defaultReasoningLevels: [],
+    defaultMaxOutputTokens: 8_192,
+    models: [{ match: "@cf/openai/gpt-oss-*", reasoningLevels: ["low", "medium", "high"] }],
+  },
+  "openai-compatible": {
+    id: "openai-compatible",
+    label: "OpenAI-compatible",
+    protocol: "openai-chat",
+    baseUrl: "",
+    defaultHeaders: {},
+    maxTokensField: "max_tokens",
+    echoReasoningContent: true,
+    defaultReasoningLevels: OPENAI_STYLE_LEVELS,
+    defaultMaxOutputTokens: 32_000,
+    models: [{ match: "deepseek-*", reasoningLevels: ["none", "high"] }],
+  },
+};
+
+/** Connection settings for one configured LLM endpoint (one row of `llmEndpoints`). */
+export interface LlmEndpointConfig {
+  provider: ProviderId;
+  apiKey?: string;
+  /** Overrides the preset base URL (required for `openai-compatible`). */
+  baseUrl?: string;
+  /** Overrides the preset protocol, e.g. an AI Gateway route to the native Anthropic API. */
+  protocol?: LlmProtocol;
+  /** Cloudflare account id for `cloudflare-gateway` / `workers-ai`. */
+  accountId?: string;
+  gatewayId?: string;
+  /** Token for authenticated AI Gateways (`cf-aig-authorization`). */
+  gatewayToken?: string;
+  headers?: Readonly<Record<string, string>>;
+  /** Overrides the honored reasoning levels for every model on this endpoint. */
+  reasoningLevels?: readonly ReasoningLevel[];
+  /** Plan id (e.g. OpenDesign `go` / `plus` / `pro` / `max`). */
+  plan?: string;
+  /** Explicit concurrency cap; wins over the plan. */
+  concurrency?: number;
+}
+
+export function getPreset(id: ProviderId): ProviderPreset {
+  const preset = PROVIDER_PRESETS[id];
+  if (!preset) throw new LlmError("bad_request", `Unknown LLM provider preset "${String(id)}"`);
+  return preset;
+}
+
+const globCache = new Map<string, RegExp>();
+
+export function matchModel(pattern: string, model: string): boolean {
+  let re = globCache.get(pattern);
+  if (!re) {
+    const source = pattern
+      .split("*")
+      .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+      .join(".*");
+    re = new RegExp(`^${source}$`, "i");
+    globCache.set(pattern, re);
+  }
+  return re.test(model);
+}
+
+export interface ResolvedModelProfile {
+  creditMultiplier: number;
+  reasoningLevels: readonly ReasoningLevel[];
+  anthropicThinking?: AnthropicThinkingProfile;
+}
+
+export function effectiveProtocol(endpoint: Pick<LlmEndpointConfig, "provider" | "protocol">): LlmProtocol {
+  return endpoint.protocol ?? getPreset(endpoint.provider).protocol;
+}
+
+/** Resolves the model profile for `model` on an endpoint (or bare preset). */
+export function resolveModelProfile(
+  endpoint: Pick<LlmEndpointConfig, "provider" | "protocol" | "reasoningLevels">,
+  model: string,
+): ResolvedModelProfile {
+  const preset = getPreset(endpoint.provider);
+  const protocol = effectiveProtocol(endpoint);
+  const rules: ModelRule[] = [...preset.models];
+  // An OpenAI-style preset routed to the native Anthropic API (e.g. via AI Gateway) still needs Claude's rules.
+  if (protocol === "anthropic-messages" && preset.id !== "anthropic") rules.push(...ANTHROPIC_MODELS);
+  // Gateway model ids are often `<provider>/<model>`; match the bare id too.
+  const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
+
+  let creditMultiplier: number | undefined;
+  let reasoningLevels: readonly ReasoningLevel[] | undefined;
+  let anthropicThinking: AnthropicThinkingProfile | undefined;
+  for (const rule of rules) {
+    if (!matchModel(rule.match, model) && !matchModel(rule.match, bare)) continue;
+    creditMultiplier ??= rule.creditMultiplier;
+    reasoningLevels ??= rule.reasoningLevels;
+    anthropicThinking ??= rule.anthropicThinking;
+  }
+  if (protocol === "anthropic-messages") anthropicThinking ??= { disable: "disabled", enable: "adaptive" };
+
+  const profile: ResolvedModelProfile = {
+    creditMultiplier: creditMultiplier ?? 1,
+    reasoningLevels: endpoint.reasoningLevels ?? reasoningLevels ?? preset.defaultReasoningLevels,
+  };
+  if (anthropicThinking) profile.anthropicThinking = anthropicThinking;
+  return profile;
+}
+
+/** Credit multiplier for a model (OpenDesign Cloud plans); 1 when the preset does not price per model. */
+export function creditMultiplier(provider: ProviderId, model: string): number {
+  return resolveModelProfile({ provider }, model).creditMultiplier;
+}
+
+/** Reasoning levels a model honors on a provider. */
+export function honoredReasoningLevels(provider: ProviderId, model: string): readonly ReasoningLevel[] {
+  return resolveModelProfile({ provider }, model).reasoningLevels;
+}
+
+/** Concurrency cap for an endpoint: explicit override, else its plan, else `undefined` (no known cap). */
+export function planConcurrency(endpoint: Pick<LlmEndpointConfig, "provider" | "plan" | "concurrency">): number | undefined {
+  if (endpoint.concurrency !== undefined) return endpoint.concurrency;
+  if (endpoint.plan === undefined) return undefined;
+  return getPreset(endpoint.provider).plans?.[endpoint.plan.toLowerCase()]?.concurrency;
+}
+
+const rank = (level: ReasoningLevel) => REASONING_LEVEL_ORDER.indexOf(level);
+
+/**
+ * Picks the reasoning level to send.
+ *
+ * - `none` mode sends `"none"` whenever the model honors it, otherwise the cheapest level it does honor.
+ * - `thinking` mode sends the requested level (default `"high"`) when honored, otherwise the nearest honored level
+ *   above it, otherwise the highest honored level.
+ * - Returns `undefined` when the model takes no reasoning parameter (or cannot think, in `thinking` mode).
+ */
+export function resolveReasoningLevel(
+  levels: readonly ReasoningLevel[],
+  mode: ReasoningMode,
+  requested?: ReasoningLevel,
+): ReasoningLevel | undefined {
+  if (levels.length === 0) return undefined;
+  const sorted = [...levels].sort((a, b) => rank(a) - rank(b));
+  if (mode === "none") return sorted.includes("none") ? "none" : sorted[0];
+  const thinking = sorted.filter((level) => level !== "none");
+  if (thinking.length === 0) return undefined;
+  const target = requested && requested !== "none" ? requested : "high";
+  if (thinking.includes(target)) return target;
+  return thinking.find((level) => rank(level) >= rank(target)) ?? thinking[thinking.length - 1];
+}
+
+/** Resolves an endpoint's base URL, substituting Cloudflare placeholders. */
+export function resolveBaseUrl(endpoint: LlmEndpointConfig): string {
+  const preset = getPreset(endpoint.provider);
+  const template = endpoint.baseUrl ?? preset.baseUrl;
+  if (!template) {
+    throw new LlmError("bad_request", `Provider "${preset.id}" needs an explicit baseUrl`, { code: "missing_base_url" });
+  }
+  const url = template
+    .replace("{accountId}", endpoint.accountId ?? "{accountId}")
+    .replace("{gatewayId}", endpoint.gatewayId ?? "{gatewayId}");
+  const missing = /\{(accountId|gatewayId)\}/.exec(url);
+  if (missing) {
+    throw new LlmError("bad_request", `Provider "${preset.id}" needs "${missing[1]}" to build its URL`, {
+      code: "missing_endpoint_field",
+    });
+  }
+  return url.replace(/\/+$/, "");
+}

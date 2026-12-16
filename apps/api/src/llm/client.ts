@@ -1,0 +1,602 @@
+/**
+ * Unified streaming LLM client for `workerd`: standard `fetch`, Web Streams and `AbortController` only.
+ *
+ * One call = one streamed completion, with:
+ * - per-call `reasoningMode` enforcement (`"none"` never asks for thinking tokens),
+ * - stream hedging (a duplicate request when the first SSE event is late; first stream to emit wins and the sibling
+ *   is aborted),
+ * - a hard wall-clock deadline whose timer is always cleared,
+ * - typed `LlmError`s (see `errors.ts`).
+ */
+import { classifyHttpError, classifyStreamError, isLlmError, LlmError, parseError, timeoutError } from "./errors.ts";
+import {
+  effectiveProtocol,
+  getPreset,
+  resolveBaseUrl,
+  resolveModelProfile,
+  resolveReasoningLevel,
+  type LlmEndpointConfig,
+  type ResolvedModelProfile,
+} from "./presets.ts";
+import { AnthropicStreamAccumulator, OpenAiStreamAccumulator, SseParser, type StreamAccumulator } from "./sse.ts";
+import type {
+  LlmCompletion,
+  LlmMessage,
+  LlmProtocol,
+  LlmStreamDelta,
+  LlmToolCall,
+  LlmToolChoice,
+  LlmToolDefinition,
+  ReasoningLevel,
+  ReasoningMode,
+} from "./types.ts";
+
+export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
+
+export interface LlmRequest {
+  model: string;
+  messages: readonly LlmMessage[];
+  /** `"none"` for mechanical calls (never spends thinking tokens), `"thinking"` for judgement calls. */
+  reasoningMode: ReasoningMode;
+  /** Desired depth in `"thinking"` mode; clamped to what the model honors. Defaults to `"high"`. */
+  reasoningEffort?: ReasoningLevel;
+  tools?: readonly LlmToolDefinition[];
+  toolChoice?: LlmToolChoice;
+  parallelToolCalls?: boolean;
+  maxOutputTokens?: number;
+  temperature?: number;
+  /** Launch one duplicate request when no SSE event has arrived after this many ms. */
+  hedgeAfterMs?: number;
+  /** Hard wall-clock deadline for the whole call, hedge included. */
+  deadlineMs?: number;
+  /** Caller cancellation; aborting rejects with the signal's reason. */
+  signal?: AbortSignal;
+  /** Incremental output from the winning stream. */
+  onDelta?: (delta: LlmStreamDelta) => void;
+  /** Extra provider-specific body fields. They cannot override the reasoning controls. */
+  extraBody?: Readonly<Record<string, unknown>>;
+}
+
+export interface LlmResult extends LlmCompletion {
+  /** A duplicate request was launched because the first stream was slow to emit. */
+  hedged: boolean;
+  /** Which request produced this result. */
+  winner: "primary" | "hedge";
+  /** Number of HTTP requests made (1, or 2 when hedged). */
+  attempts: number;
+  latencyMs: number;
+  /** Time from the call starting to the winning stream's first SSE event. */
+  firstEventMs: number;
+  provider: LlmEndpointConfig["provider"];
+  protocol: LlmProtocol;
+  /** Reasoning level actually requested from the provider, if any. */
+  reasoningEffort?: ReasoningLevel;
+}
+
+export interface LlmHttpRequest {
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+  protocol: LlmProtocol;
+  reasoningEffort?: ReasoningLevel;
+}
+
+export interface LlmClientOptions {
+  endpoint: LlmEndpointConfig;
+  /** Injectable transport (tests, service bindings). Defaults to the global `fetch`. */
+  fetch?: FetchLike;
+  now?: () => number;
+}
+
+export interface LlmClient {
+  readonly endpoint: LlmEndpointConfig;
+  stream(request: LlmRequest): Promise<LlmResult>;
+}
+
+export function createLlmClient(options: LlmClientOptions): LlmClient {
+  return {
+    endpoint: options.endpoint,
+    stream: (request) => streamLlm(options, request),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Request building
+// ---------------------------------------------------------------------------------------------------------------
+
+const ANTHROPIC_EFFORTS: readonly ReasoningLevel[] = ["low", "medium", "high", "xhigh", "max"];
+const BUDGET_BY_LEVEL: Partial<Record<ReasoningLevel, number>> = {
+  minimal: 1024,
+  low: 4096,
+  medium: 8192,
+  high: 16_384,
+  xhigh: 32_000,
+  max: 48_000,
+};
+
+function parseArgumentsObject(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Parses a tool call's JSON arguments, throwing `parse_error` when the model produced invalid JSON. */
+export function parseToolArguments<T = unknown>(call: LlmToolCall): T {
+  try {
+    return JSON.parse(call.arguments) as T;
+  } catch (cause) {
+    throw parseError(`Tool call "${call.name}" (${call.id}) has invalid JSON arguments`, cause);
+  }
+}
+
+function toOpenAiMessages(messages: readonly LlmMessage[], echoReasoning: boolean): unknown[] {
+  return messages.map((message) => {
+    switch (message.role) {
+      case "system":
+      case "user":
+        return { role: message.role, content: message.content };
+      case "tool":
+        return { role: "tool", tool_call_id: message.toolCallId, content: message.content };
+      case "assistant": {
+        const out: Record<string, unknown> = { role: "assistant" };
+        const calls = message.toolCalls ?? [];
+        out.content = message.content === "" && calls.length > 0 ? null : message.content;
+        if (calls.length > 0) {
+          out.tool_calls = calls.map((call) => ({
+            id: call.id,
+            type: "function",
+            function: { name: call.name, arguments: call.arguments },
+          }));
+        }
+        if (echoReasoning && message.reasoning) out.reasoning_content = message.reasoning;
+        return out;
+      }
+    }
+  });
+}
+
+function buildOpenAiBody(
+  endpoint: LlmEndpointConfig,
+  request: LlmRequest,
+  profile: ResolvedModelProfile,
+): { body: Record<string, unknown>; reasoningEffort?: ReasoningLevel } {
+  const preset = getPreset(endpoint.provider);
+  const body: Record<string, unknown> = { ...(request.extraBody ?? {}) };
+  body.model = request.model;
+  body.messages = toOpenAiMessages(request.messages, preset.echoReasoningContent);
+  body.stream = true;
+  body.stream_options = { include_usage: true };
+  if (request.maxOutputTokens !== undefined) body[preset.maxTokensField] = request.maxOutputTokens;
+  if (request.temperature !== undefined) body.temperature = request.temperature;
+  if (request.tools && request.tools.length > 0) {
+    body.tools = request.tools.map((tool) => ({
+      type: "function",
+      function: {
+        name: tool.name,
+        ...(tool.description === undefined ? {} : { description: tool.description }),
+        parameters: tool.parameters,
+      },
+    }));
+    if (request.parallelToolCalls !== undefined) body.parallel_tool_calls = request.parallelToolCalls;
+  }
+  if (request.toolChoice !== undefined) {
+    body.tool_choice =
+      typeof request.toolChoice === "string"
+        ? request.toolChoice
+        : { type: "function", function: { name: request.toolChoice.name } };
+  }
+
+  // Reasoning controls are applied last so `extraBody` can never re-enable thinking on a mechanical call.
+  delete body.reasoning_effort;
+  delete body.reasoning;
+  const reasoningEffort = resolveReasoningLevel(profile.reasoningLevels, request.reasoningMode, request.reasoningEffort);
+  if (reasoningEffort !== undefined) body.reasoning_effort = reasoningEffort;
+  return reasoningEffort === undefined ? { body } : { body, reasoningEffort };
+}
+
+type AnthropicBlock = Record<string, unknown>;
+
+function toAnthropicMessages(messages: readonly LlmMessage[]): { system: string; messages: unknown[] } {
+  const system: string[] = [];
+  const out: { role: "user" | "assistant"; content: AnthropicBlock[] }[] = [];
+  const append = (role: "user" | "assistant", blocks: AnthropicBlock[]) => {
+    if (blocks.length === 0) return;
+    const last = out[out.length - 1];
+    if (last && last.role === role) last.content.push(...blocks);
+    else out.push({ role, content: blocks });
+  };
+
+  for (const message of messages) {
+    switch (message.role) {
+      case "system":
+        system.push(message.content);
+        break;
+      case "user":
+        append("user", message.content === "" ? [] : [{ type: "text", text: message.content }]);
+        break;
+      case "tool":
+        append("user", [
+          {
+            type: "tool_result",
+            tool_use_id: message.toolCallId,
+            content: message.content,
+            ...(message.isError ? { is_error: true } : {}),
+          },
+        ]);
+        break;
+      case "assistant": {
+        const blocks: AnthropicBlock[] = [];
+        if (message.reasoning && message.reasoningSignature) {
+          blocks.push({ type: "thinking", thinking: message.reasoning, signature: message.reasoningSignature });
+        }
+        if (message.content !== "") blocks.push({ type: "text", text: message.content });
+        for (const call of message.toolCalls ?? []) {
+          blocks.push({ type: "tool_use", id: call.id, name: call.name, input: parseArgumentsObject(call.arguments) });
+        }
+        append("assistant", blocks);
+        break;
+      }
+    }
+  }
+  return { system: system.join("\n\n"), messages: out };
+}
+
+function anthropicEffort(level: ReasoningLevel | undefined, levels: readonly ReasoningLevel[]): ReasoningLevel {
+  const supported = levels.filter((l) => ANTHROPIC_EFFORTS.includes(l));
+  const wanted = level === undefined || level === "none" || level === "minimal" ? "low" : level;
+  return resolveReasoningLevel(supported.length > 0 ? supported : ANTHROPIC_EFFORTS, "thinking", wanted) ?? "high";
+}
+
+function buildAnthropicBody(
+  endpoint: LlmEndpointConfig,
+  request: LlmRequest,
+  profile: ResolvedModelProfile,
+): { body: Record<string, unknown>; reasoningEffort?: ReasoningLevel } {
+  const preset = getPreset(endpoint.provider);
+  const thinking = profile.anthropicThinking ?? { disable: "disabled", enable: "adaptive" };
+  const { system, messages } = toAnthropicMessages(request.messages);
+  const body: Record<string, unknown> = { ...(request.extraBody ?? {}) };
+  body.model = request.model;
+  let maxTokens = request.maxOutputTokens ?? preset.defaultMaxOutputTokens;
+  body.messages = messages;
+  body.stream = true;
+  if (system) body.system = system;
+  if (request.temperature !== undefined) body.temperature = request.temperature;
+  if (request.tools && request.tools.length > 0) {
+    body.tools = request.tools.map((tool) => ({
+      name: tool.name,
+      ...(tool.description === undefined ? {} : { description: tool.description }),
+      input_schema: tool.parameters,
+    }));
+  }
+  const choice = request.toolChoice;
+  if (choice !== undefined || request.parallelToolCalls === false) {
+    const toolChoice: Record<string, unknown> =
+      choice === undefined || choice === "auto"
+        ? { type: "auto" }
+        : choice === "none"
+          ? { type: "none" }
+          : choice === "required"
+            ? { type: "any" }
+            : { type: "tool", name: choice.name };
+    if (request.parallelToolCalls === false && toolChoice.type !== "none") toolChoice.disable_parallel_tool_use = true;
+    body.tool_choice = toolChoice;
+  }
+
+  // Reasoning controls are applied last so `extraBody` can never re-enable thinking on a mechanical call.
+  delete body.thinking;
+  const outputConfig: Record<string, unknown> = { ...((body.output_config as Record<string, unknown> | undefined) ?? {}) };
+  delete outputConfig.effort;
+  let reasoningEffort: ReasoningLevel | undefined;
+
+  if (request.reasoningMode === "none") {
+    reasoningEffort = "none";
+    if (thinking.disable === "disabled") body.thinking = { type: "disabled" };
+    else if (thinking.disable === "between_tools") body.thinking = { type: "between_tools" };
+    else {
+      // Thinking cannot be switched off on this model: ask for the least the API allows.
+      outputConfig.effort = "low";
+      reasoningEffort = "low";
+    }
+  } else if (thinking.enable === "adaptive") {
+    const effort = anthropicEffort(request.reasoningEffort ?? "high", profile.reasoningLevels);
+    body.thinking = { type: "adaptive", display: "summarized" };
+    outputConfig.effort = effort;
+    reasoningEffort = effort;
+  } else {
+    const level = request.reasoningEffort && request.reasoningEffort !== "none" ? request.reasoningEffort : "high";
+    const budget = BUDGET_BY_LEVEL[level] ?? 16_384;
+    if (maxTokens <= budget) maxTokens = budget + 4096;
+    body.thinking = { type: "enabled", budget_tokens: budget };
+    reasoningEffort = level;
+  }
+
+  body.max_tokens = maxTokens;
+  if (Object.keys(outputConfig).length > 0) body.output_config = outputConfig;
+  else delete body.output_config;
+  return { body, reasoningEffort };
+}
+
+/** Builds the HTTP request for a call without sending it (also used to persist traces). */
+export function buildLlmHttpRequest(endpoint: LlmEndpointConfig, request: LlmRequest): LlmHttpRequest {
+  const preset = getPreset(endpoint.provider);
+  const protocol = effectiveProtocol(endpoint);
+  const baseUrl = resolveBaseUrl(endpoint);
+  const profile = resolveModelProfile(endpoint, request.model);
+
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "text/event-stream",
+    ...preset.defaultHeaders,
+  };
+  if (protocol === "anthropic-messages") {
+    headers["anthropic-version"] ??= "2023-06-01";
+    if (endpoint.apiKey) headers["x-api-key"] = endpoint.apiKey;
+  } else if (endpoint.apiKey) {
+    headers.authorization = `Bearer ${endpoint.apiKey}`;
+  }
+  if (endpoint.gatewayToken) headers["cf-aig-authorization"] = `Bearer ${endpoint.gatewayToken}`;
+  Object.assign(headers, endpoint.headers ?? {});
+
+  const built =
+    protocol === "anthropic-messages"
+      ? buildAnthropicBody(endpoint, request, profile)
+      : buildOpenAiBody(endpoint, request, profile);
+  const url = `${baseUrl}${protocol === "anthropic-messages" ? "/messages" : "/chat/completions"}`;
+  const out: LlmHttpRequest = { url, headers, body: built.body, protocol };
+  if (built.reasoningEffort !== undefined) out.reasoningEffort = built.reasoningEffort;
+  return out;
+}
+
+const SECRET_HEADERS = new Set(["authorization", "x-api-key", "cf-aig-authorization", "api-key"]);
+
+/** Copy of request headers safe to log or persist. */
+export function redactHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    out[key] = SECRET_HEADERS.has(key.toLowerCase()) ? "[redacted]" : value;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Transport: one attempt
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Thrown inside an attempt that lost the hedge race; never surfaces to callers. */
+class HedgeLostError extends Error {
+  override name = "HedgeLostError";
+}
+
+interface AttemptContext {
+  fetch: FetchLike;
+  http: LlmHttpRequest;
+  now: () => number;
+  /** Claims the win on this attempt's first SSE event; false when the sibling already won. */
+  claim: () => boolean;
+  onDelta: ((delta: LlmStreamDelta) => void) | undefined;
+}
+
+async function readErrorBody(response: Response): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    return "";
+  }
+}
+
+async function runAttempt(ctx: AttemptContext, signal: AbortSignal): Promise<LlmCompletion> {
+  const response = await ctx.fetch(ctx.http.url, {
+    method: "POST",
+    headers: ctx.http.headers,
+    body: JSON.stringify(ctx.http.body),
+    signal,
+  });
+  if (!response.ok) {
+    throw classifyHttpError(response.status, await readErrorBody(response), response.headers, ctx.now());
+  }
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    const text = await readErrorBody(response);
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text);
+    } catch (cause) {
+      throw parseError("LLM endpoint returned malformed JSON instead of an event stream", cause);
+    }
+    if (typeof payload === "object" && payload !== null && "error" in payload) throw classifyStreamError(payload, ctx.now());
+    throw parseError("LLM endpoint returned JSON instead of an event stream (is streaming supported?)");
+  }
+  if (!response.body) throw parseError("LLM endpoint returned an empty body");
+
+  const accumulator: StreamAccumulator =
+    ctx.http.protocol === "anthropic-messages" ? new AnthropicStreamAccumulator() : new OpenAiStreamAccumulator();
+  const reader = response.body.getReader();
+  const onAbort = () => {
+    reader.cancel(signal.reason).catch(() => undefined);
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+
+  const decoder = new TextDecoder();
+  const parser = new SseParser();
+  let claimed = false;
+  const claimOnce = () => {
+    if (claimed) return;
+    if (!ctx.claim()) throw new HedgeLostError("sibling stream won");
+    claimed = true;
+    accumulator.onDelta = ctx.onDelta;
+  };
+  const feed = (events: ReturnType<SseParser["push"]>): boolean => {
+    for (const event of events) {
+      claimOnce();
+      if (accumulator.push(event)) return true;
+    }
+    return false;
+  };
+
+  try {
+    if (signal.aborted) throw signal.reason;
+    let ended = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw signal.reason;
+      if (done) break;
+      if (feed(parser.push(decoder.decode(value, { stream: true })))) {
+        ended = true;
+        break;
+      }
+    }
+    if (!ended) feed([...parser.push(decoder.decode()), ...parser.flush()]);
+    else reader.cancel().catch(() => undefined);
+    claimOnce(); // a stream that ended without any event still has to win to count
+    return accumulator.finish();
+  } catch (error) {
+    reader.cancel(error).catch(() => undefined);
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Orchestration: deadline + hedging
+// ---------------------------------------------------------------------------------------------------------------
+
+function toLlmError(error: unknown): LlmError {
+  if (isLlmError(error)) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new LlmError("transient", `LLM request failed: ${message}`, { cause: error });
+}
+
+/** Streams one completion. See `LlmRequest` for hedging, deadline and reasoning controls. */
+export async function streamLlm(options: LlmClientOptions, request: LlmRequest): Promise<LlmResult> {
+  const now = options.now ?? (() => Date.now());
+  const fetchImpl: FetchLike = options.fetch ?? ((input, init) => fetch(input, init));
+  const http = buildLlmHttpRequest(options.endpoint, request);
+  const callerSignal = request.signal;
+  if (callerSignal?.aborted) throw callerSignal.reason;
+
+  const startedAt = now();
+  const master = new AbortController();
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+  const detach: (() => void)[] = [];
+
+  return new Promise<LlmResult>((resolve, reject) => {
+    interface Attempt {
+      controller: AbortController;
+      settled: boolean;
+      error?: unknown;
+    }
+    const attempts: Attempt[] = [];
+    let winner = -1;
+    let firstEventAt = 0;
+    let finished = false;
+
+    const finish = (settle: () => void) => {
+      if (finished) return;
+      finished = true;
+      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+      if (hedgeTimer !== undefined) clearTimeout(hedgeTimer);
+      for (const off of detach) off();
+      attempts.forEach((attempt, i) => {
+        if (i !== winner) attempt.controller.abort(new HedgeLostError("call finished"));
+      });
+      settle();
+    };
+
+    const fail = (error: unknown) => {
+      finish(() => {
+        if (callerSignal?.aborted && !isLlmError(error)) reject(callerSignal.reason);
+        else reject(toLlmError(error));
+      });
+      if (!master.signal.aborted) master.abort(new HedgeLostError("call failed"));
+    };
+
+    // Hard deadline and caller cancellation both abort everything in flight, immediately.
+    master.signal.addEventListener(
+      "abort",
+      () => {
+        if (!finished) fail(master.signal.reason);
+      },
+      { once: true },
+    );
+    if (request.deadlineMs !== undefined) {
+      const deadlineMs = request.deadlineMs;
+      deadlineTimer = setTimeout(() => master.abort(timeoutError(deadlineMs)), deadlineMs);
+    }
+    if (callerSignal) {
+      const onCallerAbort = () => master.abort(callerSignal.reason);
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      detach.push(() => callerSignal.removeEventListener("abort", onCallerAbort));
+    }
+
+    const claim = (index: number): boolean => {
+      if (winner === -1) {
+        winner = index;
+        firstEventAt = now();
+        if (hedgeTimer !== undefined) clearTimeout(hedgeTimer); // a stream is flowing: no hedge needed
+        attempts.forEach((attempt, i) => {
+          if (i !== index) attempt.controller.abort(new HedgeLostError("sibling stream won"));
+        });
+        return true;
+      }
+      return winner === index;
+    };
+
+    const launch = () => {
+      const index = attempts.length;
+      const controller = new AbortController();
+      const attempt: Attempt = { controller, settled: false };
+      attempts.push(attempt);
+      const relay = () => controller.abort(master.signal.reason);
+      master.signal.addEventListener("abort", relay, { once: true });
+
+      runAttempt(
+        { fetch: fetchImpl, http, now, claim: () => claim(index), onDelta: request.onDelta },
+        controller.signal,
+      ).then(
+        (completion) => {
+          attempt.settled = true;
+          master.signal.removeEventListener("abort", relay);
+          if (!claim(index)) return;
+          const end = now();
+          const result: LlmResult = {
+            ...completion,
+            hedged: attempts.length > 1,
+            winner: index === 0 ? "primary" : "hedge",
+            attempts: attempts.length,
+            latencyMs: end - startedAt,
+            firstEventMs: firstEventAt - startedAt,
+            provider: options.endpoint.provider,
+            protocol: http.protocol,
+          };
+          if (http.reasoningEffort !== undefined) result.reasoningEffort = http.reasoningEffort;
+          finish(() => resolve(result));
+        },
+        (error: unknown) => {
+          attempt.settled = true;
+          attempt.error = error;
+          master.signal.removeEventListener("abort", relay);
+          if (finished || error instanceof HedgeLostError) return;
+          if (winner === index) return fail(error);
+          if (winner !== -1) return; // the loser failing after being aborted
+          if (attempts.some((a) => !a.settled)) return; // the sibling may still deliver
+          // Every attempt failed before emitting: report the primary's failure unless it was only an abort.
+          const primary = attempts[0]?.error;
+          fail(primary instanceof HedgeLostError || primary === undefined ? error : primary);
+        },
+      );
+    };
+
+    launch();
+    if (request.hedgeAfterMs !== undefined && request.hedgeAfterMs >= 0 && !finished) {
+      hedgeTimer = setTimeout(() => {
+        if (!finished && winner === -1 && attempts.length === 1 && !attempts[0]?.settled) launch();
+      }, request.hedgeAfterMs);
+    }
+  });
+}
