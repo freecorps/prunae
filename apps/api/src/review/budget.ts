@@ -1,23 +1,17 @@
 /**
- * Global review time budget.
- *
- * One review gets `timeBudgetSeconds` (per repository, default 300 s) from the moment it was enqueued:
- * - review parts and side passes (whole-PR system pass, security pass) share the first 70%;
- * - self-critique (#17) may run until 90%;
- * - the rest is left for grouping, verdict and publishing.
- *
- * A thinking turn never eats the time reserved for its part's degraded fallback: its deadline is the parts deadline
- * minus `degradedCallSeconds`. The single degraded call then gets whatever is left before the parts deadline, but never
- * less than `degradedCallSeconds` (bounded by the critique deadline), so a slow gateway degrades a part instead of
- * silently dropping its files.
+ * A repository's review budget bounds model work. Queued stages may reclaim time spent waiting,
+ * up to one shared grace period measured from review creation. Turns in a stage share one clock.
+ * Keep a reserve for the single fast fallback and stop stalled streams independently.
  */
+
+export const STAGE_WAIT_GRACE_MS = 10 * 60_000;
 
 export interface BudgetSettings {
   /** Default 300. */
   timeBudgetSeconds: number;
-  /** Share of the budget for parts + side passes. Default 0.7. */
+  /** Share of the budget for parts + side passes. Default 0.9. */
   partsShare: number;
-  /** Share of the budget for self-critique. Default 0.9. */
+  /** Share of the budget for self-critique. Default 1. */
   critiqueShare: number;
   /** Floor for the one degraded non-thinking call. Default 30. */
   degradedCallSeconds: number;
@@ -27,19 +21,19 @@ export interface BudgetSettings {
   contextPackSeconds: number;
   /** A thinking turn with less time than this left is not started (the part degrades at once). Default 10. */
   minThinkingSeconds: number;
-  /** Cap for a single thinking turn so a stalled/looping call degrades quickly instead of burning the whole budget. Default 60. */
+  /** Cap for a single thinking turn so a stalled/looping call degrades quickly instead of burning the whole budget. Default 300. */
   maxThinkingTurnSeconds: number;
 }
 
 export const DEFAULT_BUDGET_SETTINGS: Readonly<BudgetSettings> = {
   timeBudgetSeconds: 300,
-  partsShare: 0.7,
-  critiqueShare: 0.9,
+  partsShare: 0.9,
+  critiqueShare: 1,
   degradedCallSeconds: 30,
   hedgeAfterSeconds: 20,
   contextPackSeconds: 20,
   minThinkingSeconds: 10,
-  maxThinkingTurnSeconds: 60,
+  maxThinkingTurnSeconds: 300,
 };
 
 /** Absolute deadlines of one review (epoch ms). Plain data: it is passed between Workflow steps. */
@@ -112,6 +106,18 @@ export class BudgetTracker {
     this.#now = now;
   }
 
+  /** Anchor one stage at admission. Never renew the grace period across stages. */
+  static forStage(plan: ReviewBudgetPlan, now: () => number): BudgetTracker {
+    const delay = Math.min(STAGE_WAIT_GRACE_MS, Math.max(0, now() - plan.startedAt));
+    return new BudgetTracker({
+      ...plan,
+      startedAt: plan.startedAt + delay,
+      partsDeadlineAt: plan.partsDeadlineAt + delay,
+      critiqueDeadlineAt: plan.critiqueDeadlineAt + delay,
+      hardDeadlineAt: plan.hardDeadlineAt + delay,
+    }, now);
+  }
+
   now(): number {
     return this.#now();
   }
@@ -135,18 +141,19 @@ export class BudgetTracker {
     return this.plan.maxThinkingTurnMs !== undefined ? Math.min(ms, this.plan.maxThinkingTurnMs) : ms;
   }
 
-  /** Deadline for a side pass (no degraded fallback, so no reserve). `null` when below `minThinkingMs`. */
+  /** Side passes use the same per-call cap as thinking turns, without reserving time for a fallback. */
   sidePassMs(): number | null {
     const ms = this.partsRemainingMs();
-    return ms >= this.plan.minThinkingMs ? ms : null;
+    return ms >= this.plan.minThinkingMs ? Math.min(ms, this.plan.maxThinkingTurnMs ?? ms) : null;
   }
 
   /**
-   * Deadline for the one degraded call: the time left before the parts deadline, but at least `degradedCallMs`,
-   * never past the critique deadline. `null` when less than a second would be left.
+   * The fallback can use up to two minutes of unused part time or its configured reserve, whichever
+   * is larger. The critique deadline bounds both. Skip if less than a second remains.
    */
   degradedCallMs(): number | null {
-    const ms = Math.min(this.critiqueRemainingMs(), Math.max(this.partsRemainingMs(), this.plan.degradedCallMs));
+    const unused = Math.min(this.partsRemainingMs(), 120_000);
+    const ms = Math.min(this.critiqueRemainingMs(), Math.max(unused, this.plan.degradedCallMs));
     return ms >= 1000 ? ms : null;
   }
 }

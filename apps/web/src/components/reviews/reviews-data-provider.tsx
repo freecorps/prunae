@@ -50,7 +50,19 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
   const detailState = useQueryState(LIVE_REFS.reviewsGet, watched ? { reviewId: watched } : "skip", { shard });
   const detailValue =
     detailState.status === "success" ? detailState.data : detailState.status === "error" ? null : undefined;
-  const upsert = useMutation(LIVE_REFS.reposUpsert, { shard });
+  // Ember reconciles the optimistic list with the confirmed snapshot, including on rejection.
+  const update = useMutation(LIVE_REFS.updateReviewSettings, {
+    shard,
+    optimisticUpdate(store, { updates }) {
+      const patches = new Map(updates.map(({ repoId, ...settings }) => [repoId, settings]));
+      store.updateQuery(
+        LIVE_REFS.reposList,
+        {},
+        (repos) => repos.map((repo) => (patches.has(repo._id) ? { ...repo, ...patches.get(repo._id) } : repo)),
+        { shard },
+      );
+    },
+  });
   const feedback = useMutation(LIVE_REFS.findingFeedback, { shard });
 
   const onRepoReviews = useCallback((repoId: string, docs: LiveReviewDoc[]) => {
@@ -82,23 +94,10 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
       reviews,
       detailFor: (reviewId) => (reviewId === watched ? detail : undefined),
       watch: setWatched,
-      setAutoReview: async (repoId, autoReview) => {
-        const repo = repositories.find((r) => r.id === repoId);
-        if (!repo) return false;
-        const result = await upsert.safe({
-          githubRepoId: repo.githubRepoId,
-          owner: repo.owner,
-          name: repo.name,
-          defaultBranch: repo.defaultBranch,
-          enabled: repo.enabled,
-          autoReview,
-          timeBudgetSeconds: repo.timeBudgetSeconds,
-        });
-        return result.ok;
-      },
+      updateReviewSettings: async (updates) => (await update.safe({ updates })).ok,
       sendFeedback: async (findingId, kind: FindingFeedback) => (await feedback.safe({ findingId, feedback: kind })).ok,
     }),
-    [repoState.status, repositories, reviews, watched, detail, upsert, feedback],
+    [repoState.status, repositories, reviews, watched, detail, update, feedback],
   );
 
   return (
@@ -139,7 +138,7 @@ function UnavailableReviewsData({ children }: { children: ReactNode }) {
       reviews: [],
       detailFor: () => null,
       watch: () => {},
-      setAutoReview: async () => false,
+      updateReviewSettings: async () => false,
       sendFeedback: async () => false,
     }),
     [],
@@ -169,10 +168,13 @@ function PreviewReviewsData({ children }: { children: ReactNode }) {
       reviews: [...state.reviews].sort((a, b) => b.startedAt - a.startedAt),
       detailFor: (reviewId) => state.details[reviewId] ?? null,
       watch: () => {},
-      setAutoReview: async (repoId, autoReview) => {
+      updateReviewSettings: async (updates) => {
+        const patches = new Map(updates.map(({ repoId, ...settings }) => [repoId, settings]));
         setState((s) => ({
           ...s,
-          repositories: s.repositories.map((r) => (r.id === repoId ? { ...r, autoReview, updatedAt: Date.now() } : r)),
+          repositories: s.repositories.map((r) =>
+            patches.has(r.id) ? { ...r, ...patches.get(r.id), updatedAt: Date.now() } : r,
+          ),
         }));
         return true;
       },

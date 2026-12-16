@@ -152,6 +152,41 @@ describe("org-scoped RPCs route by the caller's org claim", () => {
     expect((await rows(ALPHA, "repositories")).filter((r) => r.githubRepoId === 91_999)).toEqual([]);
   });
 
+  it("persists a tenant's review budget independently of the auto-review toggle", async () => {
+    const patch = (data: Record<string, unknown>, shard = ALPHA) =>
+      rpc("mutation", "repos:updateReviewSettings", { updates: [{ repoId: alpha.repoId, ...data }] }, ALPHA_MEMBER, shard);
+    expect((await patch({ repoId: beta.repoId, timeBudgetSeconds: 600 }, BETA)).body.error.code).toBe("WrongShard");
+    // Even when the shard is inferred from the signed-in member, a foreign ID cannot route a write.
+    const foreign = await rpc("mutation", "repos:updateReviewSettings", { updates: [{ repoId: beta.repoId, timeBudgetSeconds: 600 }] }, ALPHA_MEMBER);
+    expect(foreign.body.ok).toBe(false);
+    expect((await rows(BETA, "repositories")).find(r => r._id === beta.repoId)).toMatchObject({ timeBudgetSeconds: 300 });
+    expect((await patch({ timeBudgetSeconds: 600 })).body.ok).toBe(true);
+    expect((await patch({ autoReview: false })).body.ok).toBe(true);
+    for (const timeBudgetSeconds of [0, 1.5, 901]) expect((await patch({ timeBudgetSeconds })).body.ok).toBe(false);
+    const repo = (await rpc("query", "repos:list", {}, ALPHA_MEMBER)).body.value.find((r: any) => r._id === alpha.repoId);
+    expect(repo).toMatchObject({ timeBudgetSeconds: 600, autoReview: false, enabled: true });
+    await patch({ timeBudgetSeconds: 300, autoReview: true });
+  });
+
+  it("applies onboarding selections together or leaves every repository unchanged", async () => {
+    const headers = member("onboarding");
+    const create = async (id: number, enabled = true) =>
+      (await rpc("mutation", "repos:upsert", { ...upsertArgs(id, "onboarding"), name: `repo-${id}`, enabled }, headers)).body.value;
+    const first = await create(101);
+    const second = await create(102);
+    const removed = await create(103, false);
+    const save = (ids: string[]) => rpc("mutation", "repos:updateReviewSettings", {
+      updates: ids.map(repoId => ({ repoId, autoReview: false })),
+    }, headers);
+    const enabledIds = async () => (await rows("org:onboarding", "repositories"))
+      .filter(r => r.enabled && r.autoReview).map(r => r._id).sort();
+
+    expect((await save([first, second, removed])).body.ok).toBe(false);
+    expect(await enabledIds()).toEqual([first, second].sort());
+    expect((await save([first, second])).body.ok).toBe(true);
+    expect(await enabledIds()).toEqual([]);
+  });
+
   it("rejects a signed-in user without an active organization", async () => {
     for (const [kind, fn, args] of [
       ["query", "repos:list", {}],

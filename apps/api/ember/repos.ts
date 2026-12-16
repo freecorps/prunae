@@ -10,6 +10,39 @@ export const list = query({
   handler: (ctx) => ctx.db.query("repositories").collect(),
 });
 
+function validateBudget(seconds: number | undefined) {
+  if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 1 || seconds > 900)) {
+    throw new Error("Review budget must be between 1 and 900 seconds");
+  }
+}
+
+/** Validate the whole selection before applying any preferences in this tenant's transaction. */
+export const updateReviewSettings = mutation({
+  shard: { org: fromAuth("org") },
+  args: {
+    updates: v.array(v.object({
+      repoId: v.id("repositories"),
+      timeBudgetSeconds: v.optional(v.number()),
+      autoReview: v.optional(v.boolean()),
+    })),
+  },
+  handler: (ctx, { updates }) => {
+    for (const { repoId, timeBudgetSeconds, autoReview } of updates) {
+      if (!ctx.db.get(repoId)?.enabled) throw new Error("Repository is not installed");
+      if (timeBudgetSeconds === undefined && autoReview === undefined) throw new Error("Missing review setting");
+      validateBudget(timeBudgetSeconds);
+    }
+    for (const { repoId, timeBudgetSeconds, autoReview } of updates) {
+      ctx.db.patch(repoId, {
+        ...(timeBudgetSeconds !== undefined ? { timeBudgetSeconds } : {}),
+        ...(autoReview !== undefined ? { autoReview } : {}),
+        updatedAt: ctx.now,
+      });
+    }
+    return null;
+  },
+});
+
 export const upsert = mutation({
   shard: { org: fromAuth("org") },
   args: {
@@ -22,6 +55,7 @@ export const upsert = mutation({
     timeBudgetSeconds: v.optional(v.number()),
   },
   handler: (ctx, args) => {
+    validateBudget(args.timeBudgetSeconds);
     const fullName = `${args.owner}/${args.name}`.toLowerCase();
     const existing = ctx.db
       .query("repositories")
@@ -36,7 +70,7 @@ export const upsert = mutation({
       defaultBranch: args.defaultBranch,
       enabled: args.enabled,
       autoReview: args.autoReview,
-      timeBudgetSeconds: args.timeBudgetSeconds ?? REPO_DEFAULTS.timeBudgetSeconds,
+      timeBudgetSeconds: args.timeBudgetSeconds ?? existing?.timeBudgetSeconds ?? REPO_DEFAULTS.timeBudgetSeconds,
       updatedAt: ctx.now,
     };
 

@@ -27,10 +27,8 @@ export interface RepositoriesViewProps {
 
 /** Connected repositories: whether Prunae reviews each one on its own, its budget and its latest verdict. */
 export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
-  const { repositories, reviews, setAutoReview, loading, mode } = useReviewsData();
+  const { repositories, reviews, updateReviewSettings, loading, mode } = useReviewsData();
   const { client, syncGitHubOrgs } = useSession();
-  // Optimistic switch positions until the source of truth catches up (or the call fails and they roll back).
-  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [syncing, setSyncing] = useState(false);
   const now = useNow(false);
 
@@ -81,17 +79,10 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
     [repositories],
   );
 
-  const autoOf = (repo: RepositoryRow) => overrides[repo.id] ?? repo.autoReview;
-  const autoCount = repositories.filter((r) => r.enabled && autoOf(r)).length;
+  const autoCount = repositories.filter((r) => r.enabled && r.autoReview).length;
 
   const toggle = async (repo: RepositoryRow, next: boolean) => {
-    setOverrides((prev) => ({ ...prev, [repo.id]: next }));
-    const ok = await setAutoReview(repo.id, next);
-    setOverrides((prev) => {
-      const rest = { ...prev };
-      delete rest[repo.id];
-      return rest;
-    });
+    const ok = await updateReviewSettings([{ repoId: repo.id, autoReview: next }]).catch(() => false);
     if (ok) {
       toast.success(next ? `Auto-review on for ${repo.fullName}` : `Auto-review off for ${repo.fullName}`, {
         description: next
@@ -108,7 +99,7 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
       <div className="flex items-end justify-between gap-4">
         <ViewHeader
           title="Repositories"
-          description="Repositories the GitHub App can see, and how Prunae reviews each one."
+          description="Choose the time budget for each review stage. Changes apply to future reviews."
         />
         <div className="mb-0.5 flex shrink-0 items-center gap-3">
           <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
@@ -162,7 +153,7 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
             ) : (
               sorted.map((repo) => {
                 const latest = latestByRepo.get(repo.id);
-                const auto = autoOf(repo);
+                const auto = repo.autoReview;
                 return (
                   <TableRow key={repo.id} className={cn(!repo.enabled && "text-muted-foreground")}>
                     <TableCell className="pl-4">
@@ -188,7 +179,7 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
                       </span>
                     </TableCell>
                     <TableCell className="text-right font-mono text-[12px] tabular-nums">
-                      {repo.timeBudgetSeconds}s
+                      <ReviewBudget repo={repo} />
                     </TableCell>
                     <TableCell>
                       {latest ? (
@@ -234,5 +225,34 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
         </Table>
       </div>
     </div>
+  );
+}
+
+function ReviewBudget({ repo }: { repo: RepositoryRow }) {
+  const { updateReviewSettings } = useReviewsData();
+  const [saving, setSaving] = useState(false);
+  const options = [...new Set([120, 300, 600, 900, repo.timeBudgetSeconds])].sort((a, b) => a - b);
+  const change = async (seconds: number) => {
+    setSaving(true);
+    const saved = await updateReviewSettings([{ repoId: repo.id, timeBudgetSeconds: seconds }]).catch(() => false);
+    setSaving(false);
+    if (!saved) {
+      toast.error(`Couldn't save the review budget for ${repo.fullName}`);
+    }
+  };
+  return (
+    <select
+      className="h-7 rounded-md border border-border bg-background px-1.5 font-mono text-xs tabular-nums outline-none hover:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+      aria-label={`Review budget for ${repo.fullName}`}
+      value={repo.timeBudgetSeconds}
+      disabled={!repo.enabled || saving}
+      onChange={(event) => void change(Number(event.target.value))}
+    >
+      {options.map((seconds) => (
+        <option key={seconds} value={seconds}>
+          {seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds}s`}
+        </option>
+      ))}
+    </select>
   );
 }

@@ -390,12 +390,7 @@ describe("workspace settings", () => {
     expect(shortcuts.textContent).toContain("Command palette");
     expect(shortcuts.textContent).toContain("Costs & Models");
 
-    const budget = screen.getByRole("group", { name: "Default review budget" });
-    expect(within(budget).getByRole("button", { name: "300 seconds" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(within(budget).getByRole("button", { name: "600 seconds" }));
-    expect(within(budget).getByRole("button", { name: "600 seconds" }).getAttribute("aria-pressed")).toBe("true");
-    expect(stored().budgetSeconds).toBe(600);
-
+    expect(screen.getByText(/Set the review time budget for each project in Repositories/)).toBeTruthy();
     const drafts = screen.getByRole("switch", { name: "Review draft pull requests" });
     expect(drafts.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(drafts);
@@ -406,7 +401,6 @@ describe("workspace settings", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     expect(await screen.findByText("Review defaults reset")).toBeTruthy();
-    expect(within(budget).getByRole("button", { name: "300 seconds" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("switch", { name: "Review draft pull requests" }).getAttribute("aria-checked")).toBe(
       "false",
     );

@@ -11,7 +11,10 @@ describe("onboarding wizard", () => {
   useCleanPage();
 
   it("walks through install → LLM endpoint (OpenDesign Cloud preset) → auto-review", async () => {
-    const onComplete = vi.fn<(result: OnboardingResult) => void>();
+    const onComplete = vi
+      .fn<(result: OnboardingResult) => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
     const verifyInstallation = vi.fn(async () => true);
     const testConnection = vi.fn(async () => ({ ok: true, latencyMs: 120 }));
     render(
@@ -86,11 +89,16 @@ describe("onboarding wizard", () => {
     fireEvent.click(opendesignSdk);
     expect(opendesignSdk.getAttribute("aria-checked")).toBe("true");
 
-    fireEvent.click(screen.getByRole("button", { name: "Enable auto-review on 3 repositories" }));
+    const save = screen.getByRole("button", { name: "Enable auto-review on 3 repositories" }) as HTMLButtonElement;
+    fireEvent.click(save);
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect(opendesignSdk.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(save);
     expect(await screen.findByRole("heading", { name: "You're all set" })).toBeTruthy();
     expect(screen.getByText("3/3 complete")).toBeTruthy();
 
-    expect(onComplete).toHaveBeenCalledOnce();
+    expect(onComplete).toHaveBeenCalledTimes(2);
+    expect(onComplete.mock.calls[1]).toEqual(onComplete.mock.calls[0]);
     const result = onComplete.mock.calls[0]?.[0];
     expect(result?.endpoint).toEqual({
       provider: "opendesign",
