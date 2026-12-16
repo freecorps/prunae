@@ -809,12 +809,16 @@ describe("whole-fix thread verification", () => {
     expect(org.github.of("POST", /\/graphql$/).filter((c) => String(c.body.query).includes("resolveReviewThread"))).toHaveLength(0);
   });
 
-  it("refuses to learn from a dispute citing a line outside the evidence", async () => {
+  it("rejects a bogus line even when the dispute also cites a valid line in the same readable file", async () => {
     const org = await setupOrg("NoProof", 7016, 70_016, "shop", () =>
-      toolCalls([{ name: "submit_verdict", args: { verdict: "fixed", explanation: "src/cart/total.ts:9000 checks the amount." } }]));
+      toolCalls([{ name: "submit_verdict", args: { verdict: "fixed", explanation: "src/cart/total.ts:4 sums items. src/cart/total.ts:9000 checks the amount." } }]));
     const { findingId } = await seedFinding(org, 9, { path: "src/cart/total.ts", line: 4, githubCommentId: 7211, title: "Missing check" });
     const reply = await deliver("pull_request_review_comment", threadReply(org, 9, 7212, 7211, "Falso positivo. Já valida no chamador."));
-    await waitFor(() => ok("query", "chat:getThread", { threadId: reply.body.dispatch.threadId }, org.shard), answered);
+    const thread = await waitFor(() => ok("query", "chat:getThread", { threadId: reply.body.dispatch.threadId }, org.shard), answered);
+    const prompt = org.llm.calls.find(c => c.kind === "verify")!.user;
+    expect(prompt).toContain("src/cart/total.ts (finding)");
+    expect(prompt).toContain("4 |   const subtotal = items.reduce");
+    expect(thread.messages.at(-1).text).toContain("Could not verify the cited code in src/cart/total.ts.");
     expect(await findingRow(org, findingId)).toMatchObject({ status: "posted", verification: "unverifiable" });
     expect((await rows(org.shard, "learnedRules")).some(r => r.sourceFindingId === findingId)).toBe(false);
   });
