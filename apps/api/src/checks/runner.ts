@@ -1,0 +1,342 @@
+/**
+ * Pre-merge checks and the Merge Gate.
+ *
+ * `.prunae.yaml` (repository root) may declare natural-language checks, the gate policy and the visual-review routes:
+ *
+ * ```yaml
+ * checks:
+ *   - name: Migration safety
+ *     instructions: Every new SQL migration must be reversible and must not drop a column in the same release.
+ *     paths: ["migrations/**"]        # optional: only evaluated when the PR touches a matching file
+ *     severity: high                  # critical | high | medium | low | info (default medium)
+ *     blocking: true                  # a failure blocks the merge (default: warns)
+ * merge_gate:
+ *   block_on: [critical, high]        # OSV advisory severities that block (default critical, high)
+ *   block_on_request_changes: true    # a `request_changes` review verdict blocks (default true)
+ * visual:
+ *   routes: ["/", "/pricing"]
+ *   vision: false
+ * ```
+ *
+ * The checks that apply are evaluated in ONE mechanical LLM call (`reasoningMode: "none"`) that must answer through
+ * the `submit_check_results` tool; anything missing from the answer is an `error` outcome, never a silent pass.
+ * {@link decideMergeGate} then folds OSV advisories, check outcomes and the review verdict into `pass` | `warn` |
+ * `block`, deterministically.
+ */
+import { matchGlob, type Severity } from "@freecorps/prunae-core";
+import type { LlmRequest, LlmResult } from "../llm/client.ts";
+import { parseToolArguments } from "../llm/client.ts";
+import type { LlmToolDefinition } from "../llm/types.ts";
+import type { Advisory, AdvisorySeverity } from "./osv.ts";
+import { parseYaml, yamlObject, YamlError, type YamlValue } from "./yaml.ts";
+
+export const CHECKS_CHECK_RUN_NAME = "prunae/checks";
+export const CONFIG_FILE_NAMES = [".prunae.yaml", ".prunae.yml"] as const;
+
+const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low", "info"];
+const ADVISORY_SEVERITIES: readonly AdvisorySeverity[] = ["critical", "high", "medium", "low", "unknown"];
+
+export interface NaturalLanguageCheck {
+  name: string;
+  instructions: string;
+  paths: string[];
+  severity: Severity;
+  blocking: boolean;
+}
+
+export interface MergeGatePolicy {
+  blockOn: AdvisorySeverity[];
+  blockOnRequestChanges: boolean;
+}
+
+export interface VisualConfig {
+  routes: string[];
+  vision: boolean;
+}
+
+export interface PrunaeConfig {
+  checks: NaturalLanguageCheck[];
+  mergeGate: MergeGatePolicy;
+  visual: VisualConfig | null;
+  /** Problems found while reading the file (the rest of it still applies). */
+  warnings: string[];
+}
+
+export const DEFAULT_MERGE_GATE: MergeGatePolicy = { blockOn: ["critical", "high"], blockOnRequestChanges: true };
+
+export function emptyConfig(): PrunaeConfig {
+  return { checks: [], mergeGate: { ...DEFAULT_MERGE_GATE, blockOn: [...DEFAULT_MERGE_GATE.blockOn] }, visual: null, warnings: [] };
+}
+
+function strings(value: YamlValue | undefined): string[] {
+  if (typeof value === "string") return value.trim() === "" ? [] : [value.trim()];
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim());
+}
+
+/** Reads `.prunae.yaml`. A syntax error yields the default config plus a warning (the review never fails on it). */
+export function parsePrunaeConfig(text: string | null | undefined): PrunaeConfig {
+  const config = emptyConfig();
+  if (!text || text.trim() === "") return config;
+  let root: YamlValue;
+  try {
+    root = parseYaml(text);
+  } catch (error) {
+    config.warnings.push(error instanceof YamlError ? `.prunae.yaml: ${error.message}` : ".prunae.yaml could not be read");
+    return config;
+  }
+  const doc = yamlObject(root);
+  if (!doc) {
+    if (root !== null) config.warnings.push(".prunae.yaml: the top level must be a mapping");
+    return config;
+  }
+
+  const checks = doc.checks;
+  if (checks !== undefined && checks !== null && !Array.isArray(checks)) config.warnings.push(".prunae.yaml: `checks` must be a list");
+  const names = new Set<string>();
+  (Array.isArray(checks) ? checks : []).forEach((item, k) => {
+    const o = yamlObject(item);
+    const name = typeof o?.name === "string" ? o.name.trim().slice(0, 100) : "";
+    const instructions = typeof o?.instructions === "string" ? o.instructions.trim() : typeof o?.rule === "string" ? o.rule.trim() : "";
+    if (!o || name === "" || instructions === "") {
+      config.warnings.push(`.prunae.yaml: checks[${k}] needs a \`name\` and \`instructions\``);
+      return;
+    }
+    if (names.has(name.toLowerCase())) {
+      config.warnings.push(`.prunae.yaml: duplicate check name "${name}"`);
+      return;
+    }
+    names.add(name.toLowerCase());
+    const severity = typeof o.severity === "string" && (SEVERITIES as readonly string[]).includes(o.severity.toLowerCase()) ? (o.severity.toLowerCase() as Severity) : "medium";
+    if (typeof o.severity === "string" && severity !== o.severity.toLowerCase()) config.warnings.push(`.prunae.yaml: check "${name}" has an unknown severity`);
+    config.checks.push({
+      name,
+      instructions: instructions.slice(0, 2_000),
+      paths: strings(o.paths ?? o.path),
+      severity,
+      blocking: o.blocking === true,
+    });
+  });
+  if (config.checks.length > 20) {
+    config.warnings.push(".prunae.yaml: only the first 20 checks are evaluated");
+    config.checks = config.checks.slice(0, 20);
+  }
+
+  const gate = yamlObject(doc.merge_gate ?? doc.mergeGate);
+  if (gate) {
+    const blockOn = strings(gate.block_on ?? gate.blockOn).map((s) => s.toLowerCase());
+    if (gate.block_on !== undefined || gate.blockOn !== undefined) {
+      config.mergeGate.blockOn = ADVISORY_SEVERITIES.filter((s) => blockOn.includes(s));
+    }
+    const rc = gate.block_on_request_changes ?? gate.blockOnRequestChanges;
+    if (typeof rc === "boolean") config.mergeGate.blockOnRequestChanges = rc;
+  }
+
+  const visual = yamlObject(doc.visual);
+  if (visual) config.visual = { routes: strings(visual.routes), vision: visual.vision === true };
+  return config;
+}
+
+/** The checks whose `paths` globs match a changed file (a check without `paths` always applies). */
+export function applicableChecks(checks: readonly NaturalLanguageCheck[], changedPaths: readonly string[]): NaturalLanguageCheck[] {
+  return checks.filter((c) => c.paths.length === 0 || c.paths.some((glob) => changedPaths.some((p) => matchGlob(glob, p))));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Natural-language checks (one mechanical LLM call)
+// ---------------------------------------------------------------------------------------------------------------
+
+export type CheckOutcome = "pass" | "fail" | "error" | "skipped";
+
+export interface CheckResult {
+  name: string;
+  severity: Severity;
+  blocking: boolean;
+  outcome: CheckOutcome;
+  reason: string;
+}
+
+export const CHECKS_SYSTEM_PROMPT = [
+  "You are Prunae's pre-merge check evaluator. You receive a pull request diff and a list of repository checks written",
+  "in natural language. For EVERY check decide whether the pull request satisfies it, using only the diff as evidence.",
+  "A check passes when the PR does not violate it (including when it does not touch what the check is about).",
+  "A check fails only when the diff shows a concrete violation; quote the file and line in the reason.",
+  "Answer by calling submit_check_results exactly once, with one result per check, using the check names verbatim.",
+].join(" ");
+
+export const SUBMIT_CHECK_RESULTS_TOOL: LlmToolDefinition = {
+  name: "submit_check_results",
+  description: "Report the outcome of every pre-merge check.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    required: ["results"],
+    properties: {
+      results: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["name", "passed", "reason"],
+          properties: {
+            name: { type: "string", description: "The check name, verbatim." },
+            passed: { type: "boolean" },
+            reason: { type: "string", description: "One or two sentences; cite file:line for a failure." },
+          },
+        },
+      },
+    },
+  },
+};
+
+export function buildChecksPrompt(input: { title: string; checks: readonly NaturalLanguageCheck[]; diff: string }): string {
+  const list = input.checks
+    .map((c, k) => `${k + 1}. name: ${JSON.stringify(c.name)}\n   instructions: ${c.instructions.replace(/\n+/g, " ")}`)
+    .join("\n");
+  return `Pull request: ${input.title}\n\nChecks:\n${list}\n\nDiff:\n\`\`\`diff\n${input.diff}\n\`\`\``;
+}
+
+export type CompleteFn = (request: LlmRequest) => Promise<LlmResult>;
+
+export interface EvaluateChecksInput {
+  title: string;
+  checks: readonly NaturalLanguageCheck[];
+  /** The PR's unified diff (truncated to `maxDiffChars`). */
+  diff: string;
+  model: string;
+  complete: CompleteFn;
+  maxDiffChars?: number;
+  deadlineMs?: number;
+}
+
+function errored(checks: readonly NaturalLanguageCheck[], reason: string): CheckResult[] {
+  return checks.map((c) => ({ name: c.name, severity: c.severity, blocking: c.blocking, outcome: "error", reason }));
+}
+
+/** Evaluates `checks` with one tool-forced LLM call. Never throws: failures become `error` outcomes. */
+export async function evaluateNaturalLanguageChecks(input: EvaluateChecksInput): Promise<{ results: CheckResult[]; prompt: string; raw?: unknown }> {
+  if (input.checks.length === 0) return { results: [], prompt: "" };
+  const maxDiff = input.maxDiffChars ?? 60_000;
+  const diff = input.diff.length > maxDiff ? `${input.diff.slice(0, maxDiff)}\n… (diff truncated)` : input.diff;
+  const prompt = buildChecksPrompt({ title: input.title, checks: input.checks, diff });
+  let result: LlmResult;
+  try {
+    result = await input.complete({
+      model: input.model,
+      reasoningMode: "none",
+      messages: [
+        { role: "system", content: CHECKS_SYSTEM_PROMPT },
+        { role: "user", content: prompt },
+      ],
+      tools: [SUBMIT_CHECK_RESULTS_TOOL],
+      toolChoice: { name: SUBMIT_CHECK_RESULTS_TOOL.name },
+      maxOutputTokens: 2_000,
+      temperature: 0,
+      ...(input.deadlineMs !== undefined ? { deadlineMs: input.deadlineMs } : {}),
+    });
+  } catch (error) {
+    return { results: errored(input.checks, `evaluation failed: ${error instanceof Error ? error.message.slice(0, 200) : "error"}`), prompt };
+  }
+  const call = result.toolCalls.find((c) => c.name === SUBMIT_CHECK_RESULTS_TOOL.name);
+  let answers: { name?: unknown; passed?: unknown; reason?: unknown }[] = [];
+  try {
+    const args = call ? parseToolArguments<{ results?: unknown }>(call) : null;
+    answers = Array.isArray(args?.results) ? (args.results as typeof answers) : [];
+  } catch {
+    answers = [];
+  }
+  if (answers.length === 0) return { results: errored(input.checks, "the model returned no check results"), prompt, raw: result.text };
+  const byName = new Map(answers.filter((a) => typeof a.name === "string").map((a) => [String(a.name).trim().toLowerCase(), a]));
+  const results = input.checks.map((check): CheckResult => {
+    const answer = byName.get(check.name.toLowerCase());
+    if (!answer || typeof answer.passed !== "boolean") {
+      return { name: check.name, severity: check.severity, blocking: check.blocking, outcome: "error", reason: "no answer for this check" };
+    }
+    const reason = typeof answer.reason === "string" ? answer.reason.trim().slice(0, 600) : "";
+    return { name: check.name, severity: check.severity, blocking: check.blocking, outcome: answer.passed ? "pass" : "fail", reason };
+  });
+  return { results, prompt, raw: answers };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Merge Gate
+// ---------------------------------------------------------------------------------------------------------------
+
+export type GateDecision = "pass" | "warn" | "block";
+
+export interface MergeGateInput {
+  advisories: readonly Pick<Advisory, "id" | "package" | "version" | "severity" | "fixedVersion">[];
+  checks: readonly CheckResult[];
+  verdict?: "approve" | "comment" | "request_changes" | "partial";
+  /** OSV could not be queried although dependencies changed. */
+  osvError?: string;
+  policy?: MergeGatePolicy;
+}
+
+export interface MergeGateResult {
+  decision: GateDecision;
+  reasons: string[];
+  conclusion: "success" | "neutral" | "failure";
+}
+
+/**
+ * `block` when an advisory's severity is in `policy.blockOn`, a blocking check failed, or (by default) the review asked
+ * for changes; `warn` for any other advisory, failed / errored check, a partial review or an OSV outage; else `pass`.
+ */
+export function decideMergeGate(input: MergeGateInput): MergeGateResult {
+  const policy = input.policy ?? DEFAULT_MERGE_GATE;
+  const block: string[] = [];
+  const warn: string[] = [];
+  for (const a of input.advisories) {
+    const label = `${a.id} (${a.severity}) in ${a.package}@${a.version}${a.fixedVersion ? ` — fixed in ${a.fixedVersion}` : ""}`;
+    (policy.blockOn.includes(a.severity) ? block : warn).push(`Vulnerable dependency: ${label}`);
+  }
+  for (const c of input.checks) {
+    if (c.outcome === "fail") (c.blocking ? block : warn).push(`Check failed: ${c.name}${c.reason ? ` — ${c.reason}` : ""}`);
+    else if (c.outcome === "error") warn.push(`Check not evaluated: ${c.name}${c.reason ? ` — ${c.reason}` : ""}`);
+  }
+  if (input.verdict === "request_changes") (policy.blockOnRequestChanges ? block : warn).push("The review requested changes");
+  else if (input.verdict === "partial") warn.push("The review is partial: some files were not reviewed");
+  if (input.osvError) warn.push(`Dependency advisories unavailable: ${input.osvError}`);
+  const decision: GateDecision = block.length > 0 ? "block" : warn.length > 0 ? "warn" : "pass";
+  return {
+    decision,
+    reasons: [...block, ...warn],
+    conclusion: decision === "block" ? "failure" : decision === "warn" ? "neutral" : "success",
+  };
+}
+
+/** Check-run title and Markdown summary of a gate decision. */
+export function renderGateReport(input: {
+  gate: MergeGateResult;
+  advisories: readonly Advisory[];
+  checks: readonly CheckResult[];
+  dependencies: number;
+  warnings?: readonly string[];
+}): { title: string; summary: string } {
+  const icon = input.gate.decision === "block" ? "⛔" : input.gate.decision === "warn" ? "⚠️" : "✅";
+  const title = `Merge Gate: ${input.gate.decision}${input.advisories.length > 0 ? ` · ${input.advisories.length} advisory(ies)` : ""}${
+    input.checks.some((c) => c.outcome === "fail") ? ` · ${input.checks.filter((c) => c.outcome === "fail").length} failed check(s)` : ""
+  }`;
+  const lines = [`## ${icon} Merge Gate — **${input.gate.decision}**`, ""];
+  if (input.gate.reasons.length > 0) lines.push(...input.gate.reasons.map((r) => `- ${r}`), "");
+  lines.push(`### Dependency advisories (OSV)`, "");
+  if (input.dependencies === 0) lines.push("No dependency manifest changes.");
+  else if (input.advisories.length === 0) lines.push(`${input.dependencies} changed dependency(ies), no known advisories.`);
+  else {
+    lines.push("| Advisory | Severity | Package | Fixed in | Summary |", "|---|---|---|---|---|");
+    for (const a of input.advisories.slice(0, 50)) {
+      lines.push(`| [${a.id}](https://osv.dev/vulnerability/${encodeURIComponent(a.id)}) | ${a.severity} | \`${a.package}@${a.version}\` (${a.path}:${a.line}) | ${a.fixedVersion ?? "—"} | ${a.summary.replace(/\|/g, "\\|")} |`);
+    }
+  }
+  lines.push("", "### Repository checks", "");
+  if (input.checks.length === 0) lines.push("No `.prunae.yaml` checks apply to this pull request.");
+  else {
+    for (const c of input.checks) {
+      const mark = c.outcome === "pass" ? "✅" : c.outcome === "fail" ? (c.blocking ? "⛔" : "⚠️") : c.outcome === "error" ? "❔" : "➖";
+      lines.push(`- ${mark} **${c.name}** (${c.severity}${c.blocking ? ", blocking" : ""}): ${c.reason || c.outcome}`);
+    }
+  }
+  if (input.warnings && input.warnings.length > 0) lines.push("", "> [!NOTE]", ...input.warnings.map((w) => `> ${w}`));
+  return { title, summary: lines.join("\n") };
+}

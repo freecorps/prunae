@@ -39,6 +39,16 @@ export type ReviewGitHub = SnapshotSource &
       | "addReaction"
       | "listReviewThreads"
       | "resolveReviewThread"
+      // `@prunae fix` (Epic 8): suggestions and fix-branch commits through the Git Data API.
+      | "getFileText"
+      | "createReviewComment"
+      | "getRef"
+      | "createRef"
+      | "updateRef"
+      | "getGitCommit"
+      | "createBlob"
+      | "createTree"
+      | "createCommit"
     >
   >;
 
@@ -75,6 +85,15 @@ export interface ReviewRuntime {
   maxInlineComments?: number;
   /** Learned rules ranked into each part's Context Pack (default 8). */
   learnedRulesPerPart?: number;
+  /** Transport for OSV advisory queries (defaults to the global `fetch`). */
+  osvFetch?: FetchLike;
+  /** Transport for Cloudflare Browser Rendering / Workers AI and preview probes (defaults to the global `fetch`). */
+  cloudflareFetch?: FetchLike;
+  /**
+   * Browser Rendering credentials overriding `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`; `null` forces the
+   * unconfigured path.
+   */
+  browserRendering?: { accountId: string; apiToken: string } | null;
 }
 
 const REGISTRY = Symbol.for("prunae.review.runtime");

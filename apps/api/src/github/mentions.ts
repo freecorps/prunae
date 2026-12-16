@@ -21,6 +21,11 @@ export type PrunaeCommand =
   | { kind: "review" }
   /** `@prunae ignore [reason]`: stop / dismiss (semantics owned by the chat seam, Epic 5). */
   | { kind: "ignore"; reason: string }
+  /**
+   * `@prunae fix [suggestion|branch] [instruction]`: a guarded minimal patch for the thread's finding (or the PR's most
+   * severe fixable finding), as a committable suggestion (default) or a commit on a fix branch (`branch` / `commit`).
+   */
+  | { kind: "fix"; mode: "suggestion" | "branch"; instruction: string }
   /** Anything else: free-form chat addressed to Prunae (`instruction` may be empty for a bare mention). */
   | { kind: "chat"; instruction: string };
 
@@ -125,7 +130,8 @@ export function hasPrunaeMention(body: string): boolean {
 /**
  * Parses the first `@prunae` mention of a comment into a command, or `null` when Prunae is not mentioned.
  *
- * The command is the first word after the mention: `review` (also `re-review`) or `ignore`; anything else is chat.
+ * The command is the first word after the mention: `review` (also `re-review`), `ignore` or `fix` (also `autofix`);
+ * anything else is chat.
  */
 export function parsePrunaeMention(body: string): PrunaeCommand | null {
   const prose = stripMarkdownCode(body);
@@ -143,5 +149,13 @@ export function parsePrunaeMention(body: string): PrunaeCommand | null {
 
   if (verb === "review" || verb === "re-review") return { kind: "review" };
   if (verb === "ignore") return { kind: "ignore", reason: tail };
+  if (verb === "fix" || verb === "autofix") {
+    const modeWord = /^([A-Za-z]+)(?=$|[\s.!?,;:])/.exec(tail);
+    const word = modeWord?.[1]?.toLowerCase();
+    const branch = word === "branch" || word === "commit" || word === "push";
+    const suggestion = word === "suggestion" || word === "suggest" || word === "inline";
+    const instruction = branch || suggestion ? tail.slice(modeWord?.[0].length ?? 0).replace(/^[\s.!?,;:]+/, "").trim() : tail;
+    return { kind: "fix", mode: branch ? "branch" : "suggestion", instruction };
+  }
   return { kind: "chat", instruction: rest };
 }

@@ -13,6 +13,9 @@ export default defineApp({
     OPENAI_API_KEY: v.optional(v.string()),
     ANTHROPIC_API_KEY: v.optional(v.string()),
     OPENDESIGN_API_KEY: v.optional(v.string()),
+    // Visual PR review (Cloudflare Browser Rendering REST API + optional Workers AI vision pass).
+    CLOUDFLARE_ACCOUNT_ID: v.optional(v.string()),
+    CLOUDFLARE_API_TOKEN: v.optional(v.string()),
   },
 })
   .use(workflows)

@@ -10,3 +10,5 @@ export * from "./verdict.ts";
 export * from "./secrets.ts";
 export * from "./walkthrough.ts";
 export * from "./quality.ts";
+export * from "./dependencies.ts";
+export * from "./autofix.ts";

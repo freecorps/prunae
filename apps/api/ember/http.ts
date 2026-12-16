@@ -2,14 +2,17 @@ import { httpRouter } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { httpAction, type ActionCtx } from "./_generated/server";
+import type { AutofixRequestResult } from "./autofix";
 import type { ChatHandleResult } from "./chat";
 import type { WebhookEnqueueSkipReason } from "./reviews";
+import type { RecordPreviewResult } from "./visual";
 import { getGitHubAppAuth, GitHubAuthError } from "../src/github/auth.ts";
 import { createInstallationClient, GitHubApiError } from "../src/github/client.ts";
 import { isPrunaeBot, parsePrunaeMention, type PrunaeCommand } from "../src/github/mentions.ts";
 import { badgeFor, renderBadge, type BadgeState } from "../src/badges/svg.ts";
 import type { SnapshotCache } from "../src/context/snapshotCache.ts";
 import { verifyGitHubSignature } from "../src/github/signature.ts";
+import { handleMcpBody, MCP_PROTOCOL_VERSION, type McpToolHost } from "../src/mcp/server.ts";
 
 const http = httpRouter();
 
@@ -165,6 +168,8 @@ export type WebhookDispatch =
       reason: ReviewSkipReason;
     }
   | { kind: "pull_request_closed"; orgShardKey: string; prNumber: number; canceled: number }
+  | ({ kind: "visual"; orgShardKey: string; headSha: string; previewUrl: string } & RecordPreviewResult)
+  | ({ kind: "autofix"; orgShardKey: string; prNumber: number; mode: "suggestion" | "branch" } & AutofixRequestResult)
   | ({ kind: "chat"; seam: "chat:handleComment"; request: ChatCommentRequest } & ChatHandleResult);
 
 /**
@@ -468,6 +473,7 @@ async function onComment(
   }
 
   // A reply without a mention only matters inside a thread rooted at a Prunae finding.
+  // (`@prunae fix` uses the same lookup: inside a finding's thread it fixes that finding.)
   const finding =
     inReplyToId === null
       ? null
@@ -477,6 +483,20 @@ async function onComment(
           githubCommentId: inReplyToId,
         });
   if (!command && !finding) return { kind: "ignored", reason: "no_mention" };
+
+  if (command?.kind === "fix") {
+    const result = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.autofix.request, {
+      repository: { githubRepoId: repo.githubRepoId, fullName: repo.fullName },
+      prNumber,
+      mode: command.mode,
+      instruction: command.instruction,
+      requestedBy: author,
+      triggerCommentId: commentId,
+      triggerSource: source,
+      ...(finding ? { findingId: finding.findingId } : {}),
+    });
+    return { kind: "autofix", orgShardKey: route.orgShardKey, prNumber, mode: command.mode, ...result };
+  }
 
   return handleChatComment(ctx, {
     orgShardKey: route.orgShardKey,
@@ -492,8 +512,51 @@ async function onComment(
   });
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// deployment_status (visual PR review on preview deployments)
+// ---------------------------------------------------------------------------------------------------------------
+
+const PRODUCTION_ENVIRONMENT = /^(?:prod|production|live|main)$/i;
+
+/**
+ * A successful deployment of a commit with a preview URL (Cloudflare Pages, Vercel, Netlify …): recorded against the
+ * PR reviewed at that head SHA, and a Browser Rendering visual check is scheduled on the org shard.
+ */
+async function onDeploymentStatus(ctx: ActionCtx, action: string, payload: Json): Promise<WebhookDispatch> {
+  if (action !== "created" && action !== "") return { kind: "ignored", reason: `unhandled_action:${action}` };
+  const status = obj(payload.deployment_status);
+  const deployment = obj(payload.deployment);
+  const repo = repoContext(payload);
+  const state = str(status, "state");
+  if (!status || !deployment || !repo) return { kind: "ignored", reason: "malformed_payload" };
+  if (state !== "success") return { kind: "ignored", reason: `deployment_state:${state ?? "unknown"}` };
+  const headSha = str(deployment, "sha");
+  if (!headSha || !/^[0-9a-f]{7,64}$/i.test(headSha)) return { kind: "ignored", reason: "malformed_payload" };
+  const environment = str(status, "environment") ?? str(deployment, "environment");
+  if (deployment.production_environment === true || (environment !== null && PRODUCTION_ENVIRONMENT.test(environment))) {
+    return { kind: "ignored", reason: "production_deployment" };
+  }
+  const previewUrl = str(status, "environment_url") || str(status, "target_url") || str(obj(deployment.payload), "web_url");
+  if (!previewUrl) return { kind: "ignored", reason: "no_preview_url" };
+
+  const route = await resolveRoute(ctx, repo);
+  if (!route) return { kind: "ignored", reason: "unknown_repository" };
+  if (route.suspended) return { kind: "ignored", reason: "installation_suspended" };
+  const deploymentId = num(deployment, "id");
+  const result = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.visual.recordPreview, {
+    githubRepoId: repo.githubRepoId,
+    headSha,
+    previewUrl,
+    ...(environment !== null ? { environment } : {}),
+    ...(deploymentId !== null ? { githubDeploymentId: deploymentId } : {}),
+  });
+  return { kind: "visual", orgShardKey: route.orgShardKey, headSha, previewUrl, ...result };
+}
+
 async function dispatch(ctx: ActionCtx, event: string, action: string, payload: Json): Promise<WebhookDispatch> {
   switch (event) {
+    case "deployment_status":
+      return onDeploymentStatus(ctx, action, payload);
     case "installation":
       return onInstallation(ctx, action, payload);
     case "installation_repositories":
@@ -617,6 +680,60 @@ http.route({
       },
     });
   }),
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// MCP: POST /mcp?org=<orgShardKey> (signed-in users; JSON-RPC 2.0, read-only coding-agent tools)
+// ---------------------------------------------------------------------------------------------------------------
+
+const MCP_MAX_BODY_BYTES = 256 * 1024;
+
+function mcpShard(request: Request): string | null {
+  const url = new URL(request.url);
+  const param = url.searchParams.get("org") ?? url.searchParams.get("shard") ?? request.headers.get("x-prunae-org");
+  if (!param) return null;
+  const shard = param.startsWith("org:") ? param : orgShard(param);
+  return shard !== GLOBAL_SHARD && /^org:[A-Za-z0-9._-]{1,100}$/.test(shard) ? shard : null;
+}
+
+http.route({
+  path: "/mcp",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthenticated: send `Authorization: Bearer <token>`" } }), {
+        status: 401,
+        headers: { "content-type": "application/json; charset=utf-8", "www-authenticate": 'Bearer realm="prunae-mcp"' },
+      });
+    }
+    const shard = mcpShard(request);
+    if (!shard) return json({ jsonrpc: "2.0", id: null, error: { code: -32602, message: "Pass the organization: POST /mcp?org=<orgShardKey>" } }, 400);
+    const length = Number(request.headers.get("content-length") ?? "0");
+    if (Number.isFinite(length) && length > MCP_MAX_BODY_BYTES) return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request too large" } }, 413);
+    const body = await request.text();
+    if (body.length > MCP_MAX_BODY_BYTES) return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request too large" } }, 413);
+
+    const org = ctx.onShard(shard);
+    const host: McpToolHost = {
+      listReviews: (args) => org.runQuery(internal.mcp.listReviews, args),
+      getReview: async (args) => (await org.runQuery(internal.mcp.getReview, args)) ?? { error: "review not found" },
+      listFindings: (args) => org.runQuery(internal.mcp.listFindings, args),
+      listRules: (args) => org.runQuery(internal.mcp.listRules, args),
+      usageSummary: () => org.runQuery(internal.mcp.usageSummary, {}),
+    };
+    const result = await handleMcpBody(body, host);
+    const headers = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "mcp-protocol-version": MCP_PROTOCOL_VERSION };
+    if (result === null) return new Response(null, { status: 202, headers });
+    return new Response(JSON.stringify(result), { status: 200, headers });
+  }),
+});
+
+// The Streamable HTTP transport's optional server-to-client stream is not offered.
+http.route({
+  path: "/mcp",
+  method: "GET",
+  handler: httpAction(async () => new Response(null, { status: 405, headers: { allow: "POST" } })),
 });
 
 http.route({

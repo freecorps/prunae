@@ -39,6 +39,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { components, internalAction, type ActionCtx } from "./_generated/server";
+import type { PremergeSummary } from "./checks";
 import { estimateCallCost, resolveApiKey } from "./llm";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
 import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
@@ -1414,12 +1415,27 @@ async function afterReviewing(
   }
   if (published.canceled) return { status: "canceled" };
 
+  // Pre-merge checks + Merge Gate (OSV, `.prunae.yaml` checks): never fails the review.
+  let checks: PremergeSummary;
+  try {
+    checks = await step.runAction(internal.checks.runPremerge, { reviewId, verdict: published.verdict }, { name: "premerge-checks" });
+  } catch (error) {
+    checks = { status: "failed", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) };
+  }
+
   await step.runMutation(internal.reviews.markStatus, {
     reviewId,
     status: "completed",
     verdict: published.verdict,
     ...(published.error !== undefined ? { error: `publish: ${published.error}` } : {}),
   });
+  // `review.completed` / `finding.critical` outbound webhooks (queued in the mutation's transaction).
+  let webhooks: { events: string[]; deliveries: number } | undefined;
+  try {
+    webhooks = await step.runMutation(internal.outboundWebhooks.emitReviewCompleted, { reviewId });
+  } catch (error) {
+    console.error(`prunae: outbound webhooks of review ${reviewId} not queued: ${error instanceof Error ? error.message : String(error)}`);
+  }
   return {
     status: "completed",
     partial: published.verdict === "partial",
@@ -1427,6 +1443,8 @@ async function afterReviewing(
     verdict: published.verdict,
     findingsPosted: published.findingsPosted,
     critique: critiqued,
+    checks,
+    ...(webhooks !== undefined ? { webhooks } : {}),
   };
 }
 
@@ -1442,6 +1460,8 @@ export type ReviewWorkflowResult =
       verdict?: Verdict;
       findingsPosted?: number;
       critique?: CritiqueStepSummary;
+      checks?: PremergeSummary;
+      webhooks?: { events: string[]; deliveries: number };
     }
   | { status: "failed"; code: string; error: string }
   | { status: "canceled" };

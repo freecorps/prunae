@@ -1337,6 +1337,90 @@ export class GitHubClient {
   }
 
   // -------------------------------------------------------------------------------------------------------------
+  // Inline review comments (autofix suggestions)
+  // -------------------------------------------------------------------------------------------------------------
+
+  /** One inline review comment on `path` at `line` (`startLine` for a range) of `commitId`, outside any review. */
+  async createReviewComment(owner: string, repo: string, pullNumber: number, input: CreateReviewCommentInput): Promise<ReviewComment> {
+    if (!Number.isInteger(input.line) || input.line < 1) {
+      throw new GitHubApiError({ message: `Review comment on ${input.path} has an invalid line ${input.line}`, status: 0, code: "invalid_request" });
+    }
+    const side = input.side ?? "RIGHT";
+    const body: Record<string, string | number> = { body: input.body, commit_id: input.commitId, path: input.path, line: input.line, side };
+    if (input.startLine !== undefined && input.startLine !== input.line) {
+      if (!Number.isInteger(input.startLine) || input.startLine < 1 || input.startLine > input.line) {
+        throw new GitHubApiError({ message: `Review comment on ${input.path} starts after line ${input.line}`, status: 0, code: "invalid_request" });
+      }
+      body.start_line = input.startLine;
+      body.start_side = side;
+    }
+    const { data } = await this.#send("POST", `${repoPath(owner, repo)}/pulls/${seg(pullNumber)}/comments`, body);
+    return readReviewComment(data);
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Git Data API (autofix commits without a local git: blob → tree → commit → ref)
+  // -------------------------------------------------------------------------------------------------------------
+
+  /** A ref such as `heads/main` (no `refs/` prefix), or `null` when it does not exist. */
+  async getRef(owner: string, repo: string, ref: string): Promise<GitRef | null> {
+    try {
+      return readGitRef(await this.#get(`${repoPath(owner, repo)}/git/ref/${encodeRef(stripRefsPrefix(ref))}`));
+    } catch (error) {
+      if (error instanceof GitHubApiError && error.code === "not_found") return null;
+      throw error;
+    }
+  }
+
+  /** Creates `refs/heads/<branch>` (pass the full `refs/...` name or a `heads/...` short one) at `sha`. */
+  async createRef(owner: string, repo: string, ref: string, sha: string): Promise<GitRef> {
+    const { data } = await this.#send("POST", `${repoPath(owner, repo)}/git/refs`, { ref: `refs/${stripRefsPrefix(ref)}`, sha });
+    return readGitRef(data);
+  }
+
+  /** Moves an existing ref to `sha` (`force` allows a non-fast-forward move). */
+  async updateRef(owner: string, repo: string, ref: string, sha: string, force = false): Promise<GitRef> {
+    const { data } = await this.#send("PATCH", `${repoPath(owner, repo)}/git/refs/${encodeRef(stripRefsPrefix(ref))}`, { sha, force });
+    return readGitRef(data);
+  }
+
+  /** A commit object of the Git Data API (its tree and parents). */
+  async getGitCommit(owner: string, repo: string, sha: string): Promise<GitCommit> {
+    return readGitCommit(await this.#get(`${repoPath(owner, repo)}/git/commits/${seg(sha)}`));
+  }
+
+  /** Stores `content` as a blob (UTF-8 text by default, or already base64-encoded bytes). */
+  async createBlob(owner: string, repo: string, content: string, encoding: "utf-8" | "base64" = "utf-8"): Promise<GitObjectRef> {
+    const { data } = await this.#send("POST", `${repoPath(owner, repo)}/git/blobs`, { content, encoding });
+    const o = asObject(data, "blob");
+    return { sha: str(o, "sha"), url: optStr(o, "url") ?? "" };
+  }
+
+  /** A tree on top of `baseTree`: each entry sets a path to a blob (`sha`), inline `content`, or deletes it (`sha: null`). */
+  async createTree(owner: string, repo: string, baseTree: string | null, entries: readonly CreateTreeEntry[]): Promise<GitObjectRef> {
+    const tree = entries.map((e) => {
+      const entry: Record<string, string | null> = { path: e.path, mode: e.mode ?? "100644", type: e.type ?? "blob" };
+      if (e.content !== undefined) entry.content = e.content;
+      else entry.sha = e.sha ?? null;
+      return entry;
+    });
+    const body: Record<string, unknown> = { tree };
+    if (baseTree !== null) body.base_tree = baseTree;
+    const { data } = await this.#send("POST", `${repoPath(owner, repo)}/git/trees`, body);
+    const o = asObject(data, "tree");
+    return { sha: str(o, "sha"), url: optStr(o, "url") ?? "" };
+  }
+
+  /** A commit of `tree` on top of `parents` (author / committer default to the App's bot identity). */
+  async createCommit(owner: string, repo: string, input: CreateCommitInput): Promise<GitCommit> {
+    const body: Record<string, unknown> = { message: input.message, tree: input.tree, parents: [...input.parents] };
+    if (input.author !== undefined) body.author = input.author;
+    if (input.committer !== undefined) body.committer = input.committer;
+    const { data } = await this.#send("POST", `${repoPath(owner, repo)}/git/commits`, body);
+    return readGitCommit(data);
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
   // Reactions
   // -------------------------------------------------------------------------------------------------------------
 
@@ -1352,6 +1436,84 @@ export class GitHubClient {
     const o = asObject(data, "reaction");
     return { id: num(o, "id"), content: str(o, "content") as ReactionContent, created: status === 201 };
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Git Data API types
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface GitRef {
+  /** Full name, e.g. `refs/heads/prunae/fix-pr-7-0a1b2c3d`. */
+  ref: string;
+  sha: string;
+}
+
+export interface GitObjectRef {
+  sha: string;
+  url: string;
+}
+
+export interface GitCommit {
+  sha: string;
+  treeSha: string;
+  parents: string[];
+  message: string;
+  htmlUrl: string | null;
+}
+
+export interface CreateTreeEntry {
+  path: string;
+  /** `100644` file (default), `100755` executable, `120000` symlink. */
+  mode?: "100644" | "100755" | "120000";
+  type?: "blob";
+  /** Blob SHA; `null` deletes the path. */
+  sha?: string | null;
+  /** Inline UTF-8 content instead of a blob SHA. */
+  content?: string;
+}
+
+export interface GitIdentity {
+  name: string;
+  email: string;
+  date?: string;
+}
+
+export interface CreateCommitInput {
+  message: string;
+  tree: string;
+  parents: readonly string[];
+  author?: GitIdentity;
+  committer?: GitIdentity;
+}
+
+export interface CreateReviewCommentInput {
+  body: string;
+  commitId: string;
+  path: string;
+  line: number;
+  startLine?: number;
+  side?: DiffSide;
+}
+
+function stripRefsPrefix(ref: string): string {
+  return ref.replace(/^\/+/, "").replace(/^refs\//, "");
+}
+
+function readGitRef(value: unknown): GitRef {
+  const o = asObject(value, "git ref");
+  return { ref: str(o, "ref"), sha: str(asObject(o.object, "git ref object"), "sha") };
+}
+
+function readGitCommit(value: unknown): GitCommit {
+  const o = asObject(value, "git commit");
+  const parents = Array.isArray(o.parents) ? o.parents.filter(isObject).map((p) => str(p, "sha")) : [];
+  return {
+    sha: str(o, "sha"),
+    treeSha: str(asObject(o.tree, "git commit tree"), "sha"),
+    parents,
+    message: optStr(o, "message") ?? "",
+    htmlUrl: optStr(o, "html_url"),
+  };
 }
 
 /** Client authenticated as a GitHub App installation (401 → token invalidated and retried once). */

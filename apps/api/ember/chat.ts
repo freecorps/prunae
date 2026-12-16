@@ -92,6 +92,8 @@ const vPrunaeCommand = v.union(
   v.object({ kind: v.literal("review") }),
   v.object({ kind: v.literal("ignore"), reason: v.string() }),
   v.object({ kind: v.literal("chat"), instruction: v.string() }),
+  // `@prunae fix` is routed to `autofix:request` by the webhook; accepted here so a request is never rejected.
+  v.object({ kind: v.literal("fix"), mode: v.union(v.literal("suggestion"), v.literal("branch")), instruction: v.string() }),
 );
 
 const vCommentSource = v.union(v.literal("issue_comment"), v.literal("pull_request_review_comment"));

@@ -85,6 +85,27 @@ const vBacktestArmScore = v.object({
 
 const vPeerSourceKind = v.union(v.literal("bot"), v.literal("human"), v.literal("bugfix"));
 
+const vVisualStatus = v.union(
+  v.literal("queued"),
+  v.literal("running"),
+  v.literal("completed"),
+  v.literal("failed"),
+  v.literal("skipped_unconfigured"),
+);
+
+/** A console message or uncaught page error captured on one route in one viewport. */
+const vVisualIssue = v.object({ viewport: v.string(), route: v.string(), message: v.string() });
+
+const vGateDecision = v.union(v.literal("pass"), v.literal("warn"), v.literal("block"));
+
+const vAdvisorySeverity = v.union(
+  v.literal("critical"),
+  v.literal("high"),
+  v.literal("medium"),
+  v.literal("low"),
+  v.literal("unknown"),
+);
+
 const vChatCitation = v.object({
   id: v.string(),
   tool: v.string(),
@@ -429,6 +450,124 @@ export default defineSchema({
       completedAt: v.optional(v.number()),
       error: v.optional(v.string()),
     }).index("by_created", ["createdAt"]),
+
+    // ── Cloudflare-native superpowers (Epic 8) ───────────────────────
+    /**
+     * A Browser Rendering pass over a PR preview deployment (`deployment_status` success): every configured route in a
+     * desktop and a mobile viewport. Screenshots and the full report live in R2; the row keeps keys and capped
+     * diagnostics.
+     */
+    visualChecks: defineTable({
+      repoId: v.id("repositories"),
+      prNumber: v.number(),
+      reviewId: v.optional(v.id("reviews")),
+      headSha: v.string(),
+      previewUrl: v.string(),
+      environment: v.optional(v.string()),
+      githubDeploymentId: v.optional(v.number()),
+      status: vVisualStatus,
+      routes: v.array(v.string()),
+      screenshots: v.array(
+        v.object({ viewport: v.string(), route: v.string(), r2Key: v.string(), width: v.number(), height: v.number(), bytes: v.number() }),
+      ),
+      consoleErrors: v.array(vVisualIssue),
+      pageErrors: v.array(vVisualIssue),
+      networkFailures: v.array(
+        v.object({ viewport: v.string(), route: v.string(), url: v.string(), status: v.number(), method: v.optional(v.string()) }),
+      ),
+      issueCount: v.number(),
+      visionSummary: v.optional(v.string()),
+      r2ReportKey: v.optional(v.string()),
+      githubCommentId: v.optional(v.number()),
+      error: v.optional(v.string()),
+      createdAt: v.number(),
+      startedAt: v.optional(v.number()),
+      completedAt: v.optional(v.number()),
+    })
+      .index("by_review", ["reviewId"])
+      .index("by_repo_pr", ["repoId", "prNumber"])
+      .index("by_repo_sha", ["repoId", "headSha"]),
+
+    /**
+     * Pre-merge checks of a review: OSV advisories for the dependencies the PR changes, the `.prunae.yaml`
+     * natural-language checks, and the Merge Gate decision reported as the `prunae/checks` check run. The full trace
+     * (prompts, OSV responses) lives in R2 (`r2TraceKey`).
+     */
+    checkRuns: defineTable({
+      reviewId: v.id("reviews"),
+      repoId: v.id("repositories"),
+      prNumber: v.number(),
+      headSha: v.string(),
+      status: v.union(v.literal("running"), v.literal("completed"), v.literal("failed")),
+      decision: v.optional(vGateDecision),
+      reasons: v.array(v.string()),
+      dependencies: v.number(),
+      advisories: v.array(
+        v.object({
+          id: v.string(),
+          ecosystem: v.string(),
+          package: v.string(),
+          version: v.string(),
+          severity: vAdvisorySeverity,
+          summary: v.string(),
+          fixedVersion: v.optional(v.string()),
+          aliases: v.array(v.string()),
+          path: v.string(),
+          line: v.number(),
+        }),
+      ),
+      checks: v.array(
+        v.object({
+          name: v.string(),
+          severity: vSeverity,
+          blocking: v.boolean(),
+          outcome: v.union(v.literal("pass"), v.literal("fail"), v.literal("error"), v.literal("skipped")),
+          reason: v.string(),
+        }),
+      ),
+      githubCheckRunId: v.optional(v.number()),
+      r2TraceKey: v.optional(v.string()),
+      error: v.optional(v.string()),
+      createdAt: v.number(),
+      completedAt: v.optional(v.number()),
+    })
+      .index("by_review", ["reviewId"])
+      .index("by_repo_pr", ["repoId", "prNumber"]),
+
+    /** `@prunae fix` requests: the guarded patch (archived in R2) and how it was published. */
+    autofixJobs: defineTable({
+      repoId: v.id("repositories"),
+      prNumber: v.number(),
+      reviewId: v.optional(v.id("reviews")),
+      findingId: v.optional(v.id("findings")),
+      mode: v.union(v.literal("suggestion"), v.literal("branch")),
+      status: v.union(
+        v.literal("queued"),
+        v.literal("running"),
+        v.literal("completed"),
+        v.literal("rejected"),
+        v.literal("failed"),
+      ),
+      path: v.optional(v.string()),
+      instruction: v.optional(v.string()),
+      requestedBy: v.string(),
+      triggerCommentId: v.optional(v.number()),
+      triggerSource: v.optional(v.union(v.literal("issue_comment"), v.literal("pull_request_review_comment"))),
+      /** Why a guard refused the fix (`vcs_metadata`, `workflow`, `secret_detected`, `no_fix` …). */
+      rejection: v.optional(v.string()),
+      headSha: v.optional(v.string()),
+      branch: v.optional(v.string()),
+      commitSha: v.optional(v.string()),
+      githubCommentId: v.optional(v.number()),
+      r2PatchKey: v.optional(v.string()),
+      linesChanged: v.optional(v.number()),
+      error: v.optional(v.string()),
+      createdAt: v.number(),
+      completedAt: v.optional(v.number()),
+    })
+      .index("by_review", ["reviewId"])
+      .index("by_repo_pr", ["repoId", "prNumber"])
+      .index("by_trigger_comment", ["triggerCommentId"]),
 
     usageLedger: defineTable({
       endpointId: v.optional(v.id("llmEndpoints")),
