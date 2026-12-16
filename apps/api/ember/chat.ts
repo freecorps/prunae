@@ -533,6 +533,7 @@ export const recordVerification = internalMutation({
     const resolve = verdict === "fixed" && (finding.status === "posted" || finding.status === "draft");
     if (dispute && resolve) {
       applyFindingFeedback(ctx, finding, "dismiss", { ...dispute, source: "github" });
+      ctx.db.patch(findingId, { verification: verdict });
       return { resolved: true };
     }
     ctx.db.patch(findingId, {
@@ -969,6 +970,7 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
     reasoning = result.reasoning;
     const parsed = parseVerdict(result.toolCalls, result.text);
     const evidence = parseReferences(parsed.explanation, { knownPaths: wanted.keys() });
+    // A developer may point to a deleted file. A model citation to a specific deleted line is never proof.
     verdict = guardVerdict(parsed, { findingPath: finding.path, windows, deletedPaths: deleted, references: [...refs, ...evidence] });
     if (verdict.verdict === "fixed" && dispute && (!context.findingReview?.headSha || !evidence.some(e => e.line !== undefined))) {
       verdict = { verdict: "unverifiable", explanation: "The original review lacks a verifiable counterexample." };

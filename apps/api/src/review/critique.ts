@@ -263,6 +263,7 @@ export function parseCritiqueGrades(raw: unknown, validIds: ReadonlySet<string>)
       warnings.push(`grade ${index}: unknown finding id ${JSON.stringify(e.id ?? null)}`);
       return;
     }
+    // Leave repeated ids in seen so a third grade cannot rehabilitate an ambiguous result.
     if (seen.has(id)) {
       warnings.push(`grade ${index}: ${id} graded twice; withheld`);
       const prior = grades.findIndex((g) => g.id === id);

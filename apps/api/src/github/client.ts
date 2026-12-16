@@ -1002,7 +1002,8 @@ export class GitHubClient {
     const checks = asObject(asObject(commit.statusCheckRollup, "rollup").contexts, "contexts");
     return asObject(checks.pageInfo, "page").hasNextPage === false && asArray(checks.nodes, "checks").every((node) => {
       const c = asObject(node, "check");
-      return c.isRequired === false || (checkId !== undefined && c.databaseId === checkId)
+      // Optional CI is advisory. Only this review's own running check can be ignored among required checks.
+      return c.isRequired === false || (checkId !== undefined && c.databaseId === checkId && c.status === "IN_PROGRESS")
         || c.state === "SUCCESS" || (c.status === "COMPLETED" && c.conclusion === "SUCCESS");
     });
   }
