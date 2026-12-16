@@ -1,0 +1,219 @@
+import {
+  ACTIVE_STATUSES,
+  SEVERITIES,
+  type FindingRow,
+  type ReviewDetail,
+  type ReviewRow,
+  type ReviewStatus,
+  type ReviewTrigger,
+  type Severity,
+  type Verdict,
+} from "./types";
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Labels
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+export const VERDICT_LABEL: Record<Verdict, string> = {
+  approve: "Approved",
+  comment: "Commented",
+  request_changes: "Changes requested",
+  partial: "Partial",
+};
+
+export const STATUS_LABEL: Record<ReviewStatus, string> = {
+  queued: "Queued",
+  preparing: "Preparing",
+  reviewing: "Reviewing",
+  critiquing: "Critiquing",
+  publishing: "Publishing",
+  completed: "Completed",
+  failed: "Failed",
+  canceled: "Canceled",
+};
+
+export const TRIGGER_LABEL: Record<ReviewTrigger, string> = {
+  opened: "opened",
+  synchronize: "synchronize",
+  manual: "manual",
+  mention: "mention",
+};
+
+export const SEVERITY_LABEL: Record<Severity, string> = {
+  critical: "Critical",
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+  info: "Info",
+};
+
+export function isRunning(status: ReviewStatus): boolean {
+  return ACTIVE_STATUSES.includes(status);
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Filters
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+export const REVIEW_FILTERS = [
+  { id: "all", label: "All" },
+  { id: "running", label: "Running" },
+  { id: "request_changes", label: "Changes requested" },
+  { id: "partial", label: "Partial" },
+  { id: "approve", label: "Approved" },
+] as const;
+
+export type ReviewFilter = (typeof REVIEW_FILTERS)[number]["id"];
+
+export function matchesFilter(review: ReviewRow, filter: ReviewFilter): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "running":
+      return isRunning(review.status);
+    default:
+      return review.verdict === filter;
+  }
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Numbers
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+/** `48s`, `2m 14s`, `1h 03m`. */
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  if (minutes < 60) return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** `$0.04 · 0.011 cr` */
+export function formatCost(usd: number, credits: number): string {
+  return `$${usd.toFixed(2)} · ${credits.toFixed(3)} cr`;
+}
+
+const INTEGER = new Intl.NumberFormat("en-US");
+
+export function formatInt(value: number): string {
+  return INTEGER.format(value);
+}
+
+/** `just now`, `4m ago`, `3h ago`, `2d ago`. */
+export function formatAgo(at: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  if (seconds < 45) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
+export function shortSha(sha: string): string {
+  return sha.slice(0, 7);
+}
+
+export function reviewDurationMs(review: ReviewRow, now: number): number {
+  return (review.completedAt ?? now) - review.startedAt;
+}
+
+export function coverageRatio(review: ReviewRow): number {
+  if (review.filesChanged <= 0) return 0;
+  return Math.min(1, review.filesReviewed / review.filesChanged);
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Pipeline stages
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+export type StageId = "prepare" | "parts" | "critique" | "publish";
+export type StageState = "pending" | "active" | "done" | "failed";
+
+export const STAGES: readonly { id: StageId; label: string }[] = [
+  { id: "prepare", label: "Prepare" },
+  { id: "parts", label: "Parts" },
+  { id: "critique", label: "Critique" },
+  { id: "publish", label: "Publish" },
+];
+
+const STAGE_OF_STATUS: Partial<Record<ReviewStatus, number>> = {
+  queued: -1,
+  preparing: 0,
+  reviewing: 1,
+  critiquing: 2,
+  publishing: 3,
+  completed: 4,
+};
+
+/** Where the review stands in `prepare → parts → critique → publish`. */
+export function stageStates(detail: Pick<ReviewDetail, "review" | "parts">): Record<StageId, StageState> {
+  const { review, parts } = detail;
+  let current = STAGE_OF_STATUS[review.status];
+  let failedAt: number | null = null;
+  if (current === undefined) {
+    // failed / canceled: stop at the first stage that did not finish.
+    const partsDone = parts.length > 0 && parts.every((p) => p.status === "completed" || p.status === "degraded");
+    failedAt = parts.length === 0 ? 0 : partsDone ? 2 : 1;
+    current = failedAt;
+  }
+  const result = {} as Record<StageId, StageState>;
+  STAGES.forEach((stage, index) => {
+    if (failedAt !== null && index === failedAt) result[stage.id] = "failed";
+    else if (index < current) result[stage.id] = "done";
+    else if (index === current && failedAt === null) result[stage.id] = "active";
+    else result[stage.id] = "pending";
+  });
+  return result;
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Findings
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+export interface FindingGroup {
+  /** The finding shown; the rest of its `groupKey` are listed as "Also at". */
+  primary: FindingRow;
+  also: FindingRow[];
+}
+
+/** Findings by severity (most severe first), duplicates of one issue folded under their first location. */
+export function groupFindings(findings: readonly FindingRow[]): { severity: Severity; groups: FindingGroup[] }[] {
+  // Drafts the critique dropped never reach the PR; findings a person dismissed stay listed, muted.
+  const visible = findings.filter((f) => f.critiqueGrade !== "dismissed");
+  const byKey = new Map<string, FindingGroup>();
+  const groups: FindingGroup[] = [];
+  for (const finding of visible) {
+    const key = finding.groupKey;
+    const existing = key ? byKey.get(key) : undefined;
+    if (existing) {
+      existing.also.push(finding);
+      continue;
+    }
+    const group: FindingGroup = { primary: finding, also: [] };
+    if (key) byKey.set(key, group);
+    groups.push(group);
+  }
+  return SEVERITIES.map((severity) => ({
+    severity,
+    groups: groups
+      .filter((g) => g.primary.severity === severity)
+      .sort((a, b) => a.primary.path.localeCompare(b.primary.path) || a.primary.line - b.primary.line),
+  })).filter((section) => section.groups.length > 0);
+}
+
+export function findingLocation(finding: Pick<FindingRow, "path" | "line" | "endLine">): string {
+  return finding.endLine && finding.endLine !== finding.line
+    ? `${finding.path}:${finding.line}–${finding.endLine}`
+    : `${finding.path}:${finding.line}`;
+}
+
+export function githubPullUrl(review: Pick<ReviewRow, "repoFullName" | "prNumber">): string {
+  return `https://github.com/${review.repoFullName}/pull/${review.prNumber}`;
+}
+
+export function githubCommentUrl(review: Pick<ReviewRow, "repoFullName" | "prNumber">, commentId: number): string {
+  return `${githubPullUrl(review)}#discussion_r${commentId}`;
+}

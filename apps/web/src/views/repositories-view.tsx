@@ -1,0 +1,181 @@
+import { ArrowRight, GitBranch } from "lucide-react";
+import { useMemo, useState } from "react";
+import { toast } from "sonner";
+import { formatAgo, isRunning } from "@/components/reviews/format";
+import { ReviewStateBadge, Tag } from "@/components/reviews/review-badges";
+import type { RepositoryRow, ReviewRow } from "@/components/reviews/types";
+import { useNow } from "@/components/reviews/use-now";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useReviewsData } from "@/lib/use-reviews-data";
+import { cn } from "@/lib/utils";
+import { ViewHeader } from "./placeholder-view";
+
+export interface RepositoriesViewProps {
+  /** Jump to the Reviews view narrowed to one repository. */
+  onOpenReviews?: (repoFullName: string) => void;
+}
+
+/** Connected repositories: whether Prunae reviews each one on its own, its budget and its latest verdict. */
+export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
+  const { repositories, reviews, setAutoReview, loading, mode } = useReviewsData();
+  // Optimistic switch positions until the source of truth catches up (or the call fails and they roll back).
+  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const now = useNow(false);
+
+  const latestByRepo = useMemo(() => {
+    const map = new Map<string, ReviewRow>();
+    for (const review of reviews) {
+      const current = map.get(review.repoId);
+      if (!current || review.startedAt > current.startedAt) map.set(review.repoId, review);
+    }
+    return map;
+  }, [reviews]);
+
+  const sorted = useMemo(
+    () =>
+      [...repositories].sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.fullName.localeCompare(b.fullName)),
+    [repositories],
+  );
+
+  const autoOf = (repo: RepositoryRow) => overrides[repo.id] ?? repo.autoReview;
+  const autoCount = repositories.filter((r) => r.enabled && autoOf(r)).length;
+
+  const toggle = async (repo: RepositoryRow, next: boolean) => {
+    setOverrides((prev) => ({ ...prev, [repo.id]: next }));
+    const ok = await setAutoReview(repo.id, next);
+    setOverrides((prev) => {
+      const rest = { ...prev };
+      delete rest[repo.id];
+      return rest;
+    });
+    if (ok) {
+      toast.success(next ? `Auto-review on for ${repo.fullName}` : `Auto-review off for ${repo.fullName}`, {
+        description: next
+          ? "New and updated pull requests are reviewed automatically."
+          : "Mention @prunae to review on demand.",
+      });
+    } else {
+      toast.error(`Couldn't update ${repo.fullName}`, { description: "The Prunae API did not accept the change." });
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-end justify-between gap-4">
+        <ViewHeader
+          title="Repositories"
+          description="Repositories the GitHub App can see, and how Prunae reviews each one."
+        />
+        <span className="mb-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+          {repositories.length} repos · {autoCount} auto-review
+        </span>
+      </div>
+
+      <div className="overflow-hidden rounded-xl border border-border bg-card">
+        <Table className="text-[13px]">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="h-9 pl-4 text-[11px] font-medium tracking-wide uppercase">Repository</TableHead>
+              <TableHead className="h-9 text-[11px] font-medium tracking-wide uppercase">Branch</TableHead>
+              <TableHead className="h-9 text-right text-[11px] font-medium tracking-wide uppercase">Budget</TableHead>
+              <TableHead className="h-9 text-[11px] font-medium tracking-wide uppercase">Last review</TableHead>
+              <TableHead className="h-9 text-[11px] font-medium tracking-wide uppercase">Auto-review</TableHead>
+              <TableHead className="h-9 pr-4">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {loading ? (
+              <TableRow>
+                <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                  Loading repositories…
+                </TableCell>
+              </TableRow>
+            ) : sorted.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                  {mode === "live"
+                    ? "No repositories yet. Install the Prunae GitHub App on a repository to connect it."
+                    : "No repositories in this workspace."}
+                </TableCell>
+              </TableRow>
+            ) : (
+              sorted.map((repo) => {
+                const latest = latestByRepo.get(repo.id);
+                const auto = autoOf(repo);
+                return (
+                  <TableRow key={repo.id} className={cn(!repo.enabled && "text-muted-foreground")}>
+                    <TableCell className="pl-4">
+                      <div className="flex items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "size-1.5 shrink-0 rounded-full",
+                            !repo.enabled ? "bg-muted-foreground/40" : auto ? "bg-success" : "bg-muted-foreground/60",
+                          )}
+                        />
+                        <span className="font-mono text-[12.5px]">
+                          <span className="text-muted-foreground">{repo.owner}/</span>
+                          <span className={cn(repo.enabled && "text-foreground")}>{repo.name}</span>
+                        </span>
+                        {!repo.enabled ? <Tag>not installed</Tag> : null}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-muted-foreground">
+                        <GitBranch className="size-3" aria-hidden="true" />
+                        {repo.defaultBranch}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-right font-mono text-[12px] tabular-nums">
+                      {repo.timeBudgetSeconds}s
+                    </TableCell>
+                    <TableCell>
+                      {latest ? (
+                        <span className="inline-flex items-center gap-2">
+                          <ReviewStateBadge review={latest} />
+                          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                            {isRunning(latest.status)
+                              ? `#${latest.prNumber}`
+                              : formatAgo(latest.completedAt ?? latest.startedAt, now)}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-[12px] text-muted-foreground">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Switch
+                        size="sm"
+                        checked={repo.enabled && auto}
+                        disabled={!repo.enabled}
+                        aria-label={`Auto-review ${repo.fullName}`}
+                        onCheckedChange={(checked) => void toggle(repo, checked)}
+                      />
+                    </TableCell>
+                    <TableCell className="pr-4 text-right">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="pressable h-7 gap-1 px-2 text-[12px] text-muted-foreground hover:text-foreground"
+                        aria-label={`Show reviews for ${repo.fullName}`}
+                        onClick={() => onOpenReviews?.(repo.fullName)}
+                      >
+                        Reviews
+                        <ArrowRight className="size-3" aria-hidden="true" />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            )}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
+  );
+}

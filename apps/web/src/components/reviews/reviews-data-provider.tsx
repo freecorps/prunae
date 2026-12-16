@@ -1,0 +1,202 @@
+import { useMutation, useQuery } from "@freecorps/ember-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useSession } from "@/lib/session";
+import {
+  LIVE_REFS,
+  ReviewsDataContext,
+  toRepositoryRow,
+  toReviewDetail,
+  toReviewRow,
+  type LiveReviewDoc,
+  type ReviewsDataValue,
+} from "@/lib/use-reviews-data";
+import { isRunning } from "./format";
+import { advancePreview, createPreviewState, type PreviewState } from "./preview-fixtures";
+import type { FindingFeedback, ReviewDetail } from "./types";
+
+/** Preview reviews advance on their own outside tests, so the workspace shows a Workflow moving. */
+const SIMULATE = import.meta.env.MODE !== "test";
+const SIMULATION_STEP_MS = 3200;
+
+/**
+ * Picks the data source for the Reviews and Repositories views: live Ember subscriptions on the active org's shard
+ * when a live session has a client, the preview workspace's fixtures otherwise. Both expose the same
+ * `ReviewsDataValue`, so the views never branch on the mode except to label it.
+ */
+export function ReviewsDataProvider({ children }: { children: ReactNode }) {
+  const { session, client, activeOrg } = useSession();
+  if (session?.mode === "live") {
+    if (client && activeOrg) {
+      return (
+        <LiveReviewsData key={activeOrg.shard} shard={activeOrg.shard}>
+          {children}
+        </LiveReviewsData>
+      );
+    }
+    return <UnavailableReviewsData>{children}</UnavailableReviewsData>;
+  }
+  return <PreviewReviewsData key={activeOrg?.id ?? "preview"}>{children}</PreviewReviewsData>;
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Live: `useQuery` subscriptions, pushed over the Ember WebSocket (no polling)
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+function LiveReviewsData({ shard, children }: { shard: string; children: ReactNode }) {
+  const repoDocs = useQuery(LIVE_REFS.reposList, {}, { shard });
+  const [reviewsByRepo, setReviewsByRepo] = useState<Record<string, LiveReviewDoc[]>>({});
+  const [watched, setWatched] = useState<string | null>(null);
+  const detailValue = useQuery(LIVE_REFS.reviewsGet, watched ? { reviewId: watched } : "skip", { shard });
+  const upsert = useMutation(LIVE_REFS.reposUpsert, { shard });
+  const feedback = useMutation(LIVE_REFS.findingFeedback, { shard });
+
+  const onRepoReviews = useCallback((repoId: string, docs: LiveReviewDoc[]) => {
+    setReviewsByRepo((prev) => (prev[repoId] === docs ? prev : { ...prev, [repoId]: docs }));
+  }, []);
+
+  const repositories = useMemo(() => (repoDocs ?? []).map(toRepositoryRow), [repoDocs]);
+  const repoNames = useMemo(() => new Map(repositories.map((r) => [r.id, r.fullName])), [repositories]);
+
+  const reviews = useMemo(
+    () =>
+      repositories
+        .flatMap((repo) => (reviewsByRepo[repo.id] ?? []).map((doc) => toReviewRow(doc, repo.fullName)))
+        .sort((a, b) => b.startedAt - a.startedAt),
+    [repositories, reviewsByRepo],
+  );
+
+  const detail = useMemo<ReviewDetail | null | undefined>(() => {
+    if (detailValue === undefined) return undefined;
+    if (detailValue === null) return null;
+    return toReviewDetail(detailValue, repoNames.get(detailValue.review.repoId) ?? "unknown/unknown");
+  }, [detailValue, repoNames]);
+
+  const value = useMemo<ReviewsDataValue>(
+    () => ({
+      mode: "live",
+      loading: repoDocs === undefined,
+      repositories,
+      reviews,
+      detailFor: (reviewId) => (reviewId === watched ? detail : undefined),
+      watch: setWatched,
+      setAutoReview: async (repoId, autoReview) => {
+        const repo = repositories.find((r) => r.id === repoId);
+        if (!repo) return false;
+        const result = await upsert.safe({
+          githubRepoId: repo.githubRepoId,
+          owner: repo.owner,
+          name: repo.name,
+          defaultBranch: repo.defaultBranch,
+          enabled: repo.enabled,
+          autoReview,
+          timeBudgetSeconds: repo.timeBudgetSeconds,
+        });
+        return result.ok;
+      },
+      sendFeedback: async (findingId, kind: FindingFeedback) => (await feedback.safe({ findingId, feedback: kind })).ok,
+    }),
+    [repoDocs, repositories, reviews, watched, detail, upsert, feedback],
+  );
+
+  return (
+    <>
+      {repositories.map((repo) => (
+        <RepoReviewsSubscription key={repo.id} repoId={repo.id} shard={shard} onValue={onRepoReviews} />
+      ))}
+      <ReviewsDataContext.Provider value={value}>{children}</ReviewsDataContext.Provider>
+    </>
+  );
+}
+
+/** One live `reviews:listByRepo` subscription (the list query is per repository). Renders nothing. */
+function RepoReviewsSubscription({
+  repoId,
+  shard,
+  onValue,
+}: {
+  repoId: string;
+  shard: string;
+  onValue: (repoId: string, docs: LiveReviewDoc[]) => void;
+}) {
+  const docs = useQuery(LIVE_REFS.reviewsListByRepo, { repoId }, { shard });
+  useEffect(() => {
+    if (docs) onValue(repoId, docs);
+  }, [docs, onValue, repoId]);
+  return null;
+}
+
+/** A live session without a realtime client (server render, tests): honest empty data, never preview fixtures. */
+function UnavailableReviewsData({ children }: { children: ReactNode }) {
+  const value = useMemo<ReviewsDataValue>(
+    () => ({
+      mode: "live",
+      loading: false,
+      repositories: [],
+      reviews: [],
+      detailFor: () => null,
+      watch: () => {},
+      setAutoReview: async () => false,
+      sendFeedback: async () => false,
+    }),
+    [],
+  );
+  return <ReviewsDataContext.Provider value={value}>{children}</ReviewsDataContext.Provider>;
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Preview: fixtures in local state
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+function PreviewReviewsData({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<PreviewState>(() => createPreviewState(Date.now()));
+  const hasRunning = state.reviews.some((r) => isRunning(r.status));
+
+  useEffect(() => {
+    if (!SIMULATE || !hasRunning) return;
+    const timer = window.setInterval(() => setState((s) => advancePreview(s, Date.now())), SIMULATION_STEP_MS);
+    return () => window.clearInterval(timer);
+  }, [hasRunning]);
+
+  const value = useMemo<ReviewsDataValue>(
+    () => ({
+      mode: "preview",
+      loading: false,
+      repositories: state.repositories,
+      reviews: [...state.reviews].sort((a, b) => b.startedAt - a.startedAt),
+      detailFor: (reviewId) => state.details[reviewId] ?? null,
+      watch: () => {},
+      setAutoReview: async (repoId, autoReview) => {
+        setState((s) => ({
+          ...s,
+          repositories: s.repositories.map((r) => (r.id === repoId ? { ...r, autoReview, updatedAt: Date.now() } : r)),
+        }));
+        return true;
+      },
+      sendFeedback: async (findingId, kind) => {
+        if (kind === "dismiss") setState((s) => dismissFinding(s, findingId));
+        return true;
+      },
+    }),
+    [state],
+  );
+
+  return <ReviewsDataContext.Provider value={value}>{children}</ReviewsDataContext.Provider>;
+}
+
+/** Marks a finding, and the other locations of the same issue, as dismissed. */
+function dismissFinding(state: PreviewState, findingId: string): PreviewState {
+  const details = { ...state.details };
+  for (const [id, detail] of Object.entries(details)) {
+    const target = detail.findings.find((f) => f.id === findingId);
+    if (!target) continue;
+    details[id] = {
+      ...detail,
+      findings: detail.findings.map((f) =>
+        f.id === findingId || (target.groupKey && f.groupKey === target.groupKey)
+          ? { ...f, status: "dismissed" as const }
+          : f,
+      ),
+    };
+  }
+  return { ...state, details };
+}

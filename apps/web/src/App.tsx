@@ -1,9 +1,10 @@
-import { BookCheck, Coins, FolderGit2, GitPullRequest, Settings } from "lucide-react";
+import { BookCheck, Coins, Settings } from "lucide-react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { SignInView } from "@/components/auth/sign-in-view";
 import { PrunaeMark } from "@/components/brand/prunae-mark";
 import { AppShell } from "@/components/layout/app-shell";
+import { ReviewsDataProvider } from "@/components/reviews/reviews-data-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PrunaeEmberProvider, type PrunaeEmberProviderProps } from "@/lib/ember";
@@ -14,6 +15,8 @@ import { useTheme } from "@/lib/theme-context";
 import { useHashView, type ViewId } from "@/lib/views";
 import { OverviewView } from "@/views/overview-view";
 import { PlaceholderView } from "@/views/placeholder-view";
+import { RepositoriesView } from "@/views/repositories-view";
+import { ReviewsView } from "@/views/reviews-view";
 
 export interface AppProps {
   /** Auth/Ember provider options (tests inject `fetch`, `initialSession`, `client`). */
@@ -77,41 +80,43 @@ function BootScreen() {
 
 function Workspace() {
   const [view, setView] = useHashView();
+  // Repositories → "Reviews" narrows the Reviews list to that repository.
+  const [repoFilter, setRepoFilter] = useState<string | null>(null);
   return (
-    <AppShell view={view} onNavigate={setView}>
-      <ViewContent view={view} />
-    </AppShell>
+    <ReviewsDataProvider>
+      <AppShell view={view} onNavigate={setView}>
+        <ViewContent
+          view={view}
+          repoFilter={repoFilter}
+          onRepoFilterChange={setRepoFilter}
+          onOpenReviews={(repo) => {
+            setRepoFilter(repo);
+            setView("reviews");
+          }}
+        />
+      </AppShell>
+    </ReviewsDataProvider>
   );
 }
 
-function ViewContent({ view }: { view: ViewId }) {
+function ViewContent({
+  view,
+  repoFilter,
+  onRepoFilterChange,
+  onOpenReviews,
+}: {
+  view: ViewId;
+  repoFilter: string | null;
+  onRepoFilterChange: (repo: string | null) => void;
+  onOpenReviews: (repo: string) => void;
+}) {
   switch (view) {
     case "overview":
       return <OverviewView />;
     case "reviews":
-      return (
-        <PlaceholderView
-          title="Reviews"
-          description="Live staged reviews and their findings, as they run."
-          icon={GitPullRequest}
-          issue="#23"
-          points={[
-            "Real-time Workflow stage progress per pull request",
-            "Findings with diff evidence, severity and verdicts",
-            "Stage diagnostics, retries and hedged calls",
-          ]}
-        />
-      );
+      return <ReviewsView repoFilter={repoFilter} onRepoFilterChange={onRepoFilterChange} />;
     case "repositories":
-      return (
-        <PlaceholderView
-          title="Repositories"
-          description="Repositories the GitHub App can see, and how Prunae reviews each one."
-          icon={FolderGit2}
-          issue="#23"
-          points={["Auto-review toggles and path filters", "Per-repository review history"]}
-        />
-      );
+      return <RepositoriesView onOpenReviews={onOpenReviews} />;
     case "rules":
       return (
         <PlaceholderView

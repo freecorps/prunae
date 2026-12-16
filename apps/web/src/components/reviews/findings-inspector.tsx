@@ -1,0 +1,276 @@
+import { ChevronRight, ExternalLink, ThumbsDown, ThumbsUp } from "lucide-react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { cn } from "@/lib/utils";
+import {
+  findingLocation,
+  githubCommentUrl,
+  groupFindings,
+  isRunning,
+  SEVERITY_LABEL,
+  type FindingGroup,
+} from "./format";
+import { GradeBadge, SeverityMark } from "./review-badges";
+import type { FindingFeedback, FindingRow, ReviewDetail } from "./types";
+
+const HighlightedCode = lazy(() => import("./highlighted-code"));
+
+export interface FindingsInspectorProps {
+  detail: ReviewDetail;
+  onFeedback: (findingId: string, feedback: FindingFeedback) => Promise<boolean>;
+}
+
+/** Findings grouped by severity, one issue per row (its other locations folded under "Also at"). */
+export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps) {
+  const sections = groupFindings(detail.findings);
+  const dropped = detail.findings.filter((f) => f.critiqueGrade === "dismissed").length;
+  const [given, setGiven] = useState<Record<string, FindingFeedback>>({});
+
+  const send = async (finding: FindingRow, feedback: FindingFeedback) => {
+    setGiven((prev) => ({ ...prev, [finding.id]: feedback }));
+    const ok = await onFeedback(finding.id, feedback);
+    if (!ok) {
+      setGiven((prev) => {
+        const next = { ...prev };
+        delete next[finding.id];
+        return next;
+      });
+      toast.error("Couldn't save feedback", { description: "The Prunae API did not accept it. Try again shortly." });
+      return;
+    }
+    if (feedback === "helpful") {
+      toast.success("Marked helpful", { description: `Similar ${finding.category} findings will rank higher.` });
+    } else {
+      toast("Finding dismissed", { description: "Prunae learns from dismissals for this repository." });
+    }
+  };
+
+  if (sections.length === 0) {
+    return (
+      <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-[12.5px] text-muted-foreground">
+        {isRunning(detail.review.status)
+          ? "Findings appear here once the critique grades the drafts."
+          : "No findings: nothing in this diff was worth a comment."}
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {sections.map((section) => (
+        <section key={section.severity} aria-label={`${SEVERITY_LABEL[section.severity]} findings`}>
+          <h4 className="mb-1.5 flex items-center gap-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            <SeverityMark severity={section.severity} />
+            {SEVERITY_LABEL[section.severity]}
+            <span className="font-mono tabular-nums">{section.groups.length}</span>
+          </h4>
+          <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+            {section.groups.map((group) => (
+              <li key={group.primary.id}>
+                <FindingItem
+                  group={group}
+                  detail={detail}
+                  given={given[group.primary.id]}
+                  onFeedback={(feedback) => void send(group.primary, feedback)}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+      {dropped > 0 ? (
+        <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+          {dropped} {dropped === 1 ? "draft" : "drafts"} dropped in self-critique
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function FindingItem({
+  group,
+  detail,
+  given,
+  onFeedback,
+}: {
+  group: FindingGroup;
+  detail: ReviewDetail;
+  given: FindingFeedback | undefined;
+  onFeedback: (feedback: FindingFeedback) => void;
+}) {
+  const { primary: finding, also } = group;
+  const dismissed = finding.status === "dismissed" || given === "dismiss";
+
+  return (
+    <Collapsible className={cn("group/finding", dismissed && "opacity-60")}>
+      <CollapsibleTrigger
+        aria-label={`${finding.title} — ${findingLocation(finding)}`}
+        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left outline-none transition-colors duration-100 hover:bg-accent/50 focus-visible:bg-accent/60"
+      >
+        <ChevronRight
+          aria-hidden="true"
+          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-[var(--ease-out-strong)] group-data-[state=open]/finding:rotate-90 motion-reduce:transition-none"
+        />
+        <span className="min-w-0 flex-1">
+          <span
+            className={cn("block text-[13px] leading-snug", dismissed && "line-through decoration-muted-foreground/60")}
+          >
+            {finding.title}
+          </span>
+          <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
+            <span className="truncate">{findingLocation(finding)}</span>
+            {also.length > 0 ? <span>+{also.length} more</span> : null}
+            <span>{finding.category}</span>
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {dismissed ? <span className="text-[11px] text-muted-foreground">Dismissed</span> : null}
+          {finding.critiqueGrade ? <GradeBadge grade={finding.critiqueGrade} /> : null}
+        </span>
+      </CollapsibleTrigger>
+
+      <CollapsibleContent className="data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-150 motion-reduce:animate-none">
+        <div className="space-y-3 border-t border-border bg-muted/20 px-3 py-3 pl-9">
+          <p className="text-[12.5px] leading-relaxed text-foreground/90">
+            <InlineCode text={finding.body} />
+          </p>
+
+          {finding.snippet ? (
+            <Snippet label={`${finding.path} · L${finding.snippet.startLine}`}>
+              <Suspense fallback={<PlainCode code={finding.snippet.code} />}>
+                <HighlightedCode code={finding.snippet.code} language={finding.snippet.language} />
+              </Suspense>
+            </Snippet>
+          ) : null}
+
+          {finding.suggestion ? (
+            <Snippet label="Suggested change" accent>
+              <Suspense fallback={<PlainCode code={finding.suggestion} />}>
+                <HighlightedCode
+                  code={finding.suggestion}
+                  language={finding.snippet?.language ?? "typescript"}
+                  onCopy={() => toast.success("Suggestion copied")}
+                />
+              </Suspense>
+            </Snippet>
+          ) : null}
+
+          {also.length > 0 ? (
+            <div>
+              <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Also at</p>
+              <ul className="mt-1 space-y-0.5 font-mono text-[11.5px]">
+                {also.map((other) => (
+                  <li key={other.id} className="flex items-center gap-2">
+                    <span className="truncate">{findingLocation(other)}</span>
+                    {other.githubCommentId ? (
+                      <a
+                        href={githubCommentUrl(detail.review, other.githubCommentId)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                      >
+                        comment
+                      </a>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {finding.githubCommentId ? (
+              <a
+                href={githubCommentUrl(detail.review, finding.githubCommentId)}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[12px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              >
+                <ExternalLink className="size-3" aria-hidden="true" />
+                View on GitHub
+              </a>
+            ) : (
+              <span className="text-[12px] text-muted-foreground">Not posted</span>
+            )}
+            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+              confidence {Math.round(finding.confidence * 100)}%
+            </span>
+            {dismissed ? null : (
+              <span className="ml-auto flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={given === "helpful"}
+                  className="pressable h-7 gap-1.5 px-2 text-[12px]"
+                  onClick={() => onFeedback("helpful")}
+                >
+                  <ThumbsUp className="size-3.5" aria-hidden="true" />
+                  Helpful
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="pressable h-7 gap-1.5 px-2 text-[12px] text-muted-foreground"
+                  onClick={() => onFeedback("dismiss")}
+                >
+                  <ThumbsDown className="size-3.5" aria-hidden="true" />
+                  Dismiss
+                </Button>
+              </span>
+            )}
+          </div>
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function Snippet({ label, accent = false, children }: { label: string; accent?: boolean; children: ReactNode }) {
+  return (
+    <figure
+      className={cn("overflow-hidden rounded-md border bg-background", accent ? "border-success/35" : "border-border")}
+    >
+      <figcaption
+        className={cn(
+          "border-b px-2.5 py-1 font-mono text-[10.5px]",
+          accent ? "border-success/25 text-success" : "border-border text-muted-foreground",
+        )}
+      >
+        {label}
+      </figcaption>
+      {children}
+    </figure>
+  );
+}
+
+/** Unhighlighted stand-in while the highlighter loads: same box, so nothing shifts when colors arrive. */
+function PlainCode({ code }: { code: string }) {
+  return (
+    <pre className="overflow-auto p-4 font-mono text-[12px] text-foreground">
+      <code>{code}</code>
+    </pre>
+  );
+}
+
+/** Renders `backtick` spans of a finding body as inline code. */
+function InlineCode({ text }: { text: string }) {
+  const parts = text.split(/(`[^`]+`)/g);
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.startsWith("`") && part.endsWith("`") && part.length > 1 ? (
+          // oxlint-disable-next-line react/no-array-index-key -- static split of immutable text
+          <code key={index} className="rounded bg-muted px-1 py-px font-mono text-[11.5px]">
+            {part.slice(1, -1)}
+          </code>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
