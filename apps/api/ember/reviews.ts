@@ -135,7 +135,7 @@ export type WebhookEnqueueResult =
  * if the directory routed an unseen repository here, then applies the review gates:
  * - the repository must be enabled;
  * - automatic triggers (`opened` / `synchronize`) need `autoReview` and skip a `(repoId, headSha)` that already has
- *   an active or completed review;
+ *   an active, completed or failed review (a re-sent event never retries a failed review on its own);
  * - `mention` (an explicit `@prunae review`) ignores `autoReview` and only skips while a review is still active.
  */
 export const enqueueFromWebhook = internalMutation({
@@ -174,7 +174,7 @@ export const enqueueFromWebhook = internalMutation({
       .withIndex("by_repo_sha", (q) => q.eq("repoId", repoId).eq("headSha", pr.headSha))
       .collect();
     const blocking = sameHead.find(
-      (r) => ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && r.status === "completed"),
+      (r) => ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed")),
     );
     if (blocking) return { status: "skipped", reason: "duplicate_head_sha", repoId, reviewId: blocking._id };
 
@@ -223,5 +223,282 @@ export const findPostedFinding = internalQuery({
       .collect()
       .find((f) => f.githubCommentId === githubCommentId);
     return finding ? { findingId: finding._id, reviewId: finding.reviewId, repoId: repo._id } : null;
+  },
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Staged review pipeline bookkeeping (`ember/reviewPipeline.ts`, Epic 4 / #16)
+// ---------------------------------------------------------------------------------------------------------------
+
+const vSeverity = v.union(v.literal("critical"), v.literal("high"), v.literal("medium"), v.literal("low"), v.literal("info"));
+
+/** A draft finding as the reviewing stage reports it (`src/review/types.ts` `DraftFinding`). */
+export const vDraftFinding = v.object({
+  path: v.string(),
+  line: v.number(),
+  endLine: v.optional(v.number()),
+  severity: vSeverity,
+  category: v.string(),
+  confidence: v.number(),
+  title: v.string(),
+  body: v.string(),
+  suggestion: v.optional(v.string()),
+  evidence: v.optional(v.string()),
+  source: v.union(v.literal("review_part"), v.literal("system_pass"), v.literal("security_pass")),
+  partIndex: v.optional(v.number()),
+});
+
+const ACTIVE_PART_STATUSES: readonly Doc<"reviewParts">["status"][] = ["pending", "running"];
+
+function partsOf(ctx: { db: MutationCtx["db"] }, reviewId: Id<"reviews">) {
+  return ctx.db
+    .query("reviewParts")
+    .withIndex("by_review", (q) => q.eq("reviewId", reviewId))
+    .collect();
+}
+
+/**
+ * Everything a pipeline step needs about one review: the review, its repository, the LLM endpoint it runs on (the
+ * repository's, else the first enabled one), active learned rules for the repository, and optionally one part.
+ */
+export const pipelineContext = internalQuery({
+  args: { reviewId: v.id("reviews"), partIndex: v.optional(v.number()) },
+  handler: (ctx, { reviewId, partIndex }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review) return null;
+    const repo = ctx.db.get(review.repoId);
+    if (!repo) return null;
+    const linked = repo.endpointId !== undefined ? ctx.db.get(repo.endpointId) : null;
+    const endpoint =
+      linked && linked.enabled ? linked : (ctx.db.query("llmEndpoints").collect().find((e) => e.enabled) ?? null);
+    const learnedRules = [
+      ...ctx.db
+        .query("learnedRules")
+        .withIndex("by_repo_active", (q) => q.eq("repoId", repo._id).eq("active", true))
+        .collect(),
+      ...ctx.db
+        .query("learnedRules")
+        .withIndex("by_active", (q) => q.eq("active", true))
+        .collect()
+        .filter((r) => r.repoId === undefined),
+    ];
+    const part =
+      partIndex === undefined
+        ? null
+        : (ctx.db
+            .query("reviewParts")
+            .withIndex("by_review", (q) => q.eq("reviewId", reviewId).eq("partIndex", partIndex))
+            .first() ?? null);
+    return { review, repo, endpoint, learnedRules, part };
+  },
+});
+
+/**
+ * `prepare` finished: stores the R2 diff key, file counts and check run, and (re)creates the review's part rows as
+ * `pending`. Idempotent for a re-run `prepare` action step.
+ */
+export const recordPrepared = internalMutation({
+  args: {
+    reviewId: v.id("reviews"),
+    r2DiffKey: v.string(),
+    filesChanged: v.number(),
+    parts: v.array(v.object({ partIndex: v.number(), files: v.array(v.string()) })),
+    githubCheckRunId: v.optional(v.number()),
+    prTitle: v.optional(v.string()),
+  },
+  handler: (ctx, { reviewId, r2DiffKey, filesChanged, parts, githubCheckRunId, prTitle }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review) return null;
+    for (const part of partsOf(ctx, reviewId)) ctx.db.delete(part._id);
+    for (const part of parts) {
+      ctx.db.insert("reviewParts", {
+        reviewId,
+        partIndex: part.partIndex,
+        files: part.files,
+        status: "pending",
+        hedged: false,
+        degraded: false,
+        lookupCalls: 0,
+        findingsDrafted: 0,
+      });
+    }
+    ctx.db.patch(reviewId, {
+      r2DiffKey,
+      filesChanged,
+      filesReviewed: 0,
+      filesSkipped: 0,
+      ...(githubCheckRunId !== undefined ? { githubCheckRunId } : {}),
+      ...(prTitle !== undefined && prTitle !== review.prTitle ? { prTitle } : {}),
+      ...(review.status !== "canceled" ? { status: "reviewing" as const } : {}),
+    });
+    return null;
+  },
+});
+
+export const markPartRunning = internalMutation({
+  args: { reviewId: v.id("reviews"), partIndex: v.number() },
+  handler: (ctx, { reviewId, partIndex }) => {
+    const part = ctx.db
+      .query("reviewParts")
+      .withIndex("by_review", (q) => q.eq("reviewId", reviewId).eq("partIndex", partIndex))
+      .first();
+    if (part && part.status === "pending") ctx.db.patch(part._id, { status: "running" });
+    return null;
+  },
+});
+
+type DraftFindingArg = {
+  path: string;
+  line: number;
+  endLine?: number;
+  severity: Doc<"findings">["severity"];
+  category: string;
+  confidence: number;
+  title: string;
+  body: string;
+  suggestion?: string;
+};
+
+function insertDrafts(
+  ctx: MutationCtx,
+  review: Doc<"reviews">,
+  findings: readonly DraftFindingArg[],
+  r2EvidenceKey: string | undefined,
+): number {
+  for (const f of findings) {
+    ctx.db.insert("findings", {
+      reviewId: review._id,
+      repoId: review.repoId,
+      prNumber: review.prNumber,
+      path: f.path,
+      line: f.line,
+      ...(f.endLine !== undefined ? { endLine: f.endLine } : {}),
+      severity: f.severity,
+      category: f.category,
+      confidence: f.confidence,
+      title: f.title,
+      body: f.body,
+      ...(f.suggestion !== undefined ? { suggestion: f.suggestion } : {}),
+      status: "draft",
+      ...(r2EvidenceKey !== undefined ? { r2EvidenceKey } : {}),
+      createdAt: ctx.now,
+    });
+  }
+  return findings.length;
+}
+
+/** One part reached its final outcome: metrics on its row, its findings as `draft` rows. */
+export const recordPartOutcome = internalMutation({
+  args: {
+    reviewId: v.id("reviews"),
+    partIndex: v.number(),
+    status: v.union(v.literal("completed"), v.literal("degraded"), v.literal("failed")),
+    hedged: v.boolean(),
+    degraded: v.boolean(),
+    lookupCalls: v.number(),
+    durationMs: v.number(),
+    error: v.optional(v.string()),
+    findings: v.array(vDraftFinding),
+    r2EvidenceKey: v.optional(v.string()),
+  },
+  handler: (ctx, args) => {
+    const review = ctx.db.get(args.reviewId);
+    if (!review) return null;
+    const part = ctx.db
+      .query("reviewParts")
+      .withIndex("by_review", (q) => q.eq("reviewId", args.reviewId).eq("partIndex", args.partIndex))
+      .first();
+    if (!part) return null;
+    // An action step that ran twice must not draft its findings twice.
+    if (!ACTIVE_PART_STATUSES.includes(part.status)) return null;
+    const drafted = args.status === "failed" ? 0 : insertDrafts(ctx, review, args.findings, args.r2EvidenceKey);
+    ctx.db.patch(part._id, {
+      status: args.status,
+      hedged: args.hedged,
+      degraded: args.degraded,
+      lookupCalls: args.lookupCalls,
+      findingsDrafted: drafted,
+      durationMs: args.durationMs,
+      ...(args.error !== undefined ? { error: args.error } : {}),
+    });
+    return null;
+  },
+});
+
+/** Draft findings of a side pass (whole-PR system pass, security pass). */
+export const recordDraftFindings = internalMutation({
+  args: { reviewId: v.id("reviews"), findings: v.array(vDraftFinding), r2EvidenceKey: v.optional(v.string()) },
+  handler: (ctx, { reviewId, findings, r2EvidenceKey }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review) return 0;
+    return insertDrafts(ctx, review, findings, r2EvidenceKey);
+  },
+});
+
+/**
+ * The reviewing stage is over: parts that never reported (a crashed step) are failed, and the review's file counts
+ * are derived from its parts. A file is skipped when any part holding it failed, reviewed otherwise.
+ */
+export const recordReviewingDone = internalMutation({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    const parts = partsOf(ctx, reviewId);
+    for (const part of parts) {
+      if (ACTIVE_PART_STATUSES.includes(part.status)) {
+        ctx.db.patch(part._id, { status: "failed", error: part.error ?? "part step did not report an outcome" });
+        part.status = "failed";
+      }
+    }
+    const skipped = new Set(parts.filter((p) => p.status === "failed").flatMap((p) => p.files));
+    const reviewed = new Set(parts.filter((p) => p.status !== "failed").flatMap((p) => p.files).filter((f) => !skipped.has(f)));
+    const findingsDrafted = ctx.db
+      .query("findings")
+      .withIndex("by_review", (q) => q.eq("reviewId", reviewId))
+      .collect()
+      .filter((f) => f.status === "draft").length;
+    if (ctx.db.get(reviewId)) ctx.db.patch(reviewId, { filesReviewed: reviewed.size, filesSkipped: skipped.size });
+    return {
+      totalParts: parts.length,
+      failedParts: parts.filter((p) => p.status === "failed").length,
+      degradedParts: parts.filter((p) => p.status === "degraded").length,
+      hedgedParts: parts.filter((p) => p.hedged).length,
+      lookupCalls: parts.reduce((n, p) => n + p.lookupCalls, 0),
+      filesReviewed: reviewed.size,
+      filesSkipped: skipped.size,
+      findingsDrafted,
+    };
+  },
+});
+
+export const recordTraceKey = internalMutation({
+  args: { reviewId: v.id("reviews"), r2TraceKey: v.string() },
+  handler: (ctx, { reviewId, r2TraceKey }) => {
+    if (ctx.db.get(reviewId)) ctx.db.patch(reviewId, { r2TraceKey });
+    return null;
+  },
+});
+
+/**
+ * Review settings the pipeline reads (endpoint, models, budget). Internal until the dashboard's repository settings
+ * (Epic 6) expose them.
+ */
+export const configurePipeline = internalMutation({
+  args: {
+    repoId: v.id("repositories"),
+    endpointId: v.optional(v.id("llmEndpoints")),
+    reviewModel: v.optional(v.string()),
+    mechanicalModel: v.optional(v.string()),
+    timeBudgetSeconds: v.optional(v.number()),
+  },
+  handler: (ctx, { repoId, ...settings }) => {
+    if (!ctx.db.get(repoId)) return null;
+    ctx.db.patch(repoId, {
+      ...(settings.endpointId !== undefined ? { endpointId: settings.endpointId } : {}),
+      ...(settings.reviewModel !== undefined ? { reviewModel: settings.reviewModel } : {}),
+      ...(settings.mechanicalModel !== undefined ? { mechanicalModel: settings.mechanicalModel } : {}),
+      ...(settings.timeBudgetSeconds !== undefined ? { timeBudgetSeconds: settings.timeBudgetSeconds } : {}),
+      updatedAt: ctx.now,
+    });
+    return null;
   },
 });

@@ -1,0 +1,73 @@
+/**
+ * Runtime dependencies of the staged review that differ between production and tests.
+ *
+ * Production: the GitHub App installation client (credentials from the Worker env, installation from the global
+ * directory), the global `fetch` for LLM calls, `Date.now`, and the default budget/lookup limits.
+ *
+ * Tests (and future service-binding transports) install overrides with `setReviewRuntime`. The override lives on
+ * `globalThis` under a registry symbol, so it is shared by every module instance in the isolate (the test runner and
+ * the Worker's Durable Objects run in the same isolate under `@cloudflare/vitest-plugin`).
+ */
+import type { ChunkOptions, FilterOptions } from "@freecorps/prunae-core";
+import type { SnapshotSource } from "../context/snapshotCache.ts";
+import type { GitHubClient } from "../github/client.ts";
+import type { FetchLike } from "../llm/client.ts";
+import type { BudgetSettings } from "./budget.ts";
+import type { LookupLimits } from "./lookups.ts";
+
+/** The GitHub surface the pipeline uses. Check-run methods are optional (an adapter without them skips the check). */
+export type ReviewGitHub = SnapshotSource &
+  Pick<GitHubClient, "getPullRequest" | "getPullRequestDiff"> &
+  Partial<Pick<GitHubClient, "compareCommitsDiff" | "createCheckRun" | "updateCheckRun">>;
+
+export interface ReviewGitHubRequest {
+  owner: string;
+  repo: string;
+  /** From the global directory; `null` when the repository has no known installation. */
+  installationId: number | null;
+  env: Readonly<Record<string, unknown>>;
+}
+
+export interface ReviewRuntime {
+  /** Builds the GitHub adapter for one repository. */
+  github?: (request: ReviewGitHubRequest) => ReviewGitHub | Promise<ReviewGitHub>;
+  /** Transport for LLM calls (defaults to the global `fetch`). */
+  llmFetch?: FetchLike;
+  now?: () => number;
+  /** Overrides on top of the repository's `timeBudgetSeconds`. */
+  budget?: Partial<BudgetSettings>;
+  lookupLimits?: Partial<LookupLimits>;
+  chunk?: ChunkOptions;
+  filter?: FilterOptions;
+  /** Context Pack token budget per part (default 16 000). */
+  contextPackTokens?: number;
+  /** Output cap per LLM call. */
+  maxOutputTokens?: number;
+  /** Sleep used between refusal retries. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const REGISTRY = Symbol.for("prunae.review.runtime");
+
+type Registry = { [REGISTRY]?: ReviewRuntime };
+
+/** Installs (or with `null`, clears) runtime overrides for this isolate. */
+export function setReviewRuntime(runtime: ReviewRuntime | null): void {
+  const g = globalThis as Registry;
+  if (runtime === null) delete g[REGISTRY];
+  else g[REGISTRY] = runtime;
+}
+
+export function getReviewRuntime(): ReviewRuntime {
+  return (globalThis as Registry)[REGISTRY] ?? {};
+}
+
+/** A setup problem that makes the review impossible (reported on the review, never retried). */
+export class ReviewSetupError extends Error {
+  override name = "ReviewSetupError";
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
