@@ -1413,7 +1413,10 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
       review.baseSha, review.headSha, review.githubCheckRunId).catch(() => false);
     if (!safe) {
       publication.event = "COMMENT";
-      publication.body += "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+      const notice = "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+      publication.body += notice;
+      publication.fallbackBody += notice;
+      publication.checkRun.summary += notice;
     }
   }
   if ((await loadContext(ctx, reviewId))?.review.status === "canceled") {
@@ -1483,9 +1486,9 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
         : `${publication.checkRun.summary}\n\n> [!CAUTION]\n> The review could not be posted to the pull request: ${publishError ?? "unknown error"}`;
       await github.updateCheckRun(repo.owner, repo.name, review.githubCheckRunId, {
         status: "completed",
-        conclusion: publication.checkRun.conclusion,
+        conclusion: reviewPosted ? publication.checkRun.conclusion : "failure",
         completedAt: new Date(now()).toISOString(),
-        output: { title: publication.checkRun.title, summary: redactText(summary), annotations: publication.checkRun.annotations },
+        output: { title: reviewPosted ? publication.checkRun.title : "Review could not be posted", summary: redactText(summary), annotations: publication.checkRun.annotations },
       });
       checkRun = "updated";
     } catch (error) {

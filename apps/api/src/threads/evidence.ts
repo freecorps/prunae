@@ -42,7 +42,7 @@ const DISMISSAL =
 /** Feedback a thread reply carries on its finding: an explicit dismissal, or nothing. */
 export function classifyReplyFeedback(body: string): "dismiss" | null {
   const text = stripCode(body);
-  if (/(?:not a false positive|não é falso positivo|is (?:this|it) intentional\?)/i.test(text)) return null;
+  if (/\?\s*$/.test(text) || /(?:not|never|n't|não|nao|nunca)\s+(?:(?:a|um|é|e|the|foi|is|an|o)\s+){0,3}(?:false positive|falso positivo|por design|comportamento esperado|intentional|by design|expected behaviou?r)/i.test(text)) return null;
   return DISMISSAL.test(text) || /(?:falso positivo|já (?:é )?valida|por design|comportamento esperado|no change needed|caller already validates)/i.test(text) ? "dismiss" : null;
 }
 

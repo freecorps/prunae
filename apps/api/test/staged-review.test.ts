@@ -535,7 +535,7 @@ describe("staged review workflow", () => {
     const checkCalls = github.calls.filter((c) => c.path.includes("check-runs"));
     expect(checkCalls.map((c) => c.method)).toEqual(["POST", "PATCH"]);
     expect(checkCalls[0]!.body).toMatchObject({ name: "prunae/review", head_sha: HEAD, status: "in_progress", external_id: reviewId });
-    expect(checkCalls[1]!.body).toMatchObject({ status: "completed", conclusion: "action_required" });
+    expect(checkCalls[1]!.body).toMatchObject({ status: "completed", conclusion: "failure" });
   });
 
   it("two parts: Turn 1 lookups run in parallel against R2/GitHub, Turn 2 gets submit_review only; side passes run, a timed-out security pass is stage_left_out", async () => {
@@ -835,14 +835,14 @@ describe("review building blocks", () => {
   it("parses submit_review leniently but rejects unusable output", () => {
     const allowed = new Set(["src/a.ts"]);
     const parsed = parseSubmitReview(
-      '```json\n{"findings":[{"path":"b/src/a.ts","line":"12","endLine":11,"severity":"Blocker","category":"Security","confidence":"high","title":"x","body":"y","evidence":["l1","l2"]},{"path":"other.ts","line":1,"title":"t","body":"b"}],"summary":"s",}\n```',
+      '```json\n{"findings":[{"path":"b/src/a.ts","line":"12","endLine":11,"severity":"Blocker","category":"Security","confidence":"high","title":"x","body":"y","fix":"Guard the write.","evidence":["l1","l2"]},{"path":"other.ts","line":1,"title":"t","body":"b"}],"summary":"s",}\n```',
       { source: "review_part", partIndex: 3, allowedPaths: allowed },
     );
     expect(parsed).toMatchObject({
       ok: true,
       summary: "s",
       findings: [
-        { path: "src/a.ts", line: 12, severity: "critical", category: "security", confidence: 0.85, evidence: "l1\nl2", partIndex: 3, source: "review_part" },
+        { path: "src/a.ts", line: 12, severity: "critical", category: "security", confidence: 0.85, body: "y\n\n**Suggested fix** Guard the write.", evidence: "l1\nl2", partIndex: 3, source: "review_part" },
       ],
     });
     expect(parsed.ok && parsed.findings[0]).not.toHaveProperty("endLine");

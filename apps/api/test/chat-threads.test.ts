@@ -641,6 +641,9 @@ describe("thread evidence", () => {
     expect(claimsFix("Done — guard added upstream")).toBe(true);
     expect(claimsFix("This is not fixed yet")).toBe(false);
     expect(claimsFix("Why is this a problem?")).toBe(false);
+    for (const reply of ["This is not intentional", "Is it a false positive?", "Não é por design", "Não é o comportamento esperado"]) {
+      expect(classifyReplyFeedback(reply)).toBeNull();
+    }
     expect(classifyReplyFeedback("This is a false positive, the input is validated upstream")).toBe("dismiss");
     expect(classifyReplyFeedback("Intentional: we prefer early returns here")).toBe("dismiss");
     expect(classifyReplyFeedback("Good catch, fixing")).toBeNull();

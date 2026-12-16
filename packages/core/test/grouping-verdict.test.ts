@@ -126,7 +126,7 @@ describe("computeVerdict", () => {
     const result = computeVerdict({ findings: [{ severity: "low" }, { severity: "high" }], filesSkipped: 0 });
     expect(result).toEqual({ verdict: "request_changes", blocking: 1, total: 2, counts: { critical: 0, high: 1, medium: 0, low: 1, info: 0 } });
     expect(reviewEventFor(result.verdict)).toBe("REQUEST_CHANGES");
-    expect(checkConclusionFor(result)).toBe("action_required");
+    expect(checkConclusionFor(result)).toBe("failure");
     expect(verdictTitle(result)).toBe("Changes requested · 2 findings (1 high, 1 low)");
   });
 
@@ -134,7 +134,17 @@ describe("computeVerdict", () => {
     const result = computeVerdict({ findings: [{ severity: "medium" }, { severity: "info" }], filesSkipped: 0 });
     expect(result.verdict).toBe("comment");
     expect(reviewEventFor(result.verdict)).toBe("COMMENT");
-    expect(checkConclusionFor(result)).toBe("neutral");
+    expect(checkConclusionFor(result)).toBe("failure");
+  });
+
+  it("keeps the check red for open findings on partial and incremental reviews", () => {
+    for (const filesSkipped of [0, 1]) {
+      const prior = computeVerdict({ findings: [], carriedForward: [{ severity: "low" }], filesSkipped });
+      const current = computeVerdict({ findings: [{ severity: "info" }], filesSkipped });
+      expect(checkConclusionFor(prior)).toBe("failure");
+      expect(checkConclusionFor(current)).toBe("failure");
+      expect(reviewEventFor(prior.verdict)).toBe("COMMENT");
+    }
   });
 
   it("approves only a clean review with every file read", () => {
@@ -152,7 +162,7 @@ describe("computeVerdict", () => {
     expect(checkConclusionFor(clean)).toBe("neutral");
     const blocking = computeVerdict({ findings: [{ severity: "critical" }], filesSkipped: 2 });
     expect(blocking.verdict).toBe("partial");
-    expect(checkConclusionFor(blocking)).toBe("action_required");
+    expect(checkConclusionFor(blocking)).toBe("failure");
   });
 });
 
@@ -168,12 +178,20 @@ describe("Markdown formatting", () => {
     });
     expect(text).toBe(
       [
-        "**🔴 High** · correctness · verified",
-        "**Total ignores the discount**",
+        "🔴 **Total ignores the discount**",
+        "<sub>High · correctness · verified</sub>",
         "`applyDiscount` returns a new value that is never used, so customers are overcharged.",
         "```suggestion\n  const total = applyDiscount(amount);\n```",
       ].join("\n\n"),
     );
+  });
+
+  it("folds a long explanation without hiding the repair", () => {
+    const lead = "A retry after the first write charges the invoice twice.";
+    const comment = formatInlineComment({ severity: "high", category: "billing", title: "Deduplicate invoice writes",
+      body: lead + " " + "A second request arrives. ".repeat(24) + "\n\n**Suggested fix** Use the invoice ID as the key." });
+    expect(comment).toContain(lead + "\n\n<details>");
+    expect(comment).toContain("</details>\n\n**Suggested fix** Use the invoice ID as the key.");
   });
 
   it("shows a suggestion as plain code when it cannot be committed, with a longer fence for backticks", () => {

@@ -73,14 +73,10 @@ export function reviewEventFor(verdict: Verdict): "APPROVE" | "COMMENT" | "REQUE
   return verdict === "approve" ? "APPROVE" : verdict === "request_changes" ? "REQUEST_CHANGES" : "COMMENT";
 }
 
-/**
- * Check-run conclusion: `success` for a clean review, `action_required` when a blocking finding was posted (also on a
- * partial review), `neutral` otherwise.
- */
-export function checkConclusionFor(result: Pick<VerdictResult, "verdict" | "blocking">): "success" | "neutral" | "action_required" {
-  if (result.verdict === "approve") return "success";
-  if (result.verdict === "request_changes" || result.blocking > 0) return "action_required";
-  return "neutral";
+/** Check color tracks all published issues independently from the severity-based review event. */
+export function checkConclusionFor(result: Pick<VerdictResult, "verdict" | "total" | "carried">): "success" | "neutral" | "failure" {
+  if (result.total > 0 || (result.carried ?? 0) > 0) return "failure";
+  return result.verdict === "approve" ? "success" : "neutral";
 }
 
 export const VERDICT_LABELS: Readonly<Record<Verdict, string>> = {
@@ -178,11 +174,21 @@ export interface InlineCommentOptions {
 }
 
 export function formatInlineComment(input: InlineCommentInput, options: InlineCommentOptions = {}): string {
-  const meta = [`**${SEVERITY_BADGES[input.severity]}**`, oneLine(input.category)];
+  const [icon, level] = SEVERITY_BADGES[input.severity].split(" ");
+  const meta = [level, oneLine(input.category).replace(/[<>]/g, "")];
   if (input.critiqueGrade === "proven") meta.push("verified");
-  const parts = [meta.filter((m) => m !== "").join(" · "), `**${oneLine(input.title)}**`];
+  const parts = [`${icon} **${oneLine(input.title)}**\n\n<sub>${meta.filter(Boolean).join(" · ")}</sub>`];
   const body = input.body.trim();
-  if (body !== "" && oneLine(body) !== oneLine(input.title)) parts.push(body);
+  const [impact = "", ...repair] = body.split(/\n\n\*\*Suggested fix\*\*\s*/);
+  if (impact && oneLine(impact) !== oneLine(input.title)) {
+    if (impact.length > 420) {
+      const lead = impact.match(/^(.{30,240}?[.!?])\s+/)?.[1];
+      if (lead && !lead.includes("\n") && (lead.match(/`/g)?.length ?? 0) % 2 === 0) {
+        parts.push(lead, `<details>\n<summary>Details</summary>\n\n${impact.slice(lead.length).trim()}\n\n</details>`);
+      } else parts.push(impact);
+    } else parts.push(impact);
+  }
+  if (repair.length) parts.push(`**Suggested fix** ${repair.join(" ")}`);
   if (input.suggestion !== undefined && input.suggestion.trim() !== "") {
     parts.push(
       options.committableSuggestion === false
@@ -284,7 +290,7 @@ export function formatReviewSummary(input: ReviewSummaryInput): string {
   const walkthrough = input.walkthrough?.trim();
   if (walkthrough) sections.push(walkthrough);
   const blastRadius = input.blastRadius?.trim();
-  if (blastRadius) sections.push(blastRadius);
+
 
   const max = Math.max(1, input.maxListed ?? 30);
   if (input.carriedForward && input.carriedForward.length > 0) {
@@ -299,6 +305,7 @@ export function formatReviewSummary(input: ReviewSummaryInput): string {
     sections.push(`### Not reviewed\n\n${listed.join("\n")}`);
   }
 
+  if (blastRadius) sections.push(`<details>\n<summary>Change map and files</summary>\n\n${blastRadius}\n\n</details>`);
   if (input.diagnostics && input.diagnostics.length > 0) {
     sections.push(`<details>\n<summary>Diagnostics</summary>\n\n${input.diagnostics.map((d) => `- ${oneLine(d)}`).join("\n")}\n\n</details>`);
   }
