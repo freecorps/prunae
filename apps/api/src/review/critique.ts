@@ -497,18 +497,25 @@ async function runBatch(pr: PullRequestFacts, items: readonly CritiqueItem[], in
   // Some models split one batch across tool calls. Parse all entries together to detect
   // duplicate IDs across calls while retaining unrelated grades.
   const combined: unknown[] = [];
+  // Malformed submissions supply no grades, but their reason stays in the batch diagnostics.
+  const rejected: string[] = [];
   for (const raw of raws) {
     try {
       const value = typeof raw === "string" ? parseLooseJson(raw) : raw;
       const entries = Array.isArray(value) ? value : (value as { grades?: unknown } | null)?.grades;
       if (Array.isArray(entries)) combined.push(...entries);
-    } catch { /* malformed submissions cannot supply grades */ }
+      else rejected.push(`${SUBMIT_GRADES} has no \`grades\` array`);
+    } catch (error) {
+      rejected.push(`${SUBMIT_GRADES} arguments are not valid JSON: ${describe(error).message}`);
+    }
   }
   const parsed = parseCritiqueGrades(combined, valid);
   if (!parsed.ok || !parsed.grades.length) {
-    return base("unparseable", { error: "no usable grade", warnings: parsed.ok ? parsed.warnings : [], call: trace });
+    if (!parsed.ok) return base("unparseable", { error: parsed.error, warnings: rejected, call: trace });
+    const [error = "no usable grade", ...rest] = rejected;
+    return base("unparseable", { error, warnings: [...parsed.warnings, ...rest], call: trace });
   }
-  const warnings = parsed.warnings;
+  const warnings = [...parsed.warnings, ...rejected];
   const byShortId = new Map(parsed.grades.map(g => [g.id, g]));
   const grades: ParsedGrade[] = [];
   const ungradedIds: string[] = [];
