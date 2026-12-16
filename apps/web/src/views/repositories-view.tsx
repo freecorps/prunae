@@ -1,4 +1,5 @@
-import { ArrowRight, GitBranch } from "lucide-react";
+import { makeFunctionReference } from "@freecorps/ember-client";
+import { ArrowRight, GitBranch, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { formatAgo, isRunning } from "@/components/reviews/format";
@@ -8,9 +9,16 @@ import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useSession } from "@/lib/session";
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { cn } from "@/lib/utils";
 import { ViewHeader } from "./placeholder-view";
+
+const SYNC_FROM_GITHUB_REF = makeFunctionReference<
+  "action",
+  { githubInstallationId?: number; githubAccessToken?: string },
+  { installations: number; repositoriesSynced: number }
+>("installations:syncFromGitHub");
 
 export interface RepositoriesViewProps {
   /** Jump to the Reviews view narrowed to one repository. */
@@ -20,9 +28,43 @@ export interface RepositoriesViewProps {
 /** Connected repositories: whether Prunae reviews each one on its own, its budget and its latest verdict. */
 export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
   const { repositories, reviews, setAutoReview, loading, mode } = useReviewsData();
+  const { client, syncGitHubOrgs } = useSession();
   // Optimistic switch positions until the source of truth catches up (or the call fails and they roll back).
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const [syncing, setSyncing] = useState(false);
   const now = useNow(false);
+
+  const onSync = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      if (client) {
+        const direct = await client.action(SYNC_FROM_GITHUB_REF, {});
+        if (direct.repositoriesSynced > 0) {
+          toast.success(`Synced ${direct.repositoriesSynced} repositories from GitHub`);
+          return;
+        }
+      }
+      if (syncGitHubOrgs) {
+        const res = await syncGitHubOrgs();
+        if (res.ok) {
+          toast.success(
+            res.syncedRepos > 0
+              ? `Synced ${res.syncedRepos} repositories from GitHub`
+              : "GitHub repositories are up to date",
+          );
+          return;
+        }
+        toast.error("Could not sync from GitHub", { description: res.error });
+      }
+    } catch (error) {
+      toast.error("Could not sync from GitHub", {
+        description: error instanceof Error ? error.message : "Unknown error",
+      });
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const latestByRepo = useMemo(() => {
     const map = new Map<string, ReviewRow>();
@@ -68,9 +110,24 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
           title="Repositories"
           description="Repositories the GitHub App can see, and how Prunae reviews each one."
         />
-        <span className="mb-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-          {repositories.length} repos · {autoCount} auto-review
-        </span>
+        <div className="mb-0.5 flex shrink-0 items-center gap-3">
+          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+            {repositories.length} repos · {autoCount} auto-review
+          </span>
+          {mode === "live" ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="pressable h-7 gap-1.5 px-2.5 text-[12px]"
+              disabled={syncing}
+              onClick={() => void onSync()}
+            >
+              <RefreshCw className={cn("size-3", syncing && "animate-spin")} aria-hidden="true" />
+              {syncing ? "Syncing…" : "Sync from GitHub"}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-xl border border-border bg-card">

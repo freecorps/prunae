@@ -187,9 +187,7 @@ describe("costs & models: allowance and spend", () => {
     const roles = await screen.findByRole("table", { name: "Model roles" });
     const mechanical = roles.querySelector('[data-role="mechanical"]');
     expect(mechanical?.textContent).toContain('reasoning_effort: "none"');
-    expect((within(roles).getByLabelText("Mechanical model") as HTMLInputElement).value).toBe(
-      "deepseek-v4.1-flash-eco",
-    );
+    expect(within(roles).getByLabelText("Mechanical model").textContent).toContain("deepseek-v4.1-flash-eco");
     expect(mechanical?.textContent).toContain("0.27×");
     expect(roles.querySelector('[data-role="review"]')?.textContent).toContain("thinking · high");
   });

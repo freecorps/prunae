@@ -1,6 +1,7 @@
 import { EmberError, v } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+import { getGitHubAppAuth, GITHUB_API_BASE_URL, GITHUB_API_VERSION, GITHUB_USER_AGENT } from "../src/github/auth.ts";
 
 /**
  * Global directory (`global:main`): maps GitHub App installations & repositories to org shards.
@@ -90,6 +91,16 @@ export const resolveByInstallationId = internalQuery({
       .first(),
 });
 
+/** Lists all installations linked to `orgShardKey` (from `global:main`). */
+export const listForOrg = internalQuery({
+  args: { orgShardKey: v.string() },
+  handler: (ctx, { orgShardKey }) =>
+    ctx.db
+      .query("installations")
+      .collect()
+      .filter((row) => row.orgShardKey === orgShardKey),
+});
+
 export const upsertRepoRoute = internalMutation({
   args: {
     fullName: v.string(),
@@ -137,18 +148,19 @@ export const syncInstallation = internalMutation({
 
 /**
  * Re-binds a GitHub App installation (and all of its repository routes) from its default GitHub-login shard key to a
- * Better Auth organization shard key (`org:<organizationId>`). Refuses if already bound to a different org.
+ * Better Auth organization shard key (`org:<organizationId>`). Refuses if already bound to a different org unless
+ * `verifiedOwner` is true (caller proved access via GitHub's `/user/installations` endpoint).
  */
 export const bindInstallationOrg = internalMutation({
-  args: { githubInstallationId: v.number(), orgShardKey: v.string() },
-  handler: (ctx, { githubInstallationId, orgShardKey }) => {
+  args: { githubInstallationId: v.number(), orgShardKey: v.string(), verifiedOwner: v.optional(v.boolean()) },
+  handler: (ctx, { githubInstallationId, orgShardKey, verifiedOwner }) => {
     const existing = ctx.db
       .query("installations")
       .withIndex("by_installation_id", (q) => q.eq("githubInstallationId", githubInstallationId))
       .first();
     if (!existing) throw new EmberError("NotFound", "GitHub App installation not found");
     const defaultKey = orgShardKeyForLogin(existing.accountLogin);
-    if (existing.orgShardKey !== defaultKey && existing.orgShardKey !== orgShardKey) {
+    if (!verifiedOwner && existing.orgShardKey !== defaultKey && existing.orgShardKey !== orgShardKey) {
       throw new EmberError("Forbidden", "GitHub App installation is already linked to another organization");
     }
     ctx.db.patch(existing._id, { orgShardKey, updatedAt: ctx.now });
@@ -188,6 +200,201 @@ export const linkToActiveOrg = action({
         .runMutation(internal.repos.syncInstalled, { repositories: bound.repositories });
     }
     return { orgShardKey: bound.orgShardKey, accountLogin: bound.accountLogin, repositoriesSynced: bound.repositories.length };
+  },
+});
+
+interface GitHubUserInstallation {
+  installationId: number;
+  login: string;
+  accountType: "Organization" | "User";
+  avatarUrl?: string;
+}
+
+async function fetchUserInstallations(githubAccessToken: string): Promise<GitHubUserInstallation[]> {
+  const res = await fetch(`${GITHUB_API_BASE_URL}/user/installations?per_page=100`, {
+    headers: {
+      accept: "application/vnd.github+json",
+      authorization: `Bearer ${githubAccessToken}`,
+      "x-github-api-version": GITHUB_API_VERSION,
+      "user-agent": GITHUB_USER_AGENT,
+    },
+  });
+  if (!res.ok) return [];
+  const body = (await res.json()) as {
+    installations?: Array<{
+      id?: unknown;
+      account?: { login?: unknown; type?: unknown; avatar_url?: unknown };
+    }>;
+  };
+  const out: GitHubUserInstallation[] = [];
+  for (const item of Array.isArray(body.installations) ? body.installations : []) {
+    if (typeof item.id === "number" && typeof item.account?.login === "string") {
+      out.push({
+        installationId: item.id,
+        login: item.account.login,
+        accountType: item.account.type === "User" ? "User" : "Organization",
+        ...(typeof item.account.avatar_url === "string" ? { avatarUrl: item.account.avatar_url } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Lists the signed-in user's GitHub organizations and `@prunae` GitHub App installations using their GitHub OAuth
+ * access token (never logged or persisted). Powers the GitHub-backed organization switcher.
+ */
+export const listGitHubOrgs = action({
+  args: { githubAccessToken: v.string() },
+  handler: async (ctx, { githubAccessToken }) => {
+    await ctx.auth.require();
+    const token = githubAccessToken.trim();
+    if (!token) return { orgs: [] };
+
+    const headers = {
+      accept: "application/vnd.github+json",
+      authorization: `Bearer ${token}`,
+      "x-github-api-version": GITHUB_API_VERSION,
+      "user-agent": GITHUB_USER_AGENT,
+    };
+
+    const [installations, orgsRes] = await Promise.all([
+      fetchUserInstallations(token),
+      fetch(`${GITHUB_API_BASE_URL}/user/orgs?per_page=100`, { headers }).catch(() => null),
+    ]);
+
+    const byLogin = new Map<
+      string,
+      { login: string; name: string; accountType: "Organization" | "User"; avatarUrl?: string; installationId?: number }
+    >();
+
+    for (const inst of installations) {
+      byLogin.set(inst.login.toLowerCase(), {
+        login: inst.login,
+        name: inst.login,
+        accountType: inst.accountType,
+        ...(inst.avatarUrl ? { avatarUrl: inst.avatarUrl } : {}),
+        installationId: inst.installationId,
+      });
+    }
+
+    if (orgsRes?.ok) {
+      const orgList = (await orgsRes.json()) as Array<{ login?: unknown; avatar_url?: unknown }>;
+      for (const org of Array.isArray(orgList) ? orgList : []) {
+        if (typeof org.login !== "string") continue;
+        const key = org.login.toLowerCase();
+        if (!byLogin.has(key)) {
+          byLogin.set(key, {
+            login: org.login,
+            name: org.login,
+            accountType: "Organization",
+            ...(typeof org.avatar_url === "string" ? { avatarUrl: org.avatar_url } : {}),
+          });
+        }
+      }
+    }
+
+    return {
+      orgs: [...byLogin.values()].sort(
+        (a, b) => Number(b.installationId !== undefined) - Number(a.installationId !== undefined) || a.login.localeCompare(b.login),
+      ),
+    };
+  },
+});
+
+/**
+ * Fetches all repositories currently accessible to the active organization's GitHub App installation(s) directly
+ * from `GET /installation/repositories`, updating both `global:main` routes and `org:<claims.org>` repositories.
+ * When `githubInstallationId` + `githubAccessToken` are supplied, verifies the caller has access to that installation
+ * via `GET /user/installations` and binds it to the active org shard first.
+ */
+export const syncFromGitHub = action({
+  args: { githubInstallationId: v.optional(v.number()), githubAccessToken: v.optional(v.string()) },
+  handler: async (ctx, { githubInstallationId, githubAccessToken }) => {
+    const identity = await ctx.auth.require();
+    const orgId = typeof identity.claims?.org === "string" ? identity.claims.org.trim() : "";
+    if (!orgId) {
+      throw new EmberError("Forbidden", "Select or create an organization before syncing GitHub repositories");
+    }
+
+    const appId = typeof ctx.env.GITHUB_APP_ID === "string" ? ctx.env.GITHUB_APP_ID : undefined;
+    const privateKey = typeof ctx.env.GITHUB_APP_PRIVATE_KEY === "string" ? ctx.env.GITHUB_APP_PRIVATE_KEY : undefined;
+    if (!appId || !privateKey) {
+      throw new EmberError("FailedPrecondition", "GitHub App credentials are not configured on this server");
+    }
+
+    const global = ctx.onShard("global:main");
+    if (githubInstallationId !== undefined) {
+      let verified: GitHubUserInstallation | undefined;
+      if (githubAccessToken && githubAccessToken.trim() !== "") {
+        const userInstalls = await fetchUserInstallations(githubAccessToken.trim());
+        verified = userInstalls.find((i) => i.installationId === githubInstallationId);
+      }
+      const existing = await global.runQuery(internal.installations.resolveByInstallationId, { githubInstallationId });
+      if (!existing && verified) {
+        await global.runMutation(internal.installations.upsertInstallation, {
+          githubInstallationId: verified.installationId,
+          accountLogin: verified.login,
+          accountType: verified.accountType,
+          orgShardKey: orgId,
+          suspended: false,
+        });
+      } else {
+        await global.runMutation(internal.installations.bindInstallationOrg, {
+          githubInstallationId,
+          orgShardKey: orgId,
+          verifiedOwner: verified !== undefined,
+        });
+      }
+    }
+
+    const linked = await global.runQuery(internal.installations.listForOrg, { orgShardKey: orgId });
+    if (linked.length === 0) {
+      return { installations: 0, repositoriesSynced: 0 };
+    }
+
+    const auth = getGitHubAppAuth({ GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey });
+    let totalSynced = 0;
+
+    for (const inst of linked) {
+      const token = await auth.getInstallationAccessToken(inst.githubInstallationId);
+      const repos: Array<{ githubRepoId: number; fullName: string }> = [];
+      let page = 1;
+      while (page <= 10) {
+        const res = await fetch(`${GITHUB_API_BASE_URL}/installation/repositories?per_page=100&page=${page}`, {
+          headers: {
+            accept: "application/vnd.github+json",
+            authorization: `Bearer ${token}`,
+            "x-github-api-version": GITHUB_API_VERSION,
+            "user-agent": GITHUB_USER_AGENT,
+          },
+        });
+        if (!res.ok) break;
+        const body = (await res.json()) as { repositories?: Array<{ id?: unknown; full_name?: unknown }> };
+        const batch = Array.isArray(body.repositories) ? body.repositories : [];
+        for (const r of batch) {
+          if (typeof r.id === "number" && typeof r.full_name === "string") {
+            repos.push({ githubRepoId: r.id, fullName: r.full_name });
+          }
+        }
+        if (batch.length < 100) break;
+        page++;
+      }
+
+      if (repos.length > 0) {
+        await global.runMutation(internal.installations.syncInstallation, {
+          githubInstallationId: inst.githubInstallationId,
+          accountLogin: inst.accountLogin,
+          accountType: inst.accountType,
+          suspended: inst.suspended,
+          repositories: repos,
+        });
+        await ctx.onShard(`org:${orgId}`).runMutation(internal.repos.syncInstalled, { repositories: repos });
+        totalSynced += repos.length;
+      }
+    }
+
+    return { installations: linked.length, repositoriesSynced: totalSynced };
   },
 });
 

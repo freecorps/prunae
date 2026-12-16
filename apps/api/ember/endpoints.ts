@@ -9,8 +9,9 @@
  *   Ember / GitHub internal secret, and is never returned by public queries: they expose a masked hint only.
  */
 import { EmberError, v } from "@freecorps/ember-server";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { fromAuth, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { action, fromAuth, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { getPreset, planConcurrency, resolveBaseUrl, type ProviderId } from "../src/llm/presets.ts";
 import { isLlmError } from "../src/llm/errors.ts";
 
@@ -344,5 +345,84 @@ export const remove = mutation({
     }
     ctx.db.delete(endpointId);
     return { removed: true, unlinkedRepositories };
+  },
+});
+
+function parseModelsPayload(payload: unknown): string[] {
+  if (!payload || typeof payload !== "object") return [];
+  const root = payload as Record<string, unknown>;
+  const list = Array.isArray(root.data) ? root.data : Array.isArray(root.models) ? root.models : [];
+  const ids = new Set<string>();
+  for (const entry of list) {
+    if (typeof entry === "string" && entry.trim()) {
+      ids.add(entry.trim());
+    } else if (entry && typeof entry === "object") {
+      const id = (entry as Record<string, unknown>).id;
+      if (typeof id === "string" && id.trim()) ids.add(id.trim());
+    }
+  }
+  return [...ids].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Fetches available model IDs from an endpoint's `/models` API using its Worker secret reference (never exposing
+ * credentials to the browser). Returns `{ models, source: "remote" | "fallback", error? }`.
+ */
+export const listModels = action({
+  shard: { org: fromAuth("org") },
+  args: { endpointId: v.id("llmEndpoints") },
+  handler: async (ctx, { endpointId }) => {
+    await ctx.auth.require();
+    const doc = await ctx.runQuery(internal.endpoints.getInternal, { endpointId });
+    if (!doc) throw new EmberError("NotFound", "LLM endpoint not found");
+
+    const apiKey =
+      doc.secretRef === ""
+        ? undefined
+        : typeof ctx.env[doc.secretRef] === "string" && (ctx.env[doc.secretRef] as string).trim() !== ""
+          ? (ctx.env[doc.secretRef] as string).trim()
+          : undefined;
+    if (doc.secretRef !== "" && !apiKey) {
+      return {
+        models: [] as string[],
+        source: "fallback" as const,
+        error: `Worker secret ${maskSecretRef(doc.secretRef)} is not configured`,
+      };
+    }
+
+    const url = `${doc.baseUrl.replace(/\/+$/, "")}/models`;
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (apiKey) {
+      if (doc.provider === "anthropic") {
+        headers["x-api-key"] = apiKey;
+        headers["anthropic-version"] = "2023-06-01";
+      } else {
+        headers.authorization = `Bearer ${apiKey}`;
+      }
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6_000);
+    try {
+      const res = await fetch(url, { method: "GET", headers, signal: controller.signal });
+      if (!res.ok) {
+        return {
+          models: [] as string[],
+          source: "fallback" as const,
+          error: `Endpoint returned HTTP ${res.status} for /models`,
+        };
+      }
+      const json: unknown = await res.json();
+      const models = parseModelsPayload(json);
+      return { models, source: "remote" as const };
+    } catch (error) {
+      return {
+        models: [] as string[],
+        source: "fallback" as const,
+        error: error instanceof Error && error.name === "AbortError" ? "Timed out listing models" : "Could not reach /models",
+      };
+    } finally {
+      clearTimeout(timer);
+    }
   },
 });

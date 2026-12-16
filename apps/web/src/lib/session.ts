@@ -25,6 +25,7 @@ export interface PrunaeOrg {
   /** Shard the org's tenant data lives on (`org:<key>`). */
   shard: string;
   role?: string;
+  logo?: string | null;
 }
 
 export interface PrunaeSession {
@@ -64,6 +65,8 @@ export interface SessionContextValue {
     email: (input: SignUpInput) => Promise<AuthResult>;
   };
   signOut: () => Promise<void>;
+  /** Syncs the signed-in user's GitHub organizations & installed repos into Better Auth orgs. */
+  syncGitHubOrgs?: () => Promise<{ ok: boolean; syncedOrgs: number; syncedRepos: number; error?: string }>;
   /** The same-origin Ember client, or null where none can run (tests, server render). */
   client: EmberClient | null;
 }

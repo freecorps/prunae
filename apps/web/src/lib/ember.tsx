@@ -1,6 +1,6 @@
-import { EmberClient } from "@freecorps/ember-client";
+import { EmberClient, makeFunctionReference } from "@freecorps/ember-client";
 import { EmberProvider } from "@freecorps/ember-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   PREVIEW_SESSION,
   SessionContext,
@@ -17,6 +17,26 @@ import {
 
 const ACTIVE_ORG_KEY = "prunae-active-org";
 const PREVIEW_KEY = "prunae-preview";
+
+const LIST_GITHUB_ORGS_REF = makeFunctionReference<
+  "action",
+  { githubAccessToken: string },
+  {
+    orgs: Array<{
+      login: string;
+      name: string;
+      accountType: "Organization" | "User";
+      avatarUrl?: string;
+      installationId?: number;
+    }>;
+  }
+>("installations:listGitHubOrgs");
+
+const SYNC_FROM_GITHUB_REF = makeFunctionReference<
+  "action",
+  { githubInstallationId?: number; githubAccessToken?: string },
+  { installations: number; repositoriesSynced: number }
+>("installations:syncFromGitHub");
 
 /* -------------------------------------------------------------------------------------------------------------------
  * Small, dependency-free Better Auth client (same origin, cookie session)
@@ -103,6 +123,7 @@ function toOrg(raw: unknown): PrunaeOrg | null {
     name: asString(r.name) ?? slug,
     shard: `org:${id}`,
     ...(asString(r.role) ? { role: asString(r.role) } : {}),
+    ...(asString(r.logo) ? { logo: asString(r.logo) } : {}),
   };
 }
 
@@ -131,6 +152,9 @@ interface AuthApi {
   signInSocial(provider: "github"): Promise<{ url: string } | { error: string }>;
   signOut(): Promise<void>;
   setActiveOrganization(orgId: string): Promise<void>;
+  createOrganization(input: { name: string; slug: string; logo?: string }): Promise<PrunaeOrg | null>;
+  listOrganizations(): Promise<PrunaeOrg[]>;
+  githubAccessToken(): Promise<string | null>;
   token(): Promise<string | null>;
 }
 
@@ -255,6 +279,37 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
         // Older servers without the organization plugin: the selection still applies client-side.
       }
     },
+    async createOrganization(input) {
+      try {
+        const res = await request("/organization/create", { method: "POST", body: input });
+        if (!res.ok) return null;
+        return toOrg(await readJson(res));
+      } catch {
+        return null;
+      }
+    },
+    async listOrganizations() {
+      try {
+        const res = await request("/organization/list");
+        if (!res.ok) return [];
+        const json = await readJson(res);
+        return Array.isArray(json) ? json.map(toOrg).filter((o): o is PrunaeOrg => o !== null) : [];
+      } catch {
+        return [];
+      }
+    },
+    async githubAccessToken() {
+      try {
+        const res = await request("/get-access-token", { method: "POST", body: { providerId: "github" } });
+        if (!res.ok) return null;
+        const json = await readJson(res);
+        return json && typeof json === "object"
+          ? (asString((json as Record<string, unknown>).accessToken) ?? null)
+          : null;
+      } catch {
+        return null;
+      }
+    },
     async token() {
       try {
         const res = await request("/token");
@@ -338,6 +393,7 @@ export function PrunaeEmberProvider({
     initialSession?.mode === "live" ? "online" : hasInitial ? "offline" : "checking",
   );
   const [activeOrgId, setActiveOrgId] = useState<string | null>(() => readStored(ACTIVE_ORG_KEY));
+  const githubSyncedUserRef = useRef<string | null>(null);
 
   // Session probe on mount (skipped when a session was injected). A live session wins over a stored preview.
   useEffect(() => {
@@ -393,6 +449,95 @@ export function PrunaeEmberProvider({
     [api],
   );
 
+  const syncGitHubOrgs = useCallback(async (): Promise<{
+    ok: boolean;
+    syncedOrgs: number;
+    syncedRepos: number;
+    error?: string;
+  }> => {
+    if (session?.mode !== "live" || !client) {
+      return { ok: false, syncedOrgs: 0, syncedRepos: 0, error: "Sign in with GitHub to sync organizations." };
+    }
+    try {
+      const ghToken = await api.githubAccessToken();
+      if (!ghToken) {
+        return {
+          ok: false,
+          syncedOrgs: 0,
+          syncedRepos: 0,
+          error: "No GitHub OAuth token found. Sign out and sign in with GitHub again.",
+        };
+      }
+
+      const { orgs: ghOrgs } = await client.action(LIST_GITHUB_ORGS_REF, { githubAccessToken: ghToken });
+      let currentOrgs = await api.listOrganizations();
+      let syncedOrgs = 0;
+      let syncedRepos = 0;
+      let preferredOrgId: string | null = null;
+
+      for (const ghOrg of ghOrgs) {
+        const slug = ghOrg.login.toLowerCase();
+        let match = currentOrgs.find((o) => o.slug.toLowerCase() === slug || o.name.toLowerCase() === slug);
+        if (!match) {
+          const created = await api.createOrganization({
+            name: ghOrg.name,
+            slug,
+            ...(ghOrg.avatarUrl ? { logo: ghOrg.avatarUrl } : {}),
+          });
+          if (created) {
+            match = created;
+            currentOrgs = [...currentOrgs, created];
+            syncedOrgs++;
+          }
+        }
+        if (match && ghOrg.installationId !== undefined) {
+          preferredOrgId ??= match.id;
+          await api.setActiveOrganization(match.id);
+          client.setAuth(() => api.token());
+          try {
+            const res = await client.action(SYNC_FROM_GITHUB_REF, {
+              githubInstallationId: ghOrg.installationId,
+              githubAccessToken: ghToken,
+            });
+            syncedRepos += res.repositoriesSynced;
+          } catch {
+            // Installation may not yet be synced; continue with remaining orgs.
+          }
+        }
+      }
+
+      const refreshed = await api.listOrganizations();
+      const targetOrgId =
+        preferredOrgId ??
+        (activeOrgId && refreshed.some((o) => o.id === activeOrgId) ? activeOrgId : (refreshed[0]?.id ?? null));
+      if (targetOrgId) {
+        await api.setActiveOrganization(targetOrgId);
+        setActiveOrgId(targetOrgId);
+        writeStored(ACTIVE_ORG_KEY, targetOrgId);
+        client.setAuth(() => api.token());
+      }
+      setSession((prev) =>
+        prev ? { ...prev, orgs: refreshed.length > 0 ? refreshed : prev.orgs, activeOrgId: targetOrgId } : prev,
+      );
+      return { ok: true, syncedOrgs, syncedRepos };
+    } catch (error) {
+      return {
+        ok: false,
+        syncedOrgs: 0,
+        syncedRepos: 0,
+        error: error instanceof Error ? error.message : "Could not sync GitHub organizations.",
+      };
+    }
+  }, [activeOrgId, api, client, session?.mode]);
+
+  // Once per signed-in user session, discover GitHub orgs & installations automatically in the background.
+  useEffect(() => {
+    if (hasInitial || session?.mode !== "live" || !client) return;
+    if (githubSyncedUserRef.current === session.user.id) return;
+    githubSyncedUserRef.current = session.user.id;
+    void syncGitHubOrgs();
+  }, [client, hasInitial, session?.mode, session?.user.id, syncGitHubOrgs]);
+
   const value = useMemo<SessionContextValue>(
     () => ({
       status,
@@ -402,6 +547,7 @@ export function PrunaeEmberProvider({
       orgs,
       activeOrg,
       setActiveOrg,
+      syncGitHubOrgs,
       previewAvailable: allowPreview ?? (import.meta.env.DEV || backend === "offline"),
       signIn: {
         email: async (input) => completeLiveSignIn(await api.signInEmail(input)),
@@ -428,7 +574,19 @@ export function PrunaeEmberProvider({
       },
       client,
     }),
-    [status, backend, session, orgs, activeOrg, setActiveOrg, allowPreview, completeLiveSignIn, api, client],
+    [
+      status,
+      backend,
+      session,
+      orgs,
+      activeOrg,
+      setActiveOrg,
+      syncGitHubOrgs,
+      allowPreview,
+      completeLiveSignIn,
+      api,
+      client,
+    ],
   );
 
   const content = <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

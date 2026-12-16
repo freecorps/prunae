@@ -56,6 +56,7 @@ export default defineAuth((env) => {
             github: {
               clientId: githubClientId,
               clientSecret: githubClientSecret,
+              scope: ["read:user", "user:email", "read:org"],
               disableSignUp: hardDisableSignUp,
             },
           },

@@ -134,6 +134,7 @@ export function OnboardingWizard({
   const [done, setDone] = useState(false);
   const [saving, setSaving] = useState(false);
   const [install, setInstall] = useState<InstallStatus>(alreadyInstalled ? "installed" : "not-installed");
+  const effectiveInstall: InstallStatus = alreadyInstalled ? "installed" : install;
   const [installHint, setInstallHint] = useState<string | null>(null);
   const [endpoint, setEndpoint] = useState<LlmEndpointDraft>(() => ({
     provider: "opendesign",
@@ -221,7 +222,7 @@ export function OnboardingWizard({
   const secretError = mode === "live" ? validateSecretRef(endpoint.apiKey.trim()) : null;
   const canContinue =
     step === 0
-      ? install === "installed"
+      ? effectiveInstall === "installed"
       : step === 1
         ? mode === "live"
           ? secretError === null
@@ -295,7 +296,12 @@ export function OnboardingWizard({
             {done ? (
               <DoneStep count={enabledCount} onRestart={restart} />
             ) : step === 0 ? (
-              <GithubStep status={install} hint={installHint} onInstall={onInstall} onVerify={() => void onVerify()} />
+              <GithubStep
+                status={effectiveInstall}
+                hint={installHint}
+                onInstall={onInstall}
+                onVerify={() => void onVerify()}
+              />
             ) : step === 1 ? (
               <LlmStep
                 mode={mode}
@@ -332,7 +338,7 @@ export function OnboardingWizard({
             Back
           </Button>
           <div className="flex items-center gap-2">
-            {step === 0 && install !== "installed" ? (
+            {step === 0 && effectiveInstall !== "installed" ? (
               <Button
                 type="button"
                 variant="ghost"
