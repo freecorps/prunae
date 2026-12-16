@@ -61,6 +61,7 @@ export interface PriorOpenFinding extends GroupableFinding {
 }
 
 export interface PublicationInput {
+  incomplete?: boolean;
   /** Findings that survived self-critique (duplicates and repeats included: the plan folds them). */
   findings: readonly PublishFinding[];
   /** Every file of the PR diff (unfiltered), for line mapping. */
@@ -238,6 +239,7 @@ export function planPublication(input: PublicationInput): Publication {
 
   const posted = anchored.flatMap((entry) => groupMembers(entry.group));
   const verdict = computeVerdict({
+    incomplete: input.incomplete === true,
     findings: posted,
     filesSkipped: input.filesSkipped,
     ...(carried.length > 0 ? { carriedForward: carried.map((g) => g.primary) } : {}),

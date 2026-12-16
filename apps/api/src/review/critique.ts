@@ -8,9 +8,7 @@
  *        ──► policy: drop dismissed; keep proven; keep likely ≥ minConfidence; keep unverified only ≥ highConfidence
  * ```
  *
- * A batch that times out, errors, or answers with something unparseable leaves its drafts *ungraded*: they keep their
- * reviewer confidence and pass when it is at least `minConfidence` (they were never contradicted), and the batch is
- * reported in diagnostics. Critique never fails the review.
+ * A batch without valid grades withholds its drafts and flags the review as incomplete.
  */
 import { CRITIQUE_GRADES, formatHunk, type CritiqueGrade, type DiffFile, type DiffHunk, type Severity } from "@freecorps/prunae-core";
 import type { LlmRequest } from "../llm/client.ts";
@@ -235,7 +233,7 @@ export type GradesParseResult =
 /**
  * Parses `submit_grades` arguments. Strict about meaning: a grade must be one of the four grades (case and spacing
  * aside) and an id must be one of the batch's ids; anything else is skipped with a warning (its finding stays
- * ungraded). The first grade for an id wins. Rejects input that is not JSON or has no `grades` array.
+ * ungraded). Repeated grades are ambiguous. Rejects input that is not JSON or has no `grades` array.
  */
 export function parseCritiqueGrades(raw: unknown, validIds: ReadonlySet<string>): GradesParseResult {
   let value = raw;
@@ -265,8 +263,11 @@ export function parseCritiqueGrades(raw: unknown, validIds: ReadonlySet<string>)
       warnings.push(`grade ${index}: unknown finding id ${JSON.stringify(e.id ?? null)}`);
       return;
     }
+    // Leave repeated ids in seen so a third grade cannot rehabilitate an ambiguous result.
     if (seen.has(id)) {
-      warnings.push(`grade ${index}: ${id} graded twice; kept the first`);
+      warnings.push(`grade ${index}: ${id} graded twice; withheld`);
+      const prior = grades.findIndex((g) => g.id === id);
+      if (prior >= 0) grades.splice(prior, 1);
       return;
     }
     const grade = typeof e.grade === "string" ? e.grade.trim().toLowerCase() : "";
@@ -287,7 +288,7 @@ export function parseCritiqueGrades(raw: unknown, validIds: ReadonlySet<string>)
 // ---------------------------------------------------------------------------------------------------------------
 
 export interface CritiquePolicy {
-  /** Floor for `likely` and for drafts the critique never graded. Default 0.5. */
+  /** Floor for `likely`. Default 0.5. */
   minConfidence: number;
   /** `unverified` drafts are kept only at or above this confidence. Default 0.85. */
   highConfidence: number;
@@ -307,7 +308,7 @@ export function keepAfterCritique(confidence: number, grade: CritiqueGrade | und
     case "unverified":
       return confidence >= policy.highConfidence;
     default:
-      return confidence >= policy.minConfidence;
+      return false;
   }
 }
 
@@ -541,6 +542,6 @@ export async function runCritique(pr: PullRequestFacts, items: readonly Critique
   const failed = byStatus("failed") + byStatus("unparseable");
   if (timedOut > 0) notices.push(`self-critique: ${timedOut} of ${outcomes.length} batch(es) ran out of time`);
   if (failed > 0) notices.push(`self-critique: ${failed} of ${outcomes.length} batch(es) failed or answered unparseably`);
-  if (ungradedIds.length > 0) notices.push(`self-critique: ${ungradedIds.length} draft(s) left ungraded and judged on reviewer confidence`);
+  if (ungradedIds.length > 0) notices.push(`self-critique: ${ungradedIds.length} draft(s) withheld without a grade`);
   return { batches: outcomes, grades, ungradedIds, notices, durationMs: deps.budget.now() - started };
 }

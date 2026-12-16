@@ -1,5 +1,5 @@
 /**
- * Pre-merge checks and the Merge Gate (Epic 8, freecorps/prunae#28), run by the review workflow after `publish`.
+ * Pre-merge checks and the Merge Gate (Epic 8, freecorps/prunae#28), run by the review workflow during publication.
  *
  * ```text
  * checks:runPremerge ─► diff (R2) → dependency changes (package.json / pyproject.toml / go.mod / Cargo.toml)
@@ -178,7 +178,7 @@ function annotations(advisories: readonly Advisory[]): CheckRunAnnotation[] {
   }));
 }
 
-async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">, verdict: Doc<"reviews">["verdict"]): Promise<PremergeSummary> {
+export async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">, verdict: Doc<"reviews">["verdict"]): Promise<PremergeSummary> {
   const context = await ctx.runQuery(internal.reviews.pipelineContext, { reviewId });
   if (!context) return { status: "missing" };
   const { review, repo, endpoint } = context;
@@ -190,16 +190,18 @@ async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">, verdic
   const files = parseUnifiedDiff(diff);
   const dependencies = extractDependencyChanges(files);
   const github = await githubForRepo(ctx, repo);
-  const config = await loadPrunaeConfig(bucket, github, repo, review.headSha);
-  if (dependencies.length === 0 && config.checks.length === 0) return { status: "skipped", reason: "nothing_to_check" };
+  const config = await loadPrunaeConfig(bucket, github, repo, review.baseSha);
+  const applicable = applicableChecks(config.checks, files.map(diffFilePath));
+  if (!config.error && !config.warnings.length && dependencies.length === 0 && applicable.length === 0) return { status: "skipped", reason: "nothing_to_check" };
 
   const checkRunId = await ctx.runMutation(internal.checks.start, { reviewId });
   if (!checkRunId) return { status: "missing" };
   const runtime = getReviewRuntime();
   const now = runtime.now ?? Date.now;
-  const warnings = [...config.warnings];
+  const warnings = config.warnings.map(warning => describeError(warning));
 
   try {
+    if (config.error) throw new Error(`Unable to validate base configuration: ${config.error}`);
     let advisories: Advisory[] = [];
     let osvError: string | undefined;
     if (dependencies.length > 0) {
@@ -210,7 +212,6 @@ async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">, verdic
       }
     }
 
-    const applicable = applicableChecks(config.checks, files.map(diffFilePath));
     const skipped: CheckResult[] = config.checks
       .filter((c) => !applicable.includes(c))
       .map((c) => ({ name: c.name, severity: c.severity, blocking: c.blocking, outcome: "skipped", reason: "no changed file matches its paths" }));
@@ -241,6 +242,11 @@ async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">, verdic
       ...(osvError !== undefined ? { osvError } : {}),
       policy: config.mergeGate,
     });
+    if (warnings.length && gate.decision === "pass") {
+      gate.decision = "warn";
+      gate.conclusion = "neutral";
+      gate.reasons.push("Some repository checks could not be validated");
+    }
     const report = renderGateReport({ gate, advisories, checks, dependencies: dependencies.length, warnings });
 
     let githubCheckRunId: number | undefined;

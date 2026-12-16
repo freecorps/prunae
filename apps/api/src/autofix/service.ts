@@ -36,6 +36,8 @@ export type AutofixMode = "suggestion" | "branch";
 
 export type AutofixRejection =
   | AutofixPathRejection
+  | "stale_head"
+  | "branch_exists"
   | "no_target"
   | "file_unavailable"
   | "no_fix"
@@ -188,9 +190,11 @@ export async function runAutofix(request: AutofixRequest, deps: AutofixDeps): Pr
   await deps.bucket.put(r2PatchKey, patch, { httpMetadata: { contentType: "text/x-diff; charset=utf-8" } });
   const linesChanged = patch.split("\n").filter((l) => /^[+-](?![+-]{2} )/.test(l)).length;
 
+  const allowed = request.mode === "branch" && await deps.github.canWrite?.(request.owner, request.repo, request.requestedBy).catch(() => false);
+  const mode: AutofixMode = allowed ? "branch" : "suggestion";
   const base = {
     status: "completed" as const,
-    mode: request.mode,
+    mode,
     path,
     patch,
     r2PatchKey,
@@ -201,7 +205,7 @@ export async function runAutofix(request: AutofixRequest, deps: AutofixDeps): Pr
     ...(fix.explanation ? { explanation: fix.explanation.slice(0, 1_000) } : {}),
   };
 
-  if (request.mode === "suggestion") {
+  if (mode === "suggestion") {
     const body = [
       `🛠️ **Prunae autofix** — ${target.title}`,
       fix.explanation ? `\n${fix.explanation.trim().slice(0, 1_000)}` : "",
@@ -229,7 +233,7 @@ export async function runAutofix(request: AutofixRequest, deps: AutofixDeps): Pr
 
   // Branch mode: blob → tree → commit → ref, all through the Git Data API.
   const gh = deps.github;
-  if (!gh.createBlob || !gh.getGitCommit || !gh.createTree || !gh.createCommit || !gh.createRef || !gh.getRef || !gh.updateRef) {
+  if (!gh.createBlob || !gh.getGitCommit || !gh.createTree || !gh.createCommit || !gh.createRef || !gh.getRef) {
     throw new Error("the GitHub adapter cannot create commits");
   }
   const branch = buildAutofixBranchName(request.prNumber, `${target.findingId}@${request.headSha}`);
@@ -247,8 +251,10 @@ export async function runAutofix(request: AutofixRequest, deps: AutofixDeps): Pr
     parents: [request.headSha],
   });
   const existing = await gh.getRef(request.owner, request.repo, `heads/${branch}`);
-  if (existing) await gh.updateRef(request.owner, request.repo, `heads/${branch}`, commit.sha, true);
-  else await gh.createRef(request.owner, request.repo, `refs/heads/${branch}`, commit.sha);
+  if (existing) return reject("branch_exists", "A fix branch already exists. Refusing to overwrite it.", path);
+  const current = await gh.getPullRequest(request.owner, request.repo, request.prNumber);
+  if (current.state !== "open" || current.head.sha !== request.headSha) return reject("stale_head", "The PR changed. Request a fresh fix.", path);
+  await gh.createRef(request.owner, request.repo, `refs/heads/${branch}`, commit.sha);
 
   let githubCommentId: number | undefined;
   if (gh.createIssueComment) {

@@ -125,6 +125,7 @@ function fakeGitHub(spec: FakeRepo) {
     const prefix = `/repos/${spec.owner}/${spec.repo}`.toLowerCase();
     const path = url.pathname.toLowerCase().startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname;
 
+    if (path === "/collaborators/dev/permission") return json({ permission: "write" });
     const pr = /^\/pulls\/(\d+)$/.exec(path);
     if (pr && method === "GET") {
       const number = Number(pr[1]);
@@ -488,7 +489,7 @@ describe("#27 visual PR review (deployment_status + Browser Rendering)", () => {
       installationId: 8101,
       githubRepoId: 81_001,
       repo: "web",
-      files: { [SHA1]: { ".prunae.yaml": config, "src/pricing.tsx": "export {};\n" } },
+      files: { [BASE_SHA]: { ".prunae.yaml": config }, [SHA1]: { "src/pricing.tsx": "export {};\n" } },
       heads: { 31: SHA1 },
     });
     const cloudflare = fakeCloudflare(PREVIEW);
@@ -673,6 +674,48 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
   const SHA_BAD = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
   const SHA_GOOD = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
 
+  it("stops before evaluating dependencies when the base policy cannot be validated", async () => {
+    const org = await setupOrg({
+      login: "InvalidGate", installationId: 8202, githubRepoId: 82_002, repo: "app",
+      files: { [BASE_SHA]: { ".prunae.yaml": "checks: invalid" } },
+      heads: { 54: SHA_BAD },
+    });
+    const osv = fakeOsv();
+    org.runtime({ osvFetch: osv.fetch });
+    const r2DiffKey = "tests/epic8/gate/invalid-policy.diff";
+    await env.EMBER_FILES.put(r2DiffKey, manifestDiff("4.17.20", "4.17.21", "const answer = 42;"));
+    const reviewId = await seedReview(org, { prNumber: 54, headSha: SHA_BAD, r2DiffKey });
+    const failed = { status: "failed", error: "Unable to validate base configuration: .prunae.yaml: `checks` must be a list" };
+    expect(await run("checks:runPremerge", { reviewId, verdict: "approve" }, org.shard)).toEqual(failed);
+    expect(osv.queries).toHaveLength(0);
+    const [stored] = await ok("query", "checks:listByReview", { reviewId }, org.shard);
+    expect(stored).toMatchObject(failed);
+  });
+
+  it("runs usable checks and OSV but withholds approval on a recoverable policy warning", async () => {
+    const org = await setupOrg({
+      login: "PartialGate", installationId: 8203, githubRepoId: 82_003, repo: "app",
+      files: { [BASE_SHA]: { ".prunae.yaml": GATE_CONFIG.replace("severity: high", "severity: typo") } },
+      heads: { 55: SHA_GOOD },
+      llm: () => toolCall("submit_check_results", {
+        results: [{ name: "No console logging", passed: true, reason: "No console.log in src/." }],
+      }),
+    });
+    const osv = fakeOsv();
+    org.runtime({ osvFetch: osv.fetch });
+    const r2DiffKey = "tests/epic8/gate/partial-policy.diff";
+    await env.EMBER_FILES.put(r2DiffKey, manifestDiff("4.17.20", "4.17.21", "const answer = 42;"));
+    const reviewId = await seedReview(org, { prNumber: 55, headSha: SHA_GOOD, r2DiffKey });
+    expect(await run("checks:runPremerge", { reviewId, verdict: "approve" }, org.shard))
+      .toMatchObject({ status: "completed", decision: "warn" });
+    expect(osv.queries).toHaveLength(1);
+    const [stored] = await ok("query", "checks:listByReview", { reviewId }, org.shard);
+    expect(stored.checks).toContainEqual(expect.objectContaining({ name: "No console logging", outcome: "pass" }));
+    expect(org.github.of("POST", /\/check-runs$/).at(-1)!.body).toMatchObject({
+      conclusion: "neutral", output: { summary: expect.stringContaining("unknown severity") },
+    });
+  });
+
   it("blocks a vulnerable dependency + a failed blocking check, passes the fixed PR, and reports prunae/checks", async () => {
     let consoleAllowed = false;
     const org = await setupOrg({
@@ -681,7 +724,8 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
       githubRepoId: 82_001,
       repo: "app",
       files: {
-        [SHA_BAD]: { ".prunae.yaml": GATE_CONFIG, "package.json": "{}\n", "src/app.ts": "" },
+        [BASE_SHA]: { ".prunae.yaml": GATE_CONFIG },
+        [SHA_BAD]: { ".prunae.yaml": "checks: []", "package.json": "{}\n", "src/app.ts": "" },
         [SHA_GOOD]: { ".prunae.yaml": GATE_CONFIG, "package.json": "{}\n", "src/app.ts": "" },
       },
       heads: { 51: SHA_BAD, 52: SHA_GOOD },

@@ -769,7 +769,7 @@ describe("staged review workflow", () => {
     // The degraded finding was normalized (severity synonym, percent confidence) and saved as a draft.
     expect(findings).toHaveLength(1);
     // Self-critique graded it likely: posted, but the review stays partial (a file went unread), never approve.
-    expect(findings[0]).toMatchObject({ path: "src/billing/invoice.ts", severity: "high", confidence: 0.85, status: "posted", critiqueGrade: "likely" });
+    expect(findings[0]).toMatchObject({ path: "src/billing/invoice.ts", severity: "medium", confidence: 0.85, status: "posted", critiqueGrade: "likely" });
 
     const trace = JSON.parse(await r2Text(review.r2TraceKey));
     expect(trace.diagnostics.parts).toMatchObject({ total: 2, degraded: 1, failed: 1 });

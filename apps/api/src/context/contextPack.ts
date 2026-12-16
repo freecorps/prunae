@@ -93,6 +93,8 @@ export interface ContextPackInput {
   headSha: string;
   /** Lets deleted files contribute their enclosing blocks from the base revision. */
   baseSha?: string;
+  /** Policy stays on the PR base even when comparing against a previous head. */
+  policySha?: string;
   part: ReviewPart;
   /** Every path the PR touches. Related tests among them are skipped. Defaults to the part's paths. */
   touchedPaths?: readonly string[];
@@ -387,8 +389,11 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
   const treeSizes = new Map(tree ? tree.files.map((f) => [f.path, f.size] as const) : []);
 
   // 1. Instructions & learned rules.
-  const instructions = await resolveInstructions(cache, headSha, partPaths, input.learnedRules ?? [], {
-    ...(tree ? { tree } : {}),
+  const policySha = input.policySha ?? input.baseSha ?? headSha;
+  const policyTree = policySha === headSha ? tree : await cache.getTree(policySha).catch(() => null);
+  if (policySha !== headSha && (!policyTree || policyTree.truncated)) warnings.push("base instruction tree unavailable or truncated");
+  const instructions = await resolveInstructions(cache, policySha, partPaths, input.learnedRules ?? [], {
+    ...(policyTree ? { tree: policyTree } : {}),
     ...(input.repoId !== undefined ? { repoId: input.repoId } : {}),
   });
   filesRead += instructions.files.length;

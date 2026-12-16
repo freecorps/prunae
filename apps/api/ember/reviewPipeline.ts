@@ -11,7 +11,7 @@
  *            each part: Turn 1 → (lookups → Turn 2) → else exactly one degraded call; drafts + metrics persisted
  *            finalizeReviewing: file counts, diagnostics (stage_left_out), full trace → R2 (r2TraceKey)
  * critiquing critique: drafts + diff hunk + head excerpt + Turn 1 lookups → parallel batches of 6 (≤ 90% of the budget)
- *            → critiqueGrade per draft; dismissed / low-confidence drafts → `dismissed`; ungraded drafts kept on confidence
+ *            → critiqueGrade per draft; dismissed / low-confidence drafts → `dismissed`; ungraded drafts withheld
  * publishing publish: drop repeats of still-open earlier findings → dedupe → group (Also at) → map onto the diff
  *            → cap inline comments → verdict (+ carried-forward findings) → blast-radius diagram
  *            → GitHub review (inline comments + summary) → check run `completed` → finding/review rows; trace → R2
@@ -47,7 +47,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { components, internalAction, internalMutation, type ActionCtx } from "./_generated/server";
-import type { PremergeSummary } from "./checks";
+import { runPremergeChecks, type PremergeSummary } from "./checks";
 import { laneCapacity } from "./endpoints";
 import { cancelLaneItem, enqueueLaneAction, estimateCallCost, resolveApiKey } from "./llm";
 import { pipelineEndpoint } from "./reviews";
@@ -568,6 +568,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
           cache,
           headSha: review.headSha,
           baseSha: diffBaseSha,
+          policySha: review.baseSha,
           part,
           touchedPaths: reviewedPaths,
           learnedRules: partRules[i] ?? [],
@@ -1031,7 +1032,7 @@ export interface CritiqueStepSummary {
 }
 
 function emptyCritique(drafts: number, notices: string[] = []): CritiqueStepSummary {
-  return { drafts, graded: 0, dismissed: 0, filtered: 0, kept: drafts, ungraded: drafts, batches: 0, timedOutBatches: 0, failedBatches: 0, notices };
+  return { drafts, graded: 0, dismissed: 0, filtered: 0, kept: 0, ungraded: drafts, batches: 0, timedOutBatches: 0, failedBatches: 0, notices };
 }
 
 /** Stage trace of a part or side pass, as `reviewPart` / `sidePass` archived it. */
@@ -1182,7 +1183,7 @@ export const critique = internalAction({
     try {
       return await critiqueReview(ctx, reviewId, plan);
     } catch (error) {
-      // Critique never sinks a review: its drafts move on ungraded and are judged on reviewer confidence.
+      // Critique never sinks a review: publication withholds ungraded drafts.
       let drafts = 0;
       try {
         drafts = (await ctx.runQuery(internal.reviews.draftFindings, { reviewId })).length;
@@ -1199,6 +1200,7 @@ export const critique = internalAction({
 // ---------------------------------------------------------------------------------------------------------------
 
 export interface PublishStepSummary {
+  checks?: PremergeSummary;
   canceled: boolean;
   verdict: Verdict;
   findingsPosted: number;
@@ -1256,7 +1258,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const prepared = await getJson<PrepareRecord>(bucket, prepareTraceKey(org, reviewId)).catch(() => null);
 
   const failedFiles = new Set(inputs.parts.filter((p) => p.status === "failed").flatMap((p) => p.files));
-  const findings: PublishFinding[] = inputs.findings.map((f) => {
+  const findings: PublishFinding[] = inputs.findings.filter((f) => f.critiqueGrade !== undefined).map((f) => {
     const out: PublishFinding = {
       id: f._id,
       path: f.path,
@@ -1295,6 +1297,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const reviewedFiles = files.filter((f) => reviewedPaths.has(diffFilePath(f)));
   const blastRadius = reviewedFiles.length >= 2 ? renderBlastRadiusWalkthrough(reviewedFiles, { imports: prepared?.imports ?? {} }) : "";
   const publication = planPublication({
+    incomplete: critiqued.ungraded > 0 || findings.length !== inputs.findings.length,
     findings,
     files,
     priorOpen,
@@ -1306,10 +1309,13 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     filesExcluded,
     skippedFiles: [...failedFiles].sort(),
     ...(walkthrough !== undefined ? { walkthrough } : {}),
-    diagnostics: diagnosticNotes(trace?.diagnostics ?? null, {
+    diagnostics: [
+      ...(files.some((file) => /(^|\/)(AGENTS\.md|REVIEW\.md|\.prunae\.ya?ml)$/.test(diffFilePath(file)))
+        ? ["Policy changes apply after merge. This review uses instructions from the PR base."] : []),
+      ...diagnosticNotes(trace?.diagnostics ?? null, {
       critiqueNotices: critiqued.notices,
       critique: { graded: critiqued.graded, dismissed: critiqued.dismissed, filtered: critiqued.filtered },
-    }),
+    })],
     ...(runtime.maxInlineComments !== undefined ? { maxInlineComments: runtime.maxInlineComments } : {}),
   });
   if (publication.duplicates.length > 0) warnings.push(`${publication.duplicates.length} duplicate draft(s) merged`);
@@ -1322,6 +1328,28 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     warnings.push(`GitHub unavailable: ${describe(error)}`);
   }
 
+  let checks: PremergeSummary;
+  try {
+    checks = await runPremergeChecks(ctx, reviewId, publication.verdict.verdict);
+  } catch (error) {
+    checks = { status: "failed", error: describe(error) };
+  }
+  if (publication.event === "APPROVE") {
+    const passed = (checks.status === "completed" && checks.decision === "pass") ||
+      (checks.status === "skipped" && checks.reason === "nothing_to_check");
+    const safe = passed && await github?.canApprove?.(repo.owner, repo.name, review.prNumber,
+      review.baseSha, review.headSha, review.githubCheckRunId).catch(() => false);
+    if (!safe) {
+      publication.event = "COMMENT";
+      const notice = "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+      publication.body += notice;
+      publication.fallbackBody += notice;
+      publication.checkRun.summary += notice;
+    }
+  }
+  if ((await loadContext(ctx, reviewId))?.review.status === "canceled") {
+    return { ...base, canceled: true, verdict: "partial", findingsPosted: 0 };
+  }
   // Review: inline comments first; if GitHub rejects them (a line moved, a self-review event), everything folds into
   // the summary and the review is posted as a plain comment.
   let githubReviewId: number | undefined;
@@ -1434,6 +1462,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   }
 
   const result: PublishStepSummary = {
+    checks,
     canceled: false,
     verdict: publication.verdict.verdict,
     findingsPosted,
@@ -1452,7 +1481,7 @@ export const publish = internalAction({
   handler: (ctx, { reviewId, critique: critiqued }): Promise<PublishStepSummary> => publishReview(ctx, reviewId, critiqued),
 });
 
-/** Stages 3 and 4. A failed critique step degrades to ungraded drafts; a failed publish step fails the review. */
+/** Stages 3 and 4. A failed critique step withholds ungraded drafts; a failed publish step fails the review. */
 async function afterReviewing(
   step: WorkflowStep,
   reviewId: Id<"reviews">,
@@ -1481,14 +1510,7 @@ async function afterReviewing(
   }
   if (published.canceled) return { status: "canceled" };
 
-  // Pre-merge checks + Merge Gate (OSV, `.prunae.yaml` checks): never fails the review.
-  let checks: PremergeSummary;
-  try {
-    checks = await step.runAction(internal.checks.runPremerge, { reviewId, verdict: published.verdict }, { name: "premerge-checks" });
-  } catch (error) {
-    checks = { status: "failed", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) };
-  }
-
+  const checks = published.checks;
   await step.runMutation(internal.reviews.markStatus, {
     reviewId,
     status: "completed",
@@ -1509,7 +1531,7 @@ async function afterReviewing(
     verdict: published.verdict,
     findingsPosted: published.findingsPosted,
     critique: critiqued,
-    checks,
+    ...(checks ? { checks } : {}),
     ...(webhooks !== undefined ? { webhooks } : {}),
   };
 }

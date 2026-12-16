@@ -17,6 +17,7 @@ import { SEVERITIES, type CritiqueGrade, type Severity, type Verdict } from "./t
 export type SeverityCounts = Record<Severity, number>;
 
 export interface VerdictInput {
+  incomplete?: boolean;
   /** Every finding the review posts (inline, overflow or summary-only), duplicates already removed. */
   findings: readonly { severity: Severity }[];
   /** Files that could not be reviewed (failed parts). */
@@ -52,7 +53,7 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
   const blocking = counts.critical + counts.high + carriedBlocking;
   const total = input.findings.length;
   const verdict: Verdict =
-    input.filesSkipped > 0
+    input.incomplete || input.filesSkipped > 0
       ? "partial"
       : blocking > 0
         ? "request_changes"
@@ -260,7 +261,7 @@ export function formatReviewSummary(input: ReviewSummaryInput): string {
   const sections: string[] = [`## Prunae review: ${VERDICT_LABELS[verdict.verdict]}`];
 
   if (verdict.verdict === "partial") {
-    sections.push(
+    sections.push(input.filesSkipped === 0 ? "> [!WARNING]\n> Verification incomplete. Approval withheld." :
       `> [!WARNING]\n> Partial review: ${input.filesSkipped} of ${input.filesChanged} changed file${input.filesChanged === 1 ? "" : "s"} could not be reviewed. This review is not an approval.`,
     );
   }

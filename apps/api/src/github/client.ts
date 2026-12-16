@@ -970,6 +970,44 @@ export class GitHubClient {
   // Pull requests
   // -------------------------------------------------------------------------------------------------------------
 
+  async canWrite(owner: string, repo: string, login: string): Promise<boolean> {
+    const user = asObject(await this.#get(`${repoPath(owner, repo)}/collaborators/${seg(login)}/permission`), "collaborator");
+    return user.permission === "admin" || user.permission === "write" || user.permission === "maintain";
+  }
+
+  async canApprove(owner: string, repo: string, number: number, base: string, head: string, checkId?: number): Promise<boolean> {
+    const data = await this.graphql(`query Approval($owner:String!, $repo:String!, $number:Int!) {
+      repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
+        headRefOid baseRefOid isDraft state reviewDecision
+        latestOpinionatedReviews(first:100) { pageInfo {hasNextPage} nodes {state} }
+        commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) {
+          pageInfo {hasNextPage}
+          nodes {
+            ... on CheckRun { databaseId status conclusion isRequired(pullRequestNumber:$number) }
+            ... on StatusContext { state isRequired(pullRequestNumber:$number) }
+          }
+        } } } } }
+      } }
+    }`, { owner, repo, number });
+    const pr = asObject(asObject(data.repository, "repository").pullRequest, "pullRequest");
+    if (pr.state !== "OPEN" || pr.isDraft !== false || pr.baseRefOid !== base || pr.headRefOid !== head || pr.reviewDecision === "CHANGES_REQUESTED") return false;
+    const reviews = asObject(pr.latestOpinionatedReviews, "reviews");
+    if (asObject(reviews.pageInfo, "page").hasNextPage !== false || asArray(reviews.nodes, "reviews").some((r) => {
+      const state = asObject(r, "review").state;
+      return state !== "APPROVED" && state !== "DISMISSED";
+    })) return false;
+    const last = asArray(asObject(pr.commits, "commits").nodes, "commits")[0];
+    const commit = asObject(asObject(last, "node").commit, "commit");
+    if (commit.oid !== head || !commit.statusCheckRollup) return false;
+    const checks = asObject(asObject(commit.statusCheckRollup, "rollup").contexts, "contexts");
+    return asObject(checks.pageInfo, "page").hasNextPage === false && asArray(checks.nodes, "checks").every((node) => {
+      const c = asObject(node, "check");
+      // Optional CI is advisory. Only this review's own running check can be ignored among required checks.
+      return c.isRequired === false || (checkId !== undefined && c.databaseId === checkId && c.status === "IN_PROGRESS")
+        || c.state === "SUCCESS" || (c.status === "COMPLETED" && c.conclusion === "SUCCESS");
+    });
+  }
+
   async getPullRequest(owner: string, repo: string, pullNumber: number): Promise<PullRequest> {
     return readPullRequest(await this.#get(`${repoPath(owner, repo)}/pulls/${seg(pullNumber)}`));
   }

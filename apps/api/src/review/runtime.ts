@@ -25,6 +25,8 @@ export type ReviewGitHub = SnapshotSource &
   Partial<
     Pick<
       GitHubClient,
+      | "canWrite"
+      | "canApprove"
       | "compareCommits"
       | "compareCommitsDiff"
       | "createCheckRun"
