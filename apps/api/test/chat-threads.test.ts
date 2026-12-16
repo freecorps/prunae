@@ -117,6 +117,11 @@ const DISCOUNT_TS = [
 
 const GENERATED_TS = Array.from({ length: 3_000 }, (_, i) => `export const GENERATED_CONSTANT_${i} = ${i * 7919} as const; // generated row ${i}`).join("\n");
 
+const HEAD1_FILES: Record<string, string> = {
+  "src/cart/total.ts": TOTAL_TS,
+  "src/checkout/caller.ts": "export function checkout(items: Item[]) {\n  if (!items.length) return 0;\n  return cartTotal(items);\n}",
+};
+
 const HEAD2_FILES: Record<string, string> = {
   "src/cart/total.ts": TOTAL_TS,
   "src/cart/discount.ts": DISCOUNT_TS,
@@ -234,7 +239,8 @@ function fakeGitHub(owner: string, repo: string) {
     }
     if (path.startsWith("/contents/")) {
       const file = decodeURIComponent(path.slice("/contents/".length));
-      const text = url.searchParams.get("ref") === HEAD2 ? HEAD2_FILES[file] : file === "src/cart/total.ts" ? TOTAL_TS : undefined;
+      const ref = url.searchParams.get("ref");
+      const text = ref === HEAD2 ? HEAD2_FILES[file] : ref === HEAD1 ? HEAD1_FILES[file] : undefined;
       if (text === undefined) return json({ message: "Not Found" }, 404);
       return json({ type: "file", path: file, sha: `blob-${file}`, size: text.length, encoding: "base64", content: utf8Base64(text) });
     }
@@ -663,9 +669,14 @@ describe("thread evidence", () => {
     expect(claimsFix("Done — guard added upstream")).toBe(true);
     expect(claimsFix("This is not fixed yet")).toBe(false);
     expect(claimsFix("Why is this a problem?")).toBe(false);
-    for (const reply of ["This is not intentional", "Is it a false positive?", "Não é por design", "Não é o comportamento esperado"]) {
+    for (const reply of [
+      "This is not intentional", "Is it a false positive?", "Não é por design", "Não é o comportamento esperado",
+      "I don't think this is a false positive", "I’m not sure this is actually a false positive",
+      "I don’t believe this was intentional", "Não acho que isso seja um falso positivo",
+    ]) {
       expect(classifyReplyFeedback(reply)).toBeNull();
     }
+    expect(classifyReplyFeedback("I don't agree. This is a false positive.")).toBe("dismiss");
     expect(classifyReplyFeedback("This is a false positive, the input is validated upstream")).toBe("dismiss");
     expect(classifyReplyFeedback("Intentional: we prefer early returns here")).toBe("dismiss");
     expect(classifyReplyFeedback("Good catch, fixing")).toBeNull();
@@ -807,6 +818,22 @@ describe("whole-fix thread verification", () => {
     expect(await findingRow(org, findingId)).toMatchObject({ status: "posted", verification: "unverifiable" });
     await waitFor(async () => org.github.of("POST", /\/pulls\/9\/comments\/7101\/replies$/).length, (n) => n === 1);
     expect(org.github.of("POST", /\/graphql$/).filter((c) => String(c.body.query).includes("resolveReviewThread"))).toHaveLength(0);
+  });
+
+  it("checks a caller outside the diff at the original revision despite a missing incidental reference", async () => {
+    const org = await setupOrg("Callerco", 7018, 70_018, "shop", () =>
+      toolCalls([{ name: "submit_verdict", args: { verdict: "fixed", explanation: "src/checkout/caller.ts:2 returns before calling cartTotal." } }]));
+    const { findingId } = await seedFinding(org, 9, { path: "src/cart/total.ts", line: 4, githubCommentId: 7221, title: "Empty cart passed to cartTotal" });
+    const reply = await deliver("pull_request_review_comment", threadReply(org, 9, 7222, 7221,
+      "False positive. See src/checkout/caller.ts:2. The old docs/cart.md is gone."));
+    const thread = await waitFor(() => ok("query", "chat:getThread", { threadId: reply.body.dispatch.threadId }, org.shard), answered);
+    const prompt = org.llm.calls.find(c => c.kind === "verify")!.user;
+    expect(prompt).toContain(`<evidence head="${HEAD1.slice(0, 12)}">`);
+    expect(prompt).toContain("src/checkout/caller.ts (mentioned)");
+    expect(prompt).toContain("2 |   if (!items.length) return 0;");
+    expect(prompt).toContain("docs/cart.md: missing");
+    expect(thread.messages.at(-1).verdict).toBe("fixed");
+    expect(await findingRow(org, findingId)).toMatchObject({ status: "dismissed", verification: "fixed" });
   });
 
   it("rejects a bogus line even when the dispute also cites a valid line in the same readable file", async () => {

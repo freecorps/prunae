@@ -972,8 +972,10 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
     reasoning = result.reasoning;
     const parsed = parseVerdict(result.toolCalls, result.text);
     const evidence = parseReferences(parsed.explanation, { knownPaths: wanted.keys() });
-    // A developer may point to a deleted file. A model citation to a specific deleted line is never proof.
-    verdict = guardVerdict(parsed, { findingPath: finding.path, windows, deletedPaths: deleted, references: [...refs, ...evidence] });
+    // In a dispute, developer mentions guide lookup. Only the model's citations can prove a counterexample.
+    // For a claimed fix, still check every referenced part of the fix.
+    const references = dispute ? evidence : [...refs, ...evidence];
+    verdict = guardVerdict(parsed, { findingPath: finding.path, windows, deletedPaths: deleted, references });
     if (verdict.verdict === "fixed" && dispute && (!context.findingReview?.headSha || !evidence.some(e => e.line !== undefined))) {
       verdict = { verdict: "unverifiable", explanation: "The original review lacks a verifiable counterexample." };
     }
