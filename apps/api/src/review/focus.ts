@@ -15,8 +15,11 @@ export function focusQuestions(diff: string): string[] {
 export function missingPaths(claim: string): string[] {
   const paths = new Set<string>();
   for (const sentence of claim.split(/[\n!?]|\.\s+/)) {
-    const match = /(?:^|[\s`'"])((?:[\w.-]+\/)+[\w.-]+)[`'"]?\s+(?:does not exist|doesn't exist|is missing|is absent|was not found|is not present)\s*(?:[.,;:]|$)/i.exec(sentence);
-    const path = match?.[1]?.replace(/^\.\//, "");
+    const match = /(?:^|\s)([`'"]?)((?:[\w.-]+\/)+[\w.-]+)\1\s+(?:does not exist|doesn't exist|is missing|is absent|was not found|is not present)\s*(?:[.,;:]|$)/i.exec(sentence);
+    const raw = match?.[2];
+    // A bare "foo/bar" can describe alternatives. Require an explicit path for extensionless files.
+    if (!raw || (!match?.[1] && !raw.startsWith("./") && !/\.[\w-]+$/.test(raw))) continue;
+    const path = raw.replace(/^\.\//, "");
     if (path && !path.split("/").some(x => x === ".." || x === ".")) paths.add(path);
   }
   return [...paths].slice(0, 3);
