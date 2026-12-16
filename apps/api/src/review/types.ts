@@ -22,6 +22,7 @@ export interface DraftFinding {
   body: string;
   suggestion?: string;
   /** What the model says proves the finding (quoted code, lookup results it relied on). */
+  rule?: string;
   evidence?: string;
   source: FindingSource;
   partIndex?: number;

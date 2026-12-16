@@ -398,6 +398,7 @@ const vSeverity = v.union(v.literal("critical"), v.literal("high"), v.literal("m
 
 /** A draft finding as the reviewing stage reports it (`src/review/types.ts` `DraftFinding`). */
 export const vDraftFinding = v.object({
+  ruleId: v.optional(v.id("learnedRules")),
   path: v.string(),
   line: v.number(),
   endLine: v.optional(v.number()),
@@ -525,6 +526,7 @@ export const markPartRunning = internalMutation({
 });
 
 type DraftFindingArg = {
+  ruleId?: Id<"learnedRules">;
   path: string;
   line: number;
   endLine?: number;
@@ -555,6 +557,7 @@ function insertDrafts(
       confidence: f.confidence,
       title: f.title,
       body: f.body,
+      ...(f.ruleId ? { ruleId: f.ruleId } : {}),
       ...(f.suggestion !== undefined ? { suggestion: f.suggestion } : {}),
       status: "draft",
       ...(r2EvidenceKey !== undefined ? { r2EvidenceKey } : {}),

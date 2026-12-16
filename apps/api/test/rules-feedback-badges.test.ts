@@ -181,7 +181,7 @@ describe("finding feedback", () => {
 
     const reviewId = await seedReview(shard, repoId);
     const findingId = await seedFinding(shard, repoId, reviewId);
-    // An active rule covering the path counts the dismissal.
+    // A rule created after review was never shown to the model.
     const coveringRule = await ok("mutation", "rules:create", { rule: "Keep payment code explicit and easy to audit.", pathGlob: "src/payments/**", source: "manual", active: true }, shard);
 
     expect(await ok("mutation", "findings:feedback", { findingId, feedback: "dismiss", reason: "we prefer explicit branches" }, shard)).toBeNull();
@@ -204,7 +204,7 @@ describe("finding feedback", () => {
     expect(ledger).toHaveLength(1);
 
     const covering = (await ok("query", "rules:list", {}, shard)).find((r: any) => r._id === coveringRule);
-    expect(covering.dismissCount).toBe(1);
+    expect(covering.dismissCount).toBe(0);
 
     const history = await ok("query", "rules:history", { ruleId: drafted._id }, shard);
     expect(history.map((h: any) => h.action).sort()).toEqual(["rule.drafted", "rule.proposed"]);

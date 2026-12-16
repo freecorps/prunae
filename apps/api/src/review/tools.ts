@@ -32,6 +32,7 @@ const FINDING_SCHEMA = {
     title: { type: "string", description: "One-line statement of the defect." },
     body: { type: "string", description: "What goes wrong, when, and why — grounded in the quoted code." },
     suggestion: { type: "string", description: "Replacement code for the anchored lines (optional)." },
+    rule: { type: "string", description: "If a learned rule led to this finding, quote its exact rule text without scope or rationale." },
     evidence: { type: "string", description: "The exact code or lookup result that proves the defect." },
   },
   required: ["path", "line", "severity", "category", "confidence", "title", "body", "evidence"],
@@ -270,6 +271,7 @@ function readFinding(raw: unknown, index: number, options: ParseSubmissionOption
   if (endLine !== null && endLine > line) finding.endLine = endLine;
   const suggestion = typeof raw.suggestion === "string" && raw.suggestion.trim() !== "" ? raw.suggestion : null;
   if (suggestion !== null) finding.suggestion = clip(suggestion, 8_000);
+  if (typeof raw.rule === "string") finding.rule = raw.rule.trim();
   const evidence = evidenceText(raw.evidence);
   if (evidence !== null) finding.evidence = clip(evidence, 4_000);
   if (options.partIndex !== undefined) finding.partIndex = options.partIndex;

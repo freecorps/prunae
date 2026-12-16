@@ -591,7 +591,6 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
       topK: runtime.learnedRulesPerPart ?? DEFAULT_RULES_PER_PART,
     }),
   );
-  const appliedRuleIds = [...new Set(partRules.flatMap((rules) => rules.map((r) => r.id)))];
   const packs = await Promise.all(
     parts.map(async (part, i) => {
       const built = await withTimeout(
@@ -611,7 +610,8 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
       if (built.ok) {
         const text = renderContextPack(built.value);
         const summary: ContextPackSummary = { ok: true, tokens: built.value.diagnostics.budgetUsed, timedOut: false, diagnostics: built.value.diagnostics };
-        return { text, summary };
+        const shown = new Set(built.value.sections.flatMap(s => s.blocks.flatMap(b => b.ruleId ? [b.ruleId] : [])));
+        return { text, summary, rules: (partRules[i] ?? []).filter(r => shown.has(r.id)).map(r => r.id) };
       }
       return { text: "", summary: { ok: false, tokens: 0, timedOut: built.timedOut, error: built.error } satisfies ContextPackSummary };
     }),
@@ -700,7 +700,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
       files: [...new Set(part.files.map((f) => f.path))],
       estimatedTokens: part.estimatedTokens,
       context: packs[i]?.summary ?? { ok: false, tokens: 0, timedOut: false },
-      learnedRules: (partRules[i] ?? []).map((r) => r.id),
+      learnedRules: packs[i]?.rules ?? [],
     })),
     plan,
     sidePasses,
@@ -708,6 +708,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     warnings,
   };
   await putJson(bucket, prepareTraceKey(org, reviewId), record);
+  const appliedRuleIds = [...new Set(packs.flatMap(pack => pack.rules ?? []))];
   if (appliedRuleIds.length > 0) {
     try {
       await ctx.runMutation(internal.rules.recordHits, { ruleIds: appliedRuleIds });
@@ -777,7 +778,7 @@ function failedOutcome(partIndex: number, error: string, durationMs: number): Pa
   };
 }
 
-function findingArgs(findings: readonly DraftFinding[]) {
+function findingArgs(findings: readonly DraftFinding[], ruleIds = new Map<string, Id<"learnedRules">>()) {
   return findings.map((f) => ({
     path: f.path,
     line: f.line,
@@ -788,6 +789,7 @@ function findingArgs(findings: readonly DraftFinding[]) {
     title: f.title,
     body: f.body,
     ...(f.suggestion !== undefined ? { suggestion: f.suggestion } : {}),
+    ...(f.rule && ruleIds.has(f.rule) ? { ruleId: ruleIds.get(f.rule)! } : {}),
     ...(f.evidence !== undefined ? { evidence: f.evidence } : {}),
     source: f.source,
     ...(f.partIndex !== undefined ? { partIndex: f.partIndex } : {}),
@@ -802,6 +804,7 @@ export const reviewPart = internalAction({
     const runtime = getReviewRuntime();
     const org = orgKeyOfShard(ctx.shard);
     let outcome: PartOutcome;
+    const ruleIds = new Map<string, Id<"learnedRules">>();
     let files: string[] = [];
     try {
       const context = await loadContext(ctx, reviewId, partIndex);
@@ -816,6 +819,10 @@ export const reviewPart = internalAction({
         const input = await getJson<PartInputRecord>(bucket, partInputKey(org, reviewId, partIndex));
         if (!input) throw new Error(`part ${partIndex} input missing from R2`);
         files = input.files;
+        const shown = record.parts.find(p => p.partIndex === partIndex)?.learnedRules ?? [];
+        // An identical rule text in two scopes cannot be attributed to one of them.
+        const rendered = context.learnedRules.filter(r => shown.includes(r._id));
+        for (const r of rendered) if (!rendered.some(other => other._id !== r._id && other.rule === r.rule)) ruleIds.set(r.rule, r._id);
         await ctx.runMutation(internal.reviews.markPartRunning, { reviewId, partIndex });
 
         let source: SnapshotSource;
@@ -874,7 +881,7 @@ export const reviewPart = internalAction({
       lookupCalls: outcome.lookupCalls,
       durationMs: outcome.durationMs,
       ...(error !== undefined ? { error: error.slice(0, 1_000) } : {}),
-      findings: findingArgs(outcome.findings),
+      findings: findingArgs(outcome.findings, ruleIds),
       r2EvidenceKey: evidenceKey,
     });
 
