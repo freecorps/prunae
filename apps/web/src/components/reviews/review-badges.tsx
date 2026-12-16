@@ -2,7 +2,7 @@ import { useReducedMotion } from "motion/react";
 import type { ReactNode } from "react";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
-import { isRunning, STATUS_LABEL, VERDICT_LABEL } from "./format";
+import { isRunning, reviewGlyphKind, reviewStateLabel, STATUS_LABEL, VERDICT_LABEL } from "./format";
 import type { CritiqueGrade, ReviewRow, Severity } from "./types";
 
 /* -------------------------------------------------------------------------------------------------------------------
@@ -203,6 +203,101 @@ export function CoverageMeter({
         {reviewed}/{changed}
         <span className="sr-only"> files reviewed</span>
       </span>
+    </span>
+  );
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Status glyph
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+/**
+ * A 14px status glyph: shape and colour both carry the state (readable without colour), so list rows need no
+ * bordered badge. The running glyph's arc turns slowly; it stops under reduced motion.
+ */
+export function ReviewStatusGlyph({
+  review,
+  className,
+}: {
+  review: Pick<ReviewRow, "status" | "verdict">;
+  className?: string;
+}) {
+  const kind = reviewGlyphKind(review);
+  const label = reviewStateLabel(review);
+  return (
+    <span title={label} data-kind={kind} className={cn("inline-flex size-3.5 shrink-0", className)}>
+      <span className="sr-only">{label}</span>
+      <svg viewBox="0 0 16 16" aria-hidden="true" className="size-full">
+        {kind === "approved" ? (
+          <>
+            <circle cx="8" cy="8" r="7" className="fill-success" />
+            <path
+              d="m5 8.2 2 2 4-4.4"
+              fill="none"
+              className="stroke-background"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        ) : kind === "changes" ? (
+          <>
+            <circle cx="8" cy="8" r="7" className="fill-destructive" />
+            <path d="M8 4.5v4.2M8 11v.3" className="stroke-background" strokeWidth="1.8" strokeLinecap="round" />
+          </>
+        ) : kind === "partial" ? (
+          <>
+            <circle
+              cx="8"
+              cy="8"
+              r="6.3"
+              fill="none"
+              className="stroke-amber-500 dark:stroke-amber-300"
+              strokeWidth="1.4"
+            />
+            <path d="M8 3.5a4.5 4.5 0 0 1 0 9z" className="fill-amber-500 dark:fill-amber-300" />
+          </>
+        ) : kind === "failed" ? (
+          <>
+            <circle cx="8" cy="8" r="7" className="fill-destructive/15 stroke-destructive" strokeWidth="1.2" />
+            <path
+              d="m5.6 5.6 4.8 4.8m0-4.8-4.8 4.8"
+              className="stroke-destructive"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </>
+        ) : kind === "canceled" || kind === "queued" ? (
+          <circle
+            cx="8"
+            cy="8"
+            r="6.3"
+            fill="none"
+            className="stroke-muted-foreground/70"
+            strokeWidth="1.4"
+            strokeDasharray="2.2 2"
+          />
+        ) : kind === "running" ? (
+          <>
+            <circle cx="8" cy="8" r="6.3" fill="none" className="stroke-ember/35" strokeWidth="1.4" />
+            <g className="origin-center animate-spin [animation-duration:2.4s] motion-reduce:animate-none">
+              <path
+                d="M8 1.7a6.3 6.3 0 0 1 6.3 6.3"
+                fill="none"
+                className="stroke-ember"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              />
+            </g>
+            <circle cx="8" cy="8" r="2" className="fill-ember" />
+          </>
+        ) : (
+          <>
+            <circle cx="8" cy="8" r="6.3" fill="none" className="stroke-muted-foreground" strokeWidth="1.4" />
+            <circle cx="8" cy="8" r="2" className="fill-muted-foreground" />
+          </>
+        )}
+      </svg>
     </span>
   );
 }

@@ -1,7 +1,7 @@
 import { LoaderCircle } from "lucide-react";
 import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
 import { toast } from "sonner";
-import { SegmentedControl } from "@/components/costs/segmented-control";
+import { SegmentedControl } from "@/components/common/segmented-control";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,

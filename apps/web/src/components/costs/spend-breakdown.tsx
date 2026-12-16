@@ -9,7 +9,7 @@ import {
   stageLabel,
   type SpendSlice,
 } from "@/lib/use-costs-data";
-import { SegmentedControl } from "./segmented-control";
+import { SegmentedControl } from "@/components/common/segmented-control";
 
 type Grouping = "stage" | "model";
 

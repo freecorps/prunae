@@ -20,8 +20,11 @@ export interface SegmentedControlProps<T extends string> {
   onChange: (value: T) => void;
   /** Unique per page: the shared indicator's `layoutId`. */
   layoutId: string;
-  /** `bar`: free-standing chips (filters). `track`: chips inside a bordered track (toggles). */
-  variant?: "bar" | "track";
+  /**
+   * `bar`: free-standing chips (filters). `track`: chips inside a bordered track (toggles). `underline`: tabs that
+   * sit on a hairline, with a 2px indicator under the active one (page and detail tabs).
+   */
+  variant?: "bar" | "track" | "underline";
   className?: string;
 }
 
@@ -61,6 +64,7 @@ export function SegmentedControl<T extends string>({
       className={cn(
         "m-0 flex min-w-0 flex-wrap items-center gap-0.5 border-0 p-0",
         variant === "track" && "rounded-lg border border-solid border-border bg-muted/40 p-0.5",
+        variant === "underline" && "flex-nowrap gap-5 border-b border-solid border-border",
         className,
       )}
     >
@@ -79,7 +83,7 @@ export function SegmentedControl<T extends string>({
             onClick={() => select(option.id, "pointer")}
             className={cn(
               "pressable relative inline-flex items-center gap-1.5 rounded-md text-[12px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/50 [&_svg]:size-3.5",
-              variant === "track" ? "h-6 px-2" : "h-7 px-2.5",
+              variant === "track" ? "h-6 px-2" : variant === "underline" ? "h-9 rounded-none px-0" : "h-7 px-2.5",
               active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -88,8 +92,11 @@ export function SegmentedControl<T extends string>({
                 layoutId={layoutId}
                 aria-hidden="true"
                 className={cn(
-                  "absolute inset-0 rounded-md border border-border",
-                  variant === "track" ? "bg-background shadow-xs" : "bg-accent",
+                  variant === "underline"
+                    ? "absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-foreground"
+                    : "absolute inset-0 rounded-md border border-border",
+                  variant === "track" && "bg-background shadow-xs",
+                  variant === "bar" && "bg-accent",
                 )}
                 transition={source === "keyboard" ? INSTANT : PILL_SPRING}
               />

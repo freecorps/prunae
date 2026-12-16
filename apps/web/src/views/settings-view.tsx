@@ -1,7 +1,7 @@
 import { Check, Copy, ExternalLink, Github, LogOut, Moon, RotateCcw, Sun } from "lucide-react";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { SegmentedControl } from "@/components/costs/segmented-control";
+import { SegmentedControl } from "@/components/common/segmented-control";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useSession } from "@/lib/session";

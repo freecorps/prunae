@@ -217,3 +217,40 @@ export function githubPullUrl(review: Pick<ReviewRow, "repoFullName" | "prNumber
 export function githubCommentUrl(review: Pick<ReviewRow, "repoFullName" | "prNumber">, commentId: number): string {
   return `${githubPullUrl(review)}#discussion_r${commentId}`;
 }
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Status glyph
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+export type ReviewGlyphKind =
+  | "running"
+  | "approved"
+  | "changes"
+  | "partial"
+  | "commented"
+  | "failed"
+  | "canceled"
+  | "queued";
+
+/** Which glyph a review shows: the live state while running, the verdict once published, else its terminal state. */
+export function reviewGlyphKind(review: Pick<ReviewRow, "status" | "verdict">): ReviewGlyphKind {
+  if (review.status === "queued") return "queued";
+  if (isRunning(review.status)) return "running";
+  if (review.status === "failed") return "failed";
+  if (review.status === "canceled") return "canceled";
+  switch (review.verdict) {
+    case "approve":
+      return "approved";
+    case "request_changes":
+      return "changes";
+    case "partial":
+      return "partial";
+    default:
+      return "commented";
+  }
+}
+
+export function reviewStateLabel(review: Pick<ReviewRow, "status" | "verdict">): string {
+  if (isRunning(review.status) || !review.verdict) return STATUS_LABEL[review.status];
+  return VERDICT_LABEL[review.verdict];
+}

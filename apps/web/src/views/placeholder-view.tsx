@@ -1,4 +1,5 @@
 import type { LucideIcon } from "lucide-react";
+import { PageHeader } from "@/components/common/page-header";
 
 export interface PlaceholderViewProps {
   title: string;
@@ -13,7 +14,7 @@ export interface PlaceholderViewProps {
 export function PlaceholderView({ title, description, icon: Icon, issue, points }: PlaceholderViewProps) {
   return (
     <div className="space-y-6">
-      <ViewHeader title={title} description={description} />
+      <PageHeader title={title} description={description} />
       <div className="rounded-xl border border-dashed border-border px-6 py-14">
         <div className="mx-auto flex max-w-md flex-col items-center gap-4 text-center">
           <span className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground">
@@ -36,11 +37,5 @@ export function PlaceholderView({ title, description, icon: Icon, issue, points 
   );
 }
 
-export function ViewHeader({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="space-y-1">
-      <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-      <p className="text-[13px] text-muted-foreground">{description}</p>
-    </div>
-  );
-}
+/** @deprecated Use `PageHeader` from `@/components/common/page-header`. */
+export const ViewHeader = PageHeader;

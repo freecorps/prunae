@@ -2,7 +2,7 @@ import { Inbox, Plus } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { SegmentedControl } from "@/components/costs/segmented-control";
+import { SegmentedControl } from "@/components/common/segmented-control";
 import { ProposalCard } from "@/components/rules/proposal-card";
 import { RuleDialog, type RuleDialogMode } from "@/components/rules/rule-dialog";
 import { RulesTable } from "@/components/rules/rules-table";

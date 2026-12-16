@@ -1,7 +1,7 @@
 import { FlaskConical, Play, Plus, RotateCw, Users } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { SegmentedControl } from "@/components/costs/segmented-control";
+import { SegmentedControl } from "@/components/common/segmented-control";
 import { BacktestDialog } from "@/components/quality/backtest-dialog";
 import { FindingsDiff } from "@/components/quality/findings-diff";
 import { FixturesTable } from "@/components/quality/fixtures-table";
