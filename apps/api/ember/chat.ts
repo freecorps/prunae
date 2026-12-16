@@ -709,9 +709,17 @@ interface AgentOutcome {
   lookups?: number;
 }
 
+const PROVIDER_DEFAULT_CHAT_MODEL: Readonly<Record<string, string>> = {
+  opendesign: "deepseek-v4.1-flash",
+  openai: "gpt-5.2",
+  anthropic: "claude-sonnet-5-5",
+  "cloudflare-gateway": "openai/gpt-5.2",
+  "workers-ai": "@cf/openai/gpt-oss-120b",
+};
+
 function requireModel(context: RunContext): { endpoint: Doc<"llmEndpoints">; model: string } {
   if (!context.endpoint) throw new ChatSetupError("no LLM endpoint is configured for this repository");
-  const model = context.repo.reviewModel?.trim();
+  const model = context.repo.reviewModel?.trim() || PROVIDER_DEFAULT_CHAT_MODEL[context.endpoint.provider];
   if (!model) throw new ChatSetupError("the repository has no review model configured");
   return { endpoint: context.endpoint, model };
 }

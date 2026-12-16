@@ -295,9 +295,17 @@ function endpointConfig(endpoint: Doc<"llmEndpoints">, apiKey: string | undefine
   };
 }
 
+const PROVIDER_DEFAULT_REVIEW_MODEL: Readonly<Record<string, string>> = {
+  opendesign: "deepseek-v4.1-flash",
+  openai: "gpt-5.2",
+  anthropic: "claude-sonnet-5-5",
+  "cloudflare-gateway": "openai/gpt-5.2",
+  "workers-ai": "@cf/openai/gpt-oss-120b",
+};
+
 function requireModels(context: PipelineContext): { endpoint: Doc<"llmEndpoints">; review: string; degraded: string } {
   if (!context.endpoint) throw new ReviewSetupError("no_llm_endpoint", "no enabled LLM endpoint is configured for this repository");
-  const review = context.repo.reviewModel?.trim();
+  const review = context.repo.reviewModel?.trim() || PROVIDER_DEFAULT_REVIEW_MODEL[context.endpoint.provider];
   if (!review) throw new ReviewSetupError("no_review_model", "the repository has no review model configured");
   // The degraded call is the same judgement model with thinking switched off: cheaper and faster, not dumber.
   return { endpoint: context.endpoint, review, degraded: review };
