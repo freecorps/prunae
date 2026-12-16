@@ -544,10 +544,15 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   }
 
   const filtered = filterDiffFiles(files, runtime.filter ?? {});
+  // An inconsistent manifest cannot veto a usable diff. Review every available hunk,
+  // keep genuinely absent files pending, and leave the overall verdict partial.
+  if (coverage.unknown) {
+    for (const file of filtered.kept) pending.delete(diffFilePath(file));
+  }
   const skipped = filtered.skipped.filter(s => !pending.has(diffFilePath(s.file)));
   const eligible = filtered.kept.filter(f => !pending.has(diffFilePath(f)));
   const selected = new Set(retry);
-  const canResume = selected.size && !coverage.unknown && [...selected].every(path => pending.has(path) || eligible.some(f => diffFilePath(f) === path));
+  const canResume = selected.size > 0 && !coverage.unknown && [...selected].every(path => pending.has(path) || eligible.some(f => diffFilePath(f) === path));
   const kept = canResume ? eligible.filter(f => selected.has(diffFilePath(f))) : eligible;
   const carried = eligible.length - kept.length;
   const parts: ReviewPart[] = kept.length > 0 ? chunkDiffFiles(kept, runtime.chunk ?? {}) : [];
@@ -688,7 +693,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     ...(incremental ? { incremental } : {}),
     ...(incrementalFallback ? { incrementalFallback } : {}),
     secretsDetected: secrets.length,
-    coverage: { missing: coverage.missing, unknown: coverage.unknown, carried },
+    coverage: { missing: [...pending], unknown: coverage.unknown, carried },
     imports,
     reviewedPaths,
     excluded,
@@ -835,14 +840,19 @@ export const reviewPart = internalAction({
           !record.coverage.unknown && !record.coverage.missing.length;
         const pack = record.parts.find(p => p.partIndex === partIndex)?.context;
         const eligible = full && pack?.ok && !pack.diagnostics?.warnings.length && !pack.diagnostics?.truncatedSections.length;
-        const key = eligible ? await inputDigest(input.diff, input.context, [
-          PART_SYSTEM_PROMPT, "focus-v2", record.pr.baseSha, models.endpoint._id, models.endpoint.baseUrl, models.review,
+        // Bind each read to the head that produced it. On rebase, compare today's inputs
+        // against that exact prior head, allowing only the generated revision label to change.
+        const keyForHead = (sourceHead: string) => inputDigest(input.diff, input.context, [
+          PART_SYSTEM_PROMPT, "focus-v3", sourceHead, record.pr.baseSha,
+          models.endpoint._id, models.endpoint.provider, models.endpoint.baseUrl, models.review,
           models.reviewReasoning, record.pr.title, record.pr.description, record.pr.author,
           input.files, input.partIndex, input.totalParts,
-        ]) : null;
-        const prior = context.review.trigger === "synchronize" && context.review.priorReviewId;
+        ]);
+        const { trigger, priorReviewId, priorHeadSha } = context.review;
         const cacheKey = (id: string) => `${traceBase(org, id)}/clean/${partIndex}.json`;
-        const match = key && prior && await getJson<string>(bucket, cacheKey(prior)).catch(() => null) === key;
+        const cached = eligible && trigger === "synchronize" && priorReviewId && priorHeadSha
+          ? await getJson<string>(bucket, cacheKey(priorReviewId)).catch(() => null) : null;
+        const match = cached !== null && priorHeadSha !== undefined && cached === await keyForHead(priorHeadSha);
         outcome = match ? {
           partIndex, status: "completed", path: "reused", lookupCalls: 0, findings: [], hedged: false,
           degraded: false, durationMs: now() - started, warnings: [], calls: [], lookups: [],
@@ -870,9 +880,9 @@ export const reviewPart = internalAction({
           },
         );
         // Mint a key only for an actual model read. Never propagate hits across generations.
-        if (key && outcome.path === "one_turn" && outcome.status === "completed" && !outcome.degraded && !outcome.warnings.length &&
+        if (eligible && outcome.path === "one_turn" && outcome.status === "completed" && !outcome.degraded && !outcome.warnings.length &&
             !outcome.findings.length && !outcome.lookupCalls) {
-          await putJson(bucket, cacheKey(reviewId), key, false).catch(() => undefined);
+          await putJson(bucket, cacheKey(reviewId), await keyForHead(record.pr.headSha), false).catch(() => undefined);
         }
       }
     } catch (error) {
@@ -1208,17 +1218,22 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     const claims = absentClaims[index] ?? [];
     const disproved = claims.some(path => present.has(path));
     const unknown = claims.length > 0 && !disproved && (!tree?.ok || tree.value.truncated);
-    const grade = disproved ? "dismissed" as const : unknown ? undefined : outcome.grades[d._id]?.grade;
-    if (unknown && !outcome.ungradedIds.includes(d._id)) {
-      outcome.ungradedIds.push(d._id);
-      outcome.notices.push("An absence claim could not be checked against the head tree.");
+    if (unknown) {
+      // Leave the draft ungraded. Publication excludes it and reports partial coverage.
+      if (!outcome.ungradedIds.includes(d._id)) outcome.ungradedIds.push(d._id);
+      return { findingId: d._id, deferred: true, grade: undefined, keep: false,
+        explanation: "Incomplete head tree; file absence unverified" };
     }
-    return { findingId: d._id, grade, keep: keepAfterCritique(d.confidence, grade, policy),
-      explanation: unknown ? "Incomplete head tree; file absence unverified" : disproved ? "The head tree contains the cited file" : undefined };
+    const grade = disproved ? "dismissed" as const : outcome.grades[d._id]?.grade;
+    return { findingId: d._id, deferred: false, grade, keep: keepAfterCritique(d.confidence, grade, policy),
+      explanation: disproved ? "The head tree contains the cited file" : undefined };
   });
+  const decided = decisions.filter(r => !r.deferred);
+  const deferred = decisions.length - decided.length;
+  if (deferred) outcome.notices.push(`Withheld ${deferred} draft${deferred === 1 ? "" : "s"} because the head tree could not confirm file absence. Run @prunae review to retry.`);
   await ctx.runMutation(internal.reviews.recordCritique, {
     reviewId,
-    results: decisions.map((r) => ({ findingId: r.findingId, keep: r.keep, ...(r.grade !== undefined ? { critiqueGrade: r.grade } : {}) })),
+    results: decided.map((r) => ({ findingId: r.findingId, keep: r.keep, ...(r.grade !== undefined ? { critiqueGrade: r.grade } : {}) })),
   });
 
   try {
@@ -1238,7 +1253,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     drafts: drafts.length,
     graded: decisions.filter(r => r.grade !== undefined).length,
     dismissed: decisions.filter((r) => r.grade === "dismissed").length,
-    filtered: decisions.filter((r) => !r.keep && r.grade !== "dismissed").length,
+    filtered: decided.filter((r) => !r.keep && r.grade !== "dismissed").length,
     kept: decisions.filter((r) => r.keep).length,
     ungraded: outcome.ungradedIds.length,
     batches: outcome.batches.length,
@@ -1389,7 +1404,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     diagnostics: [
       ...(reused ? [`${reused} clean part(s) reused after checking the diff and context. Checks ran for this commit.`] : []),
       ...(unknown ? ["GitHub file coverage could not be confirmed. Run @prunae review."] : []),
-      ...(failedFiles.size ? ["Run @prunae review-rest to retry incomplete coverage."] : []),
+      ...(!unknown && failedFiles.size ? ["Run @prunae review-rest to retry incomplete coverage."] : []),
       ...(prepared?.coverage?.carried ? [`${prepared.coverage.carried} file(s) already reviewed at this revision.`] : []),
       ...(files.some((file) => /(^|\/)(AGENTS\.md|REVIEW\.md|\.prunae\.ya?ml)$/.test(diffFilePath(file)))
         ? ["Policy changes apply after merge. This review uses instructions from the PR base."] : []),

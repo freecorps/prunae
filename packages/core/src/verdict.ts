@@ -73,7 +73,10 @@ export function reviewEventFor(verdict: Verdict): "APPROVE" | "COMMENT" | "REQUE
   return verdict === "approve" ? "APPROVE" : verdict === "request_changes" ? "REQUEST_CHANGES" : "COMMENT";
 }
 
-/** Check color tracks all published issues independently from the severity-based review event. */
+/**
+ * Any open finding (including info and low) fails the GitHub check, even on partial reviews.
+ * With no findings, only complete coverage is green. Severity controls the review event separately.
+ */
 export function checkConclusionFor(result: Pick<VerdictResult, "verdict" | "total" | "carried">): "success" | "neutral" | "failure" {
   if (result.total > 0 || (result.carried ?? 0) > 0) return "failure";
   return result.verdict === "approve" ? "success" : "neutral";
@@ -173,14 +176,34 @@ export interface InlineCommentOptions {
   maxAlsoAt?: number;
 }
 
+/** GitHub renders entities literally in code. Only escape HTML openers in prose. */
+function escapeMarkup(text: string): string {
+  let fence = "";
+  return text.split("\n").map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
+    if (fence) {
+      if (marker?.[1]?.startsWith(fence) && !marker[2]?.trim()) fence = "";
+      return line;
+    }
+    if (marker?.[1] && !(marker[1].startsWith("`") && marker[2]?.includes("`"))) {
+      fence = marker[1];
+      return line;
+    }
+    // A span needs a closing run of exactly the same length. An unmatched tick protects nothing.
+    return line.replace(/(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)|<(?=[a-z!/?])/gi,
+      token => token === "<" ? "&lt;" : token);
+  }).join("\n");
+}
+
 export function formatInlineComment(input: InlineCommentInput, options: InlineCommentOptions = {}): string {
   const [icon, level] = SEVERITY_BADGES[input.severity].split(" ");
-  const meta = [level, oneLine(input.category).replace(/[<>]/g, "")];
+  const title = escapeMarkup(oneLine(input.title));
+  const meta = [level, escapeMarkup(oneLine(input.category))];
   if (input.critiqueGrade === "proven") meta.push("verified");
-  const parts = [`${icon} **${oneLine(input.title)}**\n\n<sub>${meta.filter(Boolean).join(" · ")}</sub>`];
-  const body = input.body.trim();
-  const [impact = "", ...repair] = body.split(/\r?\n(?:\r?\n)*\*\*Suggested fix\*\*[ \t]*/);
-  if (impact && oneLine(impact) !== oneLine(input.title)) {
+  const parts = [`${icon} **${title}**\n\n<sub>${meta.filter(Boolean).join(" · ")}</sub>`];
+  const body = escapeMarkup(input.body.trim());
+  const [impact = "", ...repair] = body.split(/\r?\n(?:\r?\n)*\*\*[ \t]*Suggested[ \t]+fix[ \t]*\*\*[ \t]*/i);
+  if (impact && oneLine(impact) !== title) {
     if (impact.length > 420) {
       // Fold only plain prose at an unambiguous boundary. Keep Markdown and abbreviations intact.
       const lead = impact.match(/^([^\n`*_[<>]{30,240}?[.!?])\s+(?=[A-Z])/u)?.[1];
@@ -250,8 +273,8 @@ export interface ReviewSummaryInput {
 
 function summaryFindingLine(f: SummaryFinding): string {
   const more = f.moreLocations !== undefined && f.moreLocations > 0 ? ` (+${f.moreLocations} more location${f.moreLocations === 1 ? "" : "s"})` : "";
-  const head = `- **${SEVERITY_BADGES[f.severity]}** ${inlineCode(formatLocation(f))} — ${oneLine(f.title)}${more}`;
-  const detail = f.body !== undefined && f.body.trim() !== "" && oneLine(f.body) !== oneLine(f.title) ? `\n  ${excerpt(f.body)}` : "";
+  const head = `- **${SEVERITY_BADGES[f.severity]}** ${inlineCode(formatLocation(f))} — ${escapeMarkup(oneLine(f.title))}${more}`;
+  const detail = f.body !== undefined && f.body.trim() !== "" && oneLine(f.body) !== oneLine(f.title) ? `\n  ${escapeMarkup(excerpt(f.body))}` : "";
   return head + detail;
 }
 

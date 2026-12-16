@@ -1,3 +1,5 @@
+import { isScannable } from "./lookups.ts";
+
 /** Bounded prompts derived exclusively from changed lines. */
 export function focusQuestions(diff: string): string[] {
   const changed = diff.split("\n").filter(s => /^(?: +\d+|\s*\d+ +) [+-]/.test(s) && !/[+-]\s*(?:\/\/|\*|#)/.test(s)).join("\n");
@@ -15,9 +17,17 @@ export function focusQuestions(diff: string): string[] {
 export function missingPaths(claim: string): string[] {
   const paths = new Set<string>();
   for (const sentence of claim.split(/[\n!?]|\.\s+/)) {
-    const match = /(?:^|[\s`'"])((?:[\w.-]+\/)+[\w.-]+)[`'"]?\s+(?:does not exist|doesn't exist|is missing|is absent|was not found|is not present)\s*(?:[.,;:]|$)/i.exec(sentence);
-    const path = match?.[1]?.replace(/^\.\//, "");
-    if (path && !path.split("/").some(x => x === ".." || x === ".")) paths.add(path);
+    const match = /(?:^|\s)(?:(file|path)\s+)?([`'"]?)((?:[\w.-]+\/)*[\w.-]+)\2\s+(?:does not exist|doesn't exist|is missing|is absent|was not found|is not present)\s*(?:[.,;:]|$)/i.exec(sentence);
+    if (!match) continue;
+    const [, label, quote, raw] = match;
+    if (!raw) continue;
+    const path = raw.replace(/^\.\//, "");
+    if (path.split("/").some(x => x === ".." || x === ".")) continue;
+    // Bare root filenames follow the same rules as repository lookups. An explicit
+    // file or path reference also covers extensionless files without treating symbols as paths.
+    const explicit = !!label || raw.startsWith("./");
+    const qualified = path.includes("/") && (!!quote || /\.[\w-]+$/.test(path));
+    if (explicit || qualified || isScannable(path)) paths.add(path);
   }
   return [...paths].slice(0, 3);
 }

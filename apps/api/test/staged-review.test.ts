@@ -832,6 +832,20 @@ describe("staged review workflow", () => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("review building blocks", () => {
+  it("reserves space for one suggested fix within the finding body limit", () => {
+    const finding = { path: "src/a.ts", line: 1, title: "Duplicate write", fix: "Guard the write." };
+    const existing = "Retries repeat the change.\n\n**Suggested  fix** Use a stable key.";
+    const repeated = "Guard  the\nwrite.";
+    const result = parseSubmitReview({
+      findings: ["x".repeat(8_100), existing, repeated].map(body => ({ ...finding, body })),
+    }, { source: "review_part" });
+    if (!result.ok) throw new Error("Expected a valid submission");
+    expect(result.findings[0]?.body).toHaveLength(8_000);
+    expect(result.findings[0]?.body.endsWith("\n\n**Suggested fix** Guard the write.")).toBe(true);
+    expect(result.findings[1]?.body).toBe(existing);
+    expect(result.findings[2]?.body).toBe(repeated);
+  });
+
   it("parses submit_review leniently but rejects unusable output", () => {
     const allowed = new Set(["src/a.ts"]);
     const parsed = parseSubmitReview(

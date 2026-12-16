@@ -235,6 +235,8 @@ export interface ArmFinding extends QualityFinding {
 }
 
 export interface ArmRunInput {
+  /** Accumulated while running so an interrupted replay can archive its progress. */
+  progressNotes?: string[];
   arm: "a" | "b";
   config: BacktestArmConfig;
   fixture: BacktestFixtureBundle;

@@ -192,16 +192,16 @@ export async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">,
   const github = await githubForRepo(ctx, repo);
   const config = await loadPrunaeConfig(bucket, github, repo, review.baseSha);
   const applicable = applicableChecks(config.checks, files.map(diffFilePath));
-  if (config.warnings.length && !applicable.length && !dependencies.length) return { status: "failed", error: "Unable to validate base configuration" };
-  if (dependencies.length === 0 && applicable.length === 0) return { status: "skipped", reason: "nothing_to_check" };
+  if (!config.error && !config.warnings.length && dependencies.length === 0 && applicable.length === 0) return { status: "skipped", reason: "nothing_to_check" };
 
   const checkRunId = await ctx.runMutation(internal.checks.start, { reviewId });
   if (!checkRunId) return { status: "missing" };
   const runtime = getReviewRuntime();
   const now = runtime.now ?? Date.now;
-  const warnings = [...config.warnings];
+  const warnings = config.warnings.map(warning => describeError(warning));
 
   try {
+    if (config.error) throw new Error(`Unable to validate base configuration: ${config.error}`);
     let advisories: Advisory[] = [];
     let osvError: string | undefined;
     if (dependencies.length > 0) {
@@ -242,10 +242,10 @@ export async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">,
       ...(osvError !== undefined ? { osvError } : {}),
       policy: config.mergeGate,
     });
-    if (gate.decision === "pass" && config.warnings.length) {
+    if (warnings.length && gate.decision === "pass") {
       gate.decision = "warn";
       gate.conclusion = "neutral";
-      gate.reasons.push("Repository policy could not be fully validated");
+      gate.reasons.push("Some repository checks could not be validated");
     }
     const report = renderGateReport({ gate, advisories, checks, dependencies: dependencies.length, warnings });
 

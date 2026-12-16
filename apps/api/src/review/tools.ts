@@ -104,6 +104,7 @@ export const LOOKUP_TOOLS: readonly LlmToolDefinition[] = [READ_FILE_TOOL, SEARC
 // ---------------------------------------------------------------------------------------------------------------
 
 export const MAX_FINDINGS_PER_SUBMISSION = 40;
+const MAX_FINDING_BODY = 8_000;
 
 export interface ParsedSubmission {
   ok: true;
@@ -265,12 +266,14 @@ function readFinding(raw: unknown, index: number, options: ParseSubmissionOption
     category: clip((text(raw.category) ?? "correctness").toLowerCase(), 64),
     confidence: normalizeConfidence(raw.confidence),
     title: clip(title ?? (body ?? "").split("\n")[0] ?? "", 200),
-    body: clip(body ?? title ?? "", 8_000),
+    body: clip(body ?? title ?? "", MAX_FINDING_BODY),
     source: options.source,
   };
   const fix = text(raw.fix)?.replace(/\s+/g, " ");
-  if (fix && fix.length <= 320 && !fix.includes("```") && !finding.body.includes(fix)) {
-    finding.body += `\n\n**Suggested fix** ${fix}`;
+  if (fix && fix.length <= 320 && !fix.includes("```") &&
+      !/\*\*\s*suggested\s+fix\s*\*\*/i.test(finding.body) && !finding.body.replace(/\s+/g, " ").includes(fix)) {
+    const suffix = `\n\n**Suggested fix** ${fix}`;
+    finding.body = clip(finding.body, MAX_FINDING_BODY - suffix.length) + suffix;
   }
   const endLine = toPositiveInt(raw.endLine ?? raw.end_line);
   if (endLine !== null && endLine > line) finding.endLine = endLine;
