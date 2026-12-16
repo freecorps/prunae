@@ -169,6 +169,17 @@ export interface ReviewComment {
   createdAt: string;
 }
 
+/**
+ * An inline review comment from the PR-wide listing (`GET /pulls/{n}/comments`). `line` is `null` once the comment is
+ * outdated: the code under it changed in a later push.
+ */
+export interface PullRequestComment extends ReviewComment {
+  line: number | null;
+  originalLine: number | null;
+  commitId: string | null;
+  originalCommitId: string | null;
+}
+
 export type ReviewEvent = "APPROVE" | "COMMENT" | "REQUEST_CHANGES";
 export type DiffSide = "LEFT" | "RIGHT";
 

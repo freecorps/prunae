@@ -350,6 +350,16 @@ async function onPullRequest(ctx: ActionCtx, action: string, payload: Json): Pro
     const { canceled } = await ctx
       .onShard(orgShard(route.orgShardKey))
       .runMutation(internal.reviews.cancelActiveForPullRequest, { githubRepoId: repo.githubRepoId, prNumber: pr.number });
+    // A merged PR Prunae reviewed gets a peer-recall job (Quality Lab); it never affects the delivery.
+    if (obj(payload.pull_request)?.merged === true) {
+      try {
+        await ctx
+          .onShard(orgShard(route.orgShardKey))
+          .runMutation(internal.quality.schedulePeerRecall, { githubRepoId: repo.githubRepoId, prNumber: pr.number });
+      } catch (error) {
+        console.warn(`prunae: peer recall for #${pr.number} not scheduled: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     return { kind: "pull_request_closed", orgShardKey: route.orgShardKey, prNumber: pr.number, canceled };
   }
 

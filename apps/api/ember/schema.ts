@@ -51,6 +51,40 @@ const vFixVerdict = v.union(v.literal("fixed"), v.literal("still_open"), v.liter
  */
 const vRuleStatus = v.union(v.literal("pending"), v.literal("active"), v.literal("disabled"), v.literal("rejected"));
 
+/** A Quality Lab backtest arm: the configuration one side of a paired replay ran with. */
+const vBacktestConfig = v.object({
+  label: v.string(),
+  model: v.string(),
+  reasoning: v.union(v.literal("none"), v.literal("low"), v.literal("medium"), v.literal("high")),
+  promptRevision: v.string(),
+});
+
+/** One arm's replay of one fixture, as its settle reports it (`error` when it failed). */
+const vBacktestArmResult = v.object({
+  found: v.number(),
+  matched: v.number(),
+  latencyMs: v.number(),
+  usd: v.number(),
+  planCredits: v.number(),
+  error: v.optional(v.string()),
+});
+
+/** One arm's aggregate over every paired fixture of a run. */
+const vBacktestArmScore = v.object({
+  precision: v.number(),
+  recall: v.number(),
+  f1: v.number(),
+  truePositives: v.number(),
+  falsePositives: v.number(),
+  falseNegatives: v.number(),
+  latencyP50Ms: v.number(),
+  latencyP90Ms: v.number(),
+  usd: v.number(),
+  planCredits: v.number(),
+});
+
+const vPeerSourceKind = v.union(v.literal("bot"), v.literal("human"), v.literal("bugfix"));
+
 const vChatCitation = v.object({
   id: v.string(),
   tool: v.string(),
@@ -305,6 +339,96 @@ export default defineSchema({
     })
       .index("by_thread", ["threadId", "createdAt"])
       .index("by_github_comment", ["githubCommentId"]),
+
+    // ── Quality Lab (Epic 7) ─────────────────────────────────────────
+    /**
+     * Issues other reviewers raised on a PR Prunae also reviewed (peer bots, human reviewers, post-merge bugfixes),
+     * and how Prunae fared on each: `matchedFindingId` when Prunae raised it too, `ruleProposalId` when a miss fed a
+     * positive rule proposal.
+     */
+    peerRecallEntries: defineTable({
+      repoId: v.id("repositories"),
+      prNumber: v.number(),
+      /** Source label: the bot login, `Human reviewers`, or `Post-merge bugfixes`. */
+      sourceBot: v.string(),
+      sourceKind: vPeerSourceKind,
+      sourceCommentId: v.string(),
+      author: v.optional(v.string()),
+      path: v.string(),
+      line: v.number(),
+      summary: v.string(),
+      severity: v.optional(vSeverity),
+      category: v.optional(v.string()),
+      ledToCodeChange: v.boolean(),
+      matchedFindingId: v.optional(v.id("findings")),
+      ruleProposalId: v.optional(v.id("learnedRules")),
+      evaluatedAt: v.optional(v.number()),
+      createdAt: v.number(),
+    })
+      .index("by_repo_pr", ["repoId", "prNumber"])
+      .index("by_rule", ["ruleProposalId"])
+      .index("by_evaluated", ["evaluatedAt"]),
+
+    /** Recall scorecard of one merged PR (aggregated per repo and week by `quality:listPeerRecall`). */
+    peerRecallEvaluations: defineTable({
+      repoId: v.id("repositories"),
+      prNumber: v.number(),
+      /** Monday 00:00 UTC of the evaluation's week. */
+      weekStart: v.number(),
+      issues: v.number(),
+      recalled: v.number(),
+      misses: v.number(),
+      prunaeFindings: v.number(),
+      prunaeOnly: v.number(),
+      sources: v.array(
+        v.object({ source: v.string(), kind: vPeerSourceKind, issues: v.number(), recalled: v.number(), prunaeOnly: v.number() }),
+      ),
+      evaluatedAt: v.number(),
+    })
+      .index("by_repo_pr", ["repoId", "prNumber"])
+      .index("by_evaluated", ["evaluatedAt"]),
+
+    /** A sanitized PR fixture archived in R2 (`r2FixtureKey`: diff, file snapshot subset, ground truth). */
+    backtestFixtures: defineTable({
+      fixtureId: v.string(),
+      name: v.string(),
+      repoFullName: v.string(),
+      prNumber: v.number(),
+      title: v.string(),
+      headSha: v.string(),
+      r2FixtureKey: v.string(),
+      sizeBytes: v.number(),
+      groundTruthCount: v.number(),
+      filesCount: v.number(),
+      createdAt: v.number(),
+    })
+      .index("by_key", ["r2FixtureKey"])
+      .index("by_created", ["createdAt"]),
+
+    /** A paired A/B replay of fixtures under two configurations; the full report lives in R2 (`r2ReportKey`). */
+    backtestRuns: defineTable({
+      name: v.string(),
+      status: v.union(v.literal("queued"), v.literal("running"), v.literal("completed"), v.literal("failed")),
+      configA: vBacktestConfig,
+      configB: vBacktestConfig,
+      fixtureIds: v.array(v.id("backtestFixtures")),
+      completedFixtures: v.number(),
+      /** Live per-fixture outcome of each arm, written as arms settle. */
+      fixtureResults: v.array(
+        v.object({ fixtureId: v.id("backtestFixtures"), a: v.optional(vBacktestArmResult), b: v.optional(vBacktestArmResult) }),
+      ),
+      endpointId: v.optional(v.id("llmEndpoints")),
+      scoreA: v.optional(vBacktestArmScore),
+      scoreB: v.optional(vBacktestArmScore),
+      /** Paired deltas, verdict and the (capped) findings diff matrix of the final scorecard. */
+      summary: v.optional(v.any()),
+      r2ReportKey: v.optional(v.string()),
+      workflowId: v.optional(v.string()),
+      createdAt: v.number(),
+      startedAt: v.optional(v.number()),
+      completedAt: v.optional(v.number()),
+      error: v.optional(v.string()),
+    }).index("by_created", ["createdAt"]),
 
     usageLedger: defineTable({
       endpointId: v.optional(v.id("llmEndpoints")),

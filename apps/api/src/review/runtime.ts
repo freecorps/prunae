@@ -31,6 +31,8 @@ export type ReviewGitHub = SnapshotSource &
       | "updateCheckRun"
       | "submitPullRequestReview"
       | "listPullRequestReviewComments"
+      // Peer recall (Epic 7): every reviewer's inline comments on a merged PR.
+      | "listPullRequestComments"
       // `@prunae` chat and thread verification (Epic 5): replies, reactions, thread resolution.
       | "createIssueComment"
       | "replyToReviewComment"

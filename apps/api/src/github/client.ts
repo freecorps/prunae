@@ -41,6 +41,7 @@ import type {
   ReactionTarget,
   RepoFileContent,
   RepoTree,
+  PullRequestComment,
   ReviewComment,
   ReviewThread,
   ReviewThreadComment,
@@ -347,6 +348,17 @@ function readReviewComment(value: unknown): ReviewComment {
     author: readActor(o.user),
     htmlUrl: str(o, "html_url"),
     createdAt: str(o, "created_at"),
+  };
+}
+
+function readPullRequestComment(value: unknown): PullRequestComment {
+  const o = asObject(value, "pull request comment");
+  return {
+    ...readReviewComment(o),
+    line: optNum(o, "line"),
+    originalLine: optNum(o, "original_line"),
+    commitId: optStr(o, "commit_id"),
+    originalCommitId: optStr(o, "original_commit_id"),
   };
 }
 
@@ -1216,6 +1228,11 @@ export class GitHubClient {
    * The inline comments of one submitted review, oldest first (GitHub's order: the order they were submitted in).
    * `POST .../reviews` does not return comment ids, so the publisher reads them back from here.
    */
+  /** Every inline review comment of a PR, from every reviewer (oldest first). */
+  async listPullRequestComments(owner: string, repo: string, pullNumber: number): Promise<PullRequestComment[]> {
+    return this.#paginate(`${repoPath(owner, repo)}/pulls/${seg(pullNumber)}/comments`, {}, readPullRequestComment);
+  }
+
   async listPullRequestReviewComments(owner: string, repo: string, pullNumber: number, reviewId: number): Promise<ReviewComment[]> {
     return this.#paginate(
       `${repoPath(owner, repo)}/pulls/${seg(pullNumber)}/reviews/${seg(reviewId)}/comments`,

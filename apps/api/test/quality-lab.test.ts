@@ -1,0 +1,584 @@
+import { SELF, env } from "cloudflare:test";
+import { afterEach, describe, expect, it } from "vitest";
+import type { FetchLike } from "../src/github/auth.ts";
+import { DEGRADED_SYSTEM_PROMPT } from "../src/review/prompts.ts";
+import { setReviewRuntime } from "../src/review/runtime.ts";
+import { setQualityRuntime } from "../src/quality/backtest.ts";
+import { PEER_RULE_DRAFT_SYSTEM_PROMPT } from "../src/quality/peerRecall.ts";
+
+const BASE = "http://prunae.test";
+const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
+const USER = { authorization: "Bearer user:heitor|heitor@freecorps.com.br|Heitor", "content-type": "application/json" };
+const LLM_HOST = "https://llm.test/v1";
+const MODEL_A = "deepseek-v4.1-flash";
+const MODEL_B = "claude-sonnet-5-5";
+const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const BASE_SHA = "0f1e2d3c4b5a69788796a5b4c3d2e1f001234567";
+
+let shardSeq = 0;
+const newShard = (name: string) => `org:quality-${name}-${Date.now().toString(36)}-${++shardSeq}`;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Ember RPC helpers
+// ---------------------------------------------------------------------------------------------------------------
+
+async function call(kind: "query" | "mutation", fn: string, args: unknown, shard: string) {
+  const res = await SELF.fetch(`${BASE}/api/${kind}`, { method: "POST", headers: USER, body: JSON.stringify({ fn, args, shard }) });
+  return { status: res.status, body: (await res.json()) as any };
+}
+
+async function ok(kind: "query" | "mutation", fn: string, args: unknown, shard: string): Promise<any> {
+  const { status, body } = await call(kind, fn, args, shard);
+  expect(status, JSON.stringify(body)).toBe(200);
+  return body.value;
+}
+
+async function run(fn: string, args: unknown, shard: string): Promise<any> {
+  const res = await SELF.fetch(`${BASE}/api/_ember/run`, { method: "POST", headers: ADMIN, body: JSON.stringify({ fn, args, shard }) });
+  const body = (await res.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return body.value;
+}
+
+async function insert(shard: string, table: string, doc: Record<string, unknown>): Promise<string> {
+  const res = await SELF.fetch(`${BASE}/api/_ember/data/insert`, { method: "POST", headers: ADMIN, body: JSON.stringify({ shard, table, doc }) });
+  const body = (await res.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return typeof body.value === "string" ? body.value : body.value.id ?? body.value._id;
+}
+
+async function rows(shard: string, table: string): Promise<any[]> {
+  const res = await SELF.fetch(`${BASE}/api/_ember/data/list?shard=${encodeURIComponent(shard)}&table=${table}&limit=200`, { headers: ADMIN });
+  const body = (await res.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  return body.value.page ?? body.value.rows ?? body.value;
+}
+
+async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 18_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (done(value)) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting; last value: ${JSON.stringify(value)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+async function r2Json(key: string): Promise<any> {
+  const object = await env.EMBER_FILES.get(key);
+  expect(object, `R2 object ${key}`).not.toBeNull();
+  return object!.json();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A scripted OpenAI-compatible provider
+// ---------------------------------------------------------------------------------------------------------------
+
+const USAGE = { prompt_tokens: 1200, completion_tokens: 300, prompt_tokens_details: { cached_tokens: 200 }, completion_tokens_details: { reasoning_tokens: 40 } };
+
+function sse(chunks: unknown[]): Response {
+  const body = chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+function text(model: string, content: string): Response {
+  return sse([
+    { id: "t1", model, choices: [{ index: 0, delta: { role: "assistant", content } }] },
+    { id: "t1", model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: USAGE },
+  ]);
+}
+
+function submit(model: string, findings: unknown[]): Response {
+  return sse([
+    {
+      id: "s1",
+      model,
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: "assistant",
+            tool_calls: [{ index: 0, id: "call_0", type: "function", function: { name: "submit_review", arguments: JSON.stringify({ findings, summary: "done" }) } }],
+          },
+        },
+      ],
+    },
+    { id: "s1", model, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: USAGE },
+  ]);
+}
+
+interface LlmCall {
+  model: string;
+  system: string;
+  user: string;
+  reasoningEffort: unknown;
+  toolChoice: unknown;
+  tools: string[];
+}
+
+function fakeLlm(script: (call: LlmCall) => Response) {
+  const calls: LlmCall[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    expect(input).toBe(`${LLM_HOST}/chat/completions`);
+    const body = JSON.parse(String(init.body));
+    const messages = body.messages as { role: string; content: string }[];
+    const call: LlmCall = {
+      model: body.model,
+      system: messages[0]?.content ?? "",
+      user: messages.find((m) => m.role === "user")?.content ?? "",
+      reasoningEffort: body.reasoning_effort,
+      toolChoice: body.tool_choice,
+      tools: ((body.tools ?? []) as { function: { name: string } }[]).map((t) => t.function.name),
+    };
+    calls.push(call);
+    return script(call);
+  };
+  return { calls, fetch };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------------------------------------------
+
+async function setupOrg(shard: string, githubRepoId = 4242) {
+  const repoId = await ok(
+    "mutation",
+    "repos:upsert",
+    { githubRepoId, owner: "acme", name: "app", defaultBranch: "main", enabled: true, autoReview: true },
+    shard,
+  );
+  const endpointId = await ok(
+    "mutation",
+    "endpoints:create",
+    { name: "quality-llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 6 },
+    shard,
+  );
+  await run("reviews:configurePipeline", { repoId, endpointId, reviewModel: MODEL_A, timeBudgetSeconds: 300 }, shard);
+  return { repoId: repoId as string, endpointId: endpointId as string };
+}
+
+async function seedReview(shard: string, repoId: string, prNumber: number, findings: Record<string, unknown>[]) {
+  const reviewId = await insert(shard, "reviews", {
+    repoId,
+    prNumber,
+    prTitle: "Billing changes",
+    prAuthor: "octo",
+    baseSha: BASE_SHA,
+    headSha: HEAD,
+    trigger: "opened",
+    status: "completed",
+    verdict: "comment",
+    filesChanged: 3,
+    filesReviewed: 3,
+    filesSkipped: 0,
+    findingsPosted: findings.length,
+    totalInputTokens: 0,
+    totalCachedTokens: 0,
+    totalOutputTokens: 0,
+    totalReasoningTokens: 0,
+    estimatedUsd: 0,
+    estimatedPlanCredits: 0,
+    startedAt: Date.now() - 60_000,
+    completedAt: Date.now() - 30_000,
+  });
+  const ids: string[] = [];
+  for (const f of findings) {
+    ids.push(
+      await insert(shard, "findings", {
+        reviewId,
+        repoId,
+        prNumber,
+        severity: "high",
+        category: "correctness",
+        confidence: 0.9,
+        body: "",
+        status: "posted",
+        critiqueGrade: "proven",
+        createdAt: Date.now() - 30_000,
+        ...f,
+      }),
+    );
+  }
+  return { reviewId, findingIds: ids };
+}
+
+afterEach(() => {
+  setReviewRuntime(null);
+  setQualityRuntime(null);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Peer recall (#25)
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("peer recall", () => {
+  it("scores Prunae against peer issues that led to code changes and proposes positive rules for misses", async () => {
+    const shard = newShard("peer");
+    const rewritten = "Flag tax or currency arithmetic in src/billing/** that is not rounded to whole cents before it is stored.";
+    const llm = fakeLlm((c) => {
+      expect(c.system).toBe(PEER_RULE_DRAFT_SYSTEM_PROMPT);
+      expect(c.reasoningEffort === undefined || c.reasoningEffort === "none").toBe(true);
+      return text(c.model, JSON.stringify({ rule: rewritten, pathGlob: "src/billing/**", rationale: "Two peers caught unrounded money math." }));
+    });
+    setReviewRuntime({ llmFetch: llm.fetch });
+    const { repoId } = await setupOrg(shard);
+    const { findingIds } = await seedReview(shard, repoId, 12, [
+      { path: "src/api/routes.ts", line: 2, title: "decodeURIComponent throws on malformed paths", body: "A malformed escape throws URIError and crashes the route." },
+      { path: "src/log.ts", line: 3, title: "Request body logged in full", category: "privacy" },
+    ]);
+
+    const recorded = await ok(
+      "mutation",
+      "quality:recordPeerComments",
+      {
+        repoId,
+        prNumber: 12,
+        comments: [
+          { source: "peer-alpha[bot]", sourceKind: "bot", sourceCommentId: "gh:1", path: "src/api/routes.ts", line: 3, summary: "decodeURIComponent will throw on a malformed path and crash the handler.", ledToCodeChange: true },
+          { source: "peer-alpha[bot]", sourceKind: "bot", sourceCommentId: "gh:2", path: "src/billing/invoice.ts", line: 5, summary: "The tax total is never rounded to cents, so totals drift.", severity: "medium", ledToCodeChange: true },
+          { source: "Human reviewers", sourceKind: "human", author: "octo", sourceCommentId: "gh:3", path: "src/billing/ledger.ts", line: 4, summary: "Ledger writes are not idempotent: a retried webhook records the invoice twice (data loss risk).", ledToCodeChange: true },
+          { source: "Human reviewers", sourceKind: "human", author: "octo", sourceCommentId: "gh:4", path: "src/billing/tax.ts", line: 1, summary: "nit: rename RATE to TAX_RATE", ledToCodeChange: false },
+        ],
+      },
+      shard,
+    );
+    expect(recorded).toEqual({ inserted: 4, updated: 0 });
+
+    const outcome = await ok("mutation", "quality:evaluatePeerRecall", { repoId, prNumber: 12 }, shard);
+    expect(outcome).toMatchObject({ issues: 3, recalled: 1, misses: 2, prunaeFindings: 2 });
+    expect(outcome.recall).toBeCloseTo(1 / 3, 10);
+    // Both misses sit in src/billing/: one proposal collects both.
+    expect(outcome.proposalsCreated).toHaveLength(1);
+
+    const entries = await rows(shard, "peerRecallEntries");
+    const byComment = new Map(entries.map((e: any) => [e.sourceCommentId, e]));
+    expect(byComment.get("gh:1").matchedFindingId).toBe(findingIds[0]);
+    expect(byComment.get("gh:2").matchedFindingId).toBeUndefined();
+    expect(byComment.get("gh:2").ruleProposalId).toBe(outcome.proposalsCreated[0]);
+    expect(byComment.get("gh:3").ruleProposalId).toBe(outcome.proposalsCreated[0]);
+    expect(byComment.get("gh:3").severity).toBe("high");
+    expect(byComment.get("gh:4").ruleProposalId).toBeUndefined();
+
+    const proposal = (await rows(shard, "learnedRules")).find((r: any) => r._id === outcome.proposalsCreated[0]);
+    expect(proposal).toMatchObject({ source: "peer-recall", status: "pending", active: false, repoId, pathGlob: "src/billing/**", origin: "acme/app#12" });
+
+    // The non-thinking rewrite lands on the still-untouched proposal.
+    const drafted = await waitFor(
+      async () => (await rows(shard, "learnedRules")).find((r: any) => r._id === outcome.proposalsCreated[0]),
+      (r: any) => r.rule === rewritten,
+    );
+    expect(drafted).toMatchObject({ status: "pending", active: false });
+    expect(llm.calls).toHaveLength(1);
+    expect(llm.calls[0]!.user).toContain("src/billing/invoice.ts");
+
+    const history = await ok("query", "rules:history", { ruleId: outcome.proposalsCreated[0] }, shard);
+    expect(history.map((h: any) => h.action).sort()).toEqual(["rule.drafted", "rule.proposed"]);
+    const proposed = history.find((h: any) => h.action === "rule.proposed");
+    expect(proposed.actor).toBe("system");
+    expect(proposed.data).toMatchObject({ source: "peer-recall", misses: 2, pathGlob: "src/billing/**", severities: ["high", "medium"] });
+    // The deterministic draft (written before the model answered) is a positive "flag X in Y" rule.
+    expect(proposed.data.rule).toMatch(/^Flag issues like ".+" in src\/billing\/\*\*: /);
+
+    // Re-evaluating links nothing twice and proposes nothing new.
+    const again = await ok("mutation", "quality:evaluatePeerRecall", { repoId, prNumber: 12 }, shard);
+    expect(again).toMatchObject({ issues: 3, recalled: 1, proposalsCreated: [] });
+    expect((await rows(shard, "learnedRules")).filter((r: any) => r.source === "peer-recall")).toHaveLength(1);
+    expect(await rows(shard, "peerRecallEvaluations")).toHaveLength(1);
+
+    const report = await ok("query", "quality:listPeerRecall", {}, shard);
+    expect(report.windowLabel).toBe("Last 30 days · 1 merged PR");
+    expect(report.totals).toMatchObject({ prs: 1, issues: 3, recalled: 1 });
+    expect(report.sources).toEqual([
+      { id: "bot_peer_alpha", label: "peer-alpha[bot]", kind: "bot", reviewerKind: "bot", issues: 2, recalledByPrunae: 1, prunaeOnly: 1 },
+      { id: "human", label: "Human reviewers", kind: "bot", reviewerKind: "human", issues: 1, recalledByPrunae: 0, prunaeOnly: 2 },
+    ]);
+    expect(report.misses.map((m: any) => [m.sourceId, m.path, m.severity, m.proposalId, m.repoFullName])).toEqual([
+      ["human", "src/billing/ledger.ts", "high", outcome.proposalsCreated[0], "acme/app"],
+      ["bot_peer_alpha", "src/billing/invoice.ts", "medium", outcome.proposalsCreated[0], "acme/app"],
+    ]);
+    expect(report.proposals).toEqual([
+      { id: outcome.proposalsCreated[0], rule: rewritten, pathGlob: "src/billing/**", repoFullName: "acme/app", evidence: 2, projectedRecallGain: 2 / 3, status: "pending" },
+    ]);
+    expect(report.weekly).toHaveLength(1);
+    expect(report.weekly[0]).toMatchObject({ repoFullName: "acme/app", prs: 1, issues: 3, recalled: 1 });
+
+    // Approving the proposal in Rules shows up in the report.
+    await ok("mutation", "rules:approve", { ruleId: outcome.proposalsCreated[0] }, shard);
+    expect((await ok("query", "quality:listPeerRecall", {}, shard)).proposals[0].status).toBe("approved");
+  });
+
+  it("runs the post-merge workflow: collects outdated peer comments from GitHub and evaluates them", async () => {
+    const shard = newShard("merge");
+    const { repoId } = await setupOrg(shard, 5151);
+    await seedReview(shard, repoId, 21, [{ path: "src/api/routes.ts", line: 2, title: "decodeURIComponent throws on malformed paths" }]);
+    const comment = (id: number, login: string, type: string, path: string, line: number | null, body: string, inReplyToId: number | null = null) => ({
+      id,
+      nodeId: `C_${id}`,
+      body,
+      path,
+      line,
+      originalLine: 2,
+      inReplyToId,
+      author: { login, type },
+      htmlUrl: `https://github.com/acme/app/pull/21#discussion_r${id}`,
+      createdAt: "2026-12-10T00:00:00Z",
+      commitId: HEAD,
+      originalCommitId: BASE_SHA,
+    });
+    setReviewRuntime({
+      github: () =>
+        ({
+          listPullRequestComments: async (owner: string, repo: string, pr: number) => {
+            expect([owner, repo, pr]).toEqual(["acme", "app", 21]);
+            return [
+              comment(1, "peer-beta[bot]", "Bot", "src/api/routes.ts", null, "**Bug:** `decodeURIComponent` throws on a malformed path; wrap it."),
+              comment(2, "peer-beta[bot]", "Bot", "src/billing/tax.ts", null, "Rounding: the tax total keeps fractional cents and corrupts ledger sums."),
+              comment(3, "prunae[bot]", "Bot", "src/billing/tax.ts", null, "Prunae's own comment is never a peer issue."),
+              comment(4, "octo", "User", "src/billing/tax.ts", 2, "Have you considered a constant here?"),
+              comment(5, "octo", "User", "src/billing/tax.ts", null, "Agreed, fixed.", 2),
+            ];
+          },
+        }) as any,
+      llmFetch: fakeLlm((c) => text(c.model, "not json")).fetch,
+    });
+
+    const scheduled = await run("quality:schedulePeerRecall", { githubRepoId: 5151, prNumber: 21, delayMs: 0 }, shard);
+    expect(scheduled.scheduled).toBe(true);
+    const evaluation = await waitFor(
+      async () => (await rows(shard, "peerRecallEvaluations"))[0],
+      (e: any) => e !== undefined,
+    );
+    expect(evaluation).toMatchObject({ prNumber: 21, issues: 2, recalled: 1, misses: 1 });
+    const entries = await rows(shard, "peerRecallEntries");
+    expect(entries.map((e: any) => [e.sourceCommentId, e.sourceBot, e.ledToCodeChange]).sort()).toEqual([
+      ["gh:1", "peer-beta[bot]", true],
+      ["gh:2", "peer-beta[bot]", true],
+      ["gh:4", "Human reviewers", false],
+    ]);
+    const proposals = (await rows(shard, "learnedRules")).filter((r: any) => r.source === "peer-recall");
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]).toMatchObject({ status: "pending", active: false, pathGlob: "src/billing/**" });
+
+    // A PR Prunae never reviewed has nothing to compare.
+    expect(await run("quality:schedulePeerRecall", { githubRepoId: 5151, prNumber: 99, delayMs: 0 }, shard)).toEqual({ scheduled: false });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Paired A/B backtests (#26)
+// ---------------------------------------------------------------------------------------------------------------
+
+const INVOICE_DIFF = [
+  "diff --git a/src/billing/invoice.ts b/src/billing/invoice.ts",
+  "index 1111111..2222222 100644",
+  "--- a/src/billing/invoice.ts",
+  "+++ b/src/billing/invoice.ts",
+  "@@ -1,6 +1,7 @@",
+  ' import { log } from "./log";',
+  '+import { computeTax } from "./tax";',
+  " ",
+  " export function createInvoice(id: string, amount: number) {",
+  "-  const total = amount;",
+  "+  const total = amount + computeTax(amount);",
+  "   return { id, total };",
+  " }",
+  "",
+].join("\n");
+
+const ROUTES_DIFF = [
+  "diff --git a/src/api/routes.ts b/src/api/routes.ts",
+  "index 3333333..4444444 100644",
+  "--- a/src/api/routes.ts",
+  "+++ b/src/api/routes.ts",
+  "@@ -1,3 +1,4 @@",
+  " export function route(path: string) {",
+  "-  return path;",
+  '+  const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";',
+  "+  return decodeURIComponent(path);",
+  " }",
+  "",
+].join("\n");
+
+const rounding = { path: "src/billing/invoice.ts", line: 5, severity: "high", category: "correctness", confidence: 0.9, title: "Tax total is not rounded to cents", body: "computeTax returns fractional cents.", evidence: "const total = amount + computeTax(amount);" };
+const styleNoise = { path: "src/billing/invoice.ts", line: 2, severity: "low", category: "style", confidence: 0.6, title: "Import order is not alphabetical", body: "Sort imports.", evidence: 'import { computeTax } from "./tax";' };
+const decode = { path: "src/api/routes.ts", line: 3, severity: "medium", category: "error-handling", confidence: 0.8, title: "decodeURIComponent throws URIError on malformed input", body: "Malformed escapes crash the route.", evidence: "return decodeURIComponent(path);" };
+const tokenLeak = { path: "src/api/routes.ts", line: 2, severity: "critical", category: "security", confidence: 0.95, title: "Hard-coded GitHub token committed", body: "A credential is committed.", evidence: "const token = ..." };
+
+describe("paired A/B backtests", () => {
+  async function archive(shard: string, input: Record<string, unknown>) {
+    return run("quality:archiveFixture", input, shard);
+  }
+
+  it("archives sanitized fixtures to R2, replays both arms on the background lane and stores a paired report", async () => {
+    const shard = newShard("bt");
+    const llm = fakeLlm((c) => {
+      expect(c.system).toBe(DEGRADED_SYSTEM_PROMPT);
+      expect(c.tools).toEqual(["submit_review"]);
+      expect(c.user).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+      const billing = c.user.includes("- src/billing/invoice.ts");
+      if (c.model === MODEL_A) return submit(c.model, billing ? [rounding, styleNoise] : []);
+      if (c.model === MODEL_B) return submit(c.model, billing ? [rounding] : [decode, tokenLeak]);
+      throw new Error(`unexpected model ${c.model}`);
+    });
+    setReviewRuntime({ llmFetch: llm.fetch });
+    await setupOrg(shard);
+
+    const billing = await archive(shard, {
+      name: "invoice tax",
+      repoFullName: "Acme/App",
+      prNumber: 7,
+      title: "Add tax to invoices",
+      headSha: HEAD,
+      baseSha: BASE_SHA,
+      diff: INVOICE_DIFF,
+      files: [
+        { path: "src/billing/tax.ts", content: "export const RATE = 0.2;\nexport function computeTax(a: number) { return a * RATE; }\n" },
+        { path: ".env", content: "STRIPE_KEY=sk_live_abcdefghijklmnopqrstuvwxyz" },
+        { path: "config/deploy.pem", content: "-----BEGIN PRIVATE KEY-----" },
+      ],
+      groundTruth: [{ path: "src/billing/invoice.ts", line: 5, severity: "high", category: "correctness", title: "Invoice total not rounded to cents" }],
+    });
+    const routes = await archive(shard, {
+      repoFullName: "acme/app",
+      prNumber: 8,
+      headSha: HEAD,
+      diff: ROUTES_DIFF,
+      groundTruth: [
+        { path: "src/api/routes.ts", line: 3, severity: "medium", category: "error-handling", title: "decodeURIComponent can throw" },
+        { path: "src/api/routes.ts", line: 2, severity: "critical", category: "security", title: "GitHub token hard-coded in source" },
+      ],
+    });
+    expect(billing.r2Key).toMatch(/^fixtures\/quality-bt-[^/]+\/fx_[0-9a-f]{16}\/fixture\.json$/);
+    expect(billing.notes).toEqual(["dropped sensitive file .env", "dropped sensitive file config/deploy.pem"]);
+
+    const archived = await r2Json(billing.r2Key);
+    expect(archived).toMatchObject({ version: 1, repoFullName: "acme/app", prNumber: 7, headSha: HEAD, name: "invoice tax" });
+    expect(archived.files.map((f: any) => f.path)).toEqual(["src/billing/tax.ts"]);
+    expect(archived.groundTruth).toEqual([{ id: "gt1", path: "src/billing/invoice.ts", line: 5, severity: "high", category: "correctness", title: "Invoice total not rounded to cents" }]);
+    const routesArchived = await r2Json(routes.r2Key);
+    expect(routesArchived.diff).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(routesArchived.name).toBe("acme/app#8");
+
+    const fixtures = await ok("query", "quality:listFixtures", {}, shard);
+    expect(fixtures.map((f: any) => [f.r2Key, f.groundTruth, f.filesCount])).toEqual([
+      [routes.r2Key, 2, 1],
+      [billing.r2Key, 1, 1],
+    ]);
+
+    const configA = { label: "Baseline", model: MODEL_A, reasoning: "none", promptRevision: "prompts@2026.12" };
+    const configB = { label: "Candidate", model: MODEL_B, reasoning: "high", promptRevision: "prompts@2026.12" };
+
+    // Validation: identical arms, unknown fixtures.
+    const same = await call("mutation", "quality:startBacktest", { configA, configB: { ...configA, label: "Copy" }, fixtureKeys: [] }, shard);
+    expect(same.status).not.toBe(200);
+    expect(JSON.stringify(same.body)).toContain("identical");
+    const unknown = await call("mutation", "quality:startBacktest", { configA, configB, fixtureKeys: ["fixtures/nope/fixture.json"] }, shard);
+    expect(unknown.status).not.toBe(200);
+    expect(JSON.stringify(unknown.body)).toContain("Unknown fixture");
+
+    const runId = await ok("mutation", "quality:startBacktest", { configA, configB, fixtureKeys: [billing.r2Key, routes.r2Key] }, shard);
+    const done = await waitFor(
+      async () => (await ok("query", "quality:listBacktests", {}, shard)).find((r: any) => r._id === runId),
+      (r: any) => r?.status === "completed" || r?.status === "failed",
+    );
+    expect(done.error).toBeUndefined();
+    expect(done).toMatchObject({ name: "bt-0001", status: "completed", progress: { done: 2, total: 2 }, configA, configB, fixturesPaired: 2, fixturesSkipped: 0 });
+
+    // Both arms ran against both R2 fixtures, on the configured models and efforts.
+    expect(llm.calls.filter((c) => c.model === MODEL_A)).toHaveLength(2);
+    expect(llm.calls.filter((c) => c.model === MODEL_B)).toHaveLength(2);
+    expect(llm.calls.filter((c) => c.model === MODEL_B).every((c) => c.reasoningEffort === "high")).toBe(true);
+
+    // A: 1 TP + 1 FP on billing, nothing on routes → P 0.5, R 1/3. B: 3 TP, 0 FP → P 1, R 1.
+    expect(done.scoreA).toMatchObject({ truePositives: 1, falsePositives: 1, falseNegatives: 2, precision: 0.5 });
+    expect(done.scoreA.recall).toBeCloseTo(1 / 3, 10);
+    expect(done.scoreB).toMatchObject({ truePositives: 3, falsePositives: 0, falseNegatives: 0, precision: 1, recall: 1, f1: 1 });
+    expect(done.scoreA.usd).toBeGreaterThan(0);
+    expect(done.scoreB.planCredits).toBeGreaterThan(0);
+    expect(done.deltas.matrix).toEqual({ matched: { tp: 1, fp: 0 }, new: { tp: 2, fp: 0 }, dropped: { tp: 0, fp: 1 } });
+    expect(done.verdict).toMatch(/^Candidate beats Baseline on F1/);
+    expect(done.diff.map((r: any) => `${r.kind}/${r.truth}/${r.severity}/${r.path}:${r.line}`)).toEqual([
+      "new/tp/critical/src/api/routes.ts:2",
+      "new/tp/medium/src/api/routes.ts:3",
+      "dropped/fp/low/src/billing/invoice.ts:2",
+      "matched/tp/high/src/billing/invoice.ts:5",
+    ]);
+    const billingRow = done.fixtures.find((f: any) => f.r2Key === billing.r2Key);
+    expect(billingRow).toMatchObject({ repoFullName: "acme/app", prNumber: 7, groundTruth: 1, a: { found: 2, matched: 1 }, b: { found: 1, matched: 1 } });
+    expect(done.diff.every((r: any) => done.fixtures.some((f: any) => f.id === r.fixtureId))).toBe(true);
+
+    // The full paired report and each arm's replay are in R2; the row only holds the key.
+    expect(done.r2ReportKey).toBe(`backtests/${shard.slice(4)}/${runId}/report.json`);
+    const report = await r2Json(done.r2ReportKey);
+    expect(report.scorecard.verdict).toBe(done.verdict);
+    expect(report.scorecard.a).toEqual(done.scoreA);
+    expect(report.fixtures).toHaveLength(2);
+    expect(report.findings[billingRow.id].a).toHaveLength(2);
+    const armRecord = await r2Json(`backtests/${shard.slice(4)}/${runId}/arms/${billingRow.id}/b.json`);
+    expect(armRecord).toMatchObject({ arm: "b", found: 1, matched: 1, config: configB });
+
+    // Every arm call was accounted on the ledger under the `backtest` stage.
+    const ledger = (await rows(shard, "usageLedger")).filter((r: any) => r.stage === "backtest");
+    expect(ledger).toHaveLength(4);
+
+    const detail = await ok("query", "quality:getBacktest", { runId }, shard);
+    expect(detail.workflow.status).toBe("completed");
+  });
+
+  it("uses an injected arm runner, defaults to every fixture, and fails a run no fixture paired", async () => {
+    const shard = newShard("inject");
+    await setupOrg(shard);
+    const fixture = await run(
+      "quality:archiveFixture",
+      { repoFullName: "acme/app", prNumber: 9, headSha: HEAD, diff: INVOICE_DIFF, groundTruth: [{ path: "src/billing/invoice.ts", line: 5, title: "Total not rounded" }] },
+      shard,
+    );
+    const seen: string[] = [];
+    setQualityRuntime({
+      runArm: async ({ arm, config, fixture: bundle }) => {
+        seen.push(`${arm}:${config.model}:${bundle.prNumber}`);
+        if (arm === "b") throw new Error("candidate endpoint exploded");
+        return { findings: [{ path: "src/billing/invoice.ts", line: 5, severity: "high", category: "correctness", title: "Total is not rounded", body: "", confidence: 0.9 }], latencyMs: 1234, usd: 0.5, planCredits: 2 };
+      },
+    });
+    const runId = await ok(
+      "mutation",
+      "quality:startBacktest",
+      {
+        configA: { label: "A", model: MODEL_A, reasoning: "none", promptRevision: "v1" },
+        configB: { label: "B", model: MODEL_A, reasoning: "none", promptRevision: "v2" },
+        fixtureKeys: [],
+      },
+      shard,
+    );
+    const done = await waitFor(
+      async () => (await ok("query", "quality:listBacktests", {}, shard)).find((r: any) => r._id === runId),
+      (r: any) => r?.status === "completed" || r?.status === "failed",
+    );
+    expect(seen.sort()).toEqual([`a:${MODEL_A}:9`, `b:${MODEL_A}:9`]);
+    expect(done.status).toBe("failed");
+    expect(done.error).toContain("no fixture was replayed by both arms");
+    expect(done.progress).toEqual({ done: 1, total: 1 });
+    expect(done.fixtures[0]).toMatchObject({ r2Key: fixture.r2Key, a: { found: 1, matched: 1, latencyMs: 1234, usd: 0.5 } });
+    expect(done.fixtures[0].errorB).toContain("candidate endpoint exploded");
+    expect(done.r2ReportKey).toBeDefined();
+    expect((await r2Json(done.r2ReportKey)).scorecard.fixturesPaired).toBe(0);
+  });
+
+  it("refuses a backtest with no archived fixture", async () => {
+    const shard = newShard("empty");
+    await setupOrg(shard);
+    const res = await call(
+      "mutation",
+      "quality:startBacktest",
+      {
+        configA: { label: "A", model: MODEL_A, reasoning: "none", promptRevision: "v1" },
+        configB: { label: "B", model: MODEL_B, reasoning: "low", promptRevision: "v1" },
+        fixtureKeys: [],
+      },
+      shard,
+    );
+    expect(res.status).not.toBe(200);
+    expect(JSON.stringify(res.body)).toContain("at least one fixture");
+  });
+});
