@@ -50,7 +50,19 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
   const detailState = useQueryState(LIVE_REFS.reviewsGet, watched ? { reviewId: watched } : "skip", { shard });
   const detailValue =
     detailState.status === "success" ? detailState.data : detailState.status === "error" ? null : undefined;
-  const update = useMutation(LIVE_REFS.updateReviewSettings, { shard });
+  // Ember reconciles the optimistic list with the confirmed snapshot, including on rejection.
+  const update = useMutation(LIVE_REFS.updateReviewSettings, {
+    shard,
+    optimisticUpdate(store, { updates }) {
+      const patches = new Map(updates.map(({ repoId, ...settings }) => [repoId, settings]));
+      store.updateQuery(
+        LIVE_REFS.reposList,
+        {},
+        (repos) => repos.map((repo) => (patches.has(repo._id) ? { ...repo, ...patches.get(repo._id) } : repo)),
+        { shard },
+      );
+    },
+  });
   const feedback = useMutation(LIVE_REFS.findingFeedback, { shard });
 
   const onRepoReviews = useCallback((repoId: string, docs: LiveReviewDoc[]) => {
