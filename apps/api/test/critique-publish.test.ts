@@ -554,7 +554,7 @@ describe("critique → publish workflow", () => {
     expect(submitted!.body).toMatchObject({ event: "REQUEST_CHANGES", commit_id: HEAD });
     const comments = submitted!.body.comments as { path: string; line: number; side: string; body: string }[];
     expect(comments.map((c) => `${c.path}:${c.line}:${c.side}`)).toEqual(["src/billing/invoice.ts:5:RIGHT", "src/billing/invoice.ts:6:RIGHT"]);
-    expect(comments[0]!.body).toContain("**🔴 High** · correctness · verified");
+    expect(comments[0]!.body).toContain("<sub>High · correctness · verified</sub>");
     expect(comments[0]!.body).toContain("```suggestion\n  const total = Math.round((amount + computeTax(amount)) * 100) / 100;\n```");
     expect(comments[1]!.body).toContain("Also at: `src/api/routes.ts:2`");
     const body = submitted!.body.body as string;
@@ -574,7 +574,7 @@ describe("critique → publish workflow", () => {
     expect(checks.map((c) => c.method)).toEqual(["POST", "PATCH"]);
     expect(checks[1]!.body).toMatchObject({
       status: "completed",
-      conclusion: "action_required",
+      conclusion: "failure",
       output: { title: "Changes requested · 5 findings (1 high, 4 medium)" },
     });
     expect(checks[1]!.body.output.summary).toBe(body);
@@ -659,7 +659,7 @@ describe("critique → publish workflow", () => {
     expect(submitted!.body.event).toBe("COMMENT");
     expect(submitted!.body.body).toContain("self-critique: 2 of 3 batch(es) ran out of time");
     expect(submitted!.body.body).toContain("self-critique: 2 draft(s) withheld without a grade");
-    expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "neutral" });
+    expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "failure" });
   });
 
   it("keeps an unconfirmed absence as a draft and reports the partial review", async () => {
@@ -699,7 +699,7 @@ describe("critique → publish workflow", () => {
     expect(second!.body.body).toContain("### More findings\n\n- **🟠 Medium** `src/billing/invoice.ts:6` — Result of `log()` is ignored");
     expect(findings[0]).toMatchObject({ status: "posted", critiqueGrade: "proven" });
     expect(findings[0]).not.toHaveProperty("githubCommentId");
-    expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "neutral" });
+    expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "failure" });
   });
 });
 

@@ -29,8 +29,9 @@ const FINDING_SCHEMA = {
       description: "One of: correctness, security, concurrency, performance, reliability, api-contract, data-loss, maintainability.",
     },
     confidence: { type: "number", minimum: 0, maximum: 1, description: "How sure you are that this is a real defect." },
-    title: { type: "string", description: "One-line statement of the defect." },
+    title: { type: "string", description: "A short actionable headline." },
     body: { type: "string", description: "What goes wrong, when, and why — grounded in the quoted code." },
+    fix: { type: "string", description: "One concrete repair step, without headings or code fences." },
     suggestion: { type: "string", description: "Replacement code for the anchored lines (optional)." },
     rule: { type: "string", description: "If a learned rule led to this finding, quote its exact rule text without scope or rationale." },
     evidence: { type: "string", description: "The exact code or lookup result that proves the defect." },
@@ -103,6 +104,7 @@ export const LOOKUP_TOOLS: readonly LlmToolDefinition[] = [READ_FILE_TOOL, SEARC
 // ---------------------------------------------------------------------------------------------------------------
 
 export const MAX_FINDINGS_PER_SUBMISSION = 40;
+const MAX_FINDING_BODY = 8_000;
 
 export interface ParsedSubmission {
   ok: true;
@@ -264,9 +266,15 @@ function readFinding(raw: unknown, index: number, options: ParseSubmissionOption
     category: clip((text(raw.category) ?? "correctness").toLowerCase(), 64),
     confidence: normalizeConfidence(raw.confidence),
     title: clip(title ?? (body ?? "").split("\n")[0] ?? "", 200),
-    body: clip(body ?? title ?? "", 8_000),
+    body: clip(body ?? title ?? "", MAX_FINDING_BODY),
     source: options.source,
   };
+  const fix = text(raw.fix)?.replace(/\s+/g, " ");
+  if (fix && fix.length <= 320 && !fix.includes("```") &&
+      !/\*\*\s*suggested\s+fix\s*\*\*/i.test(finding.body) && !finding.body.replace(/\s+/g, " ").includes(fix)) {
+    const suffix = `\n\n**Suggested fix** ${fix}`;
+    finding.body = clip(finding.body, MAX_FINDING_BODY - suffix.length) + suffix;
+  }
   const endLine = toPositiveInt(raw.endLine ?? raw.end_line);
   if (endLine !== null && endLine > line) finding.endLine = endLine;
   const suggestion = typeof raw.suggestion === "string" && raw.suggestion.trim() !== "" ? raw.suggestion : null;

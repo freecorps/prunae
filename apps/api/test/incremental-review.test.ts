@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { CRITIQUE_SYSTEM_PROMPT } from "../src/review/critique.ts";
-import { PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
+import { DEGRADED_SYSTEM_PROMPT, PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime } from "../src/review/runtime.ts";
 
 /**
@@ -359,7 +359,7 @@ function provenGrades(user: string): Response {
   return toolCall("submit_grades", { grades: ids.map((id) => ({ id, grade: "proven", reason: "the quoted line shows it" })) });
 }
 
-type Kind = "part" | "system" | "security" | "critique";
+type Kind = "degraded" | "part" | "system" | "security" | "critique";
 
 interface LlmCall {
   kind: Kind;
@@ -374,7 +374,7 @@ function fakeLlm(onPart: (call: LlmCall) => Response | Promise<Response>) {
     const system = messages[0]?.content ?? "";
     const user = messages.find((m) => m.role === "user")?.content ?? "";
     const kind: Kind =
-      system === PART_SYSTEM_PROMPT
+      system === DEGRADED_SYSTEM_PROMPT ? "degraded" : system === PART_SYSTEM_PROMPT
         ? "part"
         : system === SYSTEM_PASS_PROMPT
           ? "system"
@@ -696,6 +696,19 @@ describe("incremental follow-up reviews", () => {
     expect(github.reviewsFor(H2)[0]?.body).not.toContain("clean part(s) reused");
   });
 
+  it("never reads through a degraded generation to an older matching cache key", async () => {
+    const shard = "org:rebase-gap";
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: ROUTES_DIFF, [H3]: INVOICE_DIFF }, compares: {} };
+    const { llm } = await setup(shard, repo, () => repo.head === H2 ? submit([{ title: "missing path" }]) : submit([]));
+    for (const head of [H1, H2, H3]) {
+      repo.head = head;
+      const r = await waitForReview(shard, (await push(shard, head, head === H1 ? "opened" : "synchronize")).reviewId);
+      expect(r.review.status).toBe("completed");
+    }
+    expect(llm.calls.filter(c => c.kind === "degraded")).toHaveLength(1);
+    expect(llm.parts()).toHaveLength(3);
+  });
+
   it("a leaked credential is reported as a masked, proven critical finding even when the model finds nothing", async () => {
     const shard = "org:incremental-secret";
     const repo: FakeRepo = { head: H1, prDiffs: { [H1]: SECRET_DIFF + ROUTES_DIFF }, compares: {} };
@@ -727,7 +740,8 @@ describe("incremental follow-up reviews", () => {
     expect(review.event).toBe("REQUEST_CHANGES");
     expect(review.comments).toHaveLength(1);
     expect(review.comments[0]).toMatchObject({ path: "src/config.ts", line: 1 });
-    expect(review.comments[0]!.body).toContain("🛑 Critical");
+    expect(review.comments[0]!.body).toMatch(/^🛑 \*\*Hard-coded/);
+    expect(review.comments[0]!.body).toContain("<sub>Critical ·");
     expect(review.comments[0]!.body).toContain("verified");
     const trace = await r2Json(r1.review.r2TraceKey);
     expect(trace.diagnostics.secretsDetected).toBe(1);

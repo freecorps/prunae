@@ -694,6 +694,9 @@ describe("thread evidence", () => {
     }
     expect(classifyReplyFeedback("I don't agree. This is a false positive.")).toBe("dismiss");
     expect(classifyReplyFeedback("This is a false positive, the input is validated upstream")).toBe("dismiss");
+    expect(classifyReplyFeedback("The caller already validates this, right?")).toBe("dismiss");
+    expect(classifyReplyFeedback("Isso é falso positivo?")).toBeNull();
+    expect(classifyReplyFeedback("Falso positivo. Pode conferir no chamador?")).toBe("dismiss");
     expect(classifyReplyFeedback("Intentional: we prefer early returns here")).toBe("dismiss");
     expect(classifyReplyFeedback("Good catch, fixing")).toBeNull();
   });

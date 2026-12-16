@@ -277,7 +277,8 @@ describe("blast-radius walkthrough", () => {
     });
     expect(text).toContain("**Scope:** incremental — only the commits pushed since `aaaaaaa` (last reviewed) up to `bbbbbbb`");
     expect(text).toContain("**Findings:** none new");
-    expect(text).toContain("### Blast radius");
+    expect(text).toContain("<summary>Change map and files</summary>\n\n### Blast radius");
+    expect(text.indexOf("### Carried-forward")).toBeLessThan(text.indexOf("<summary>Change map"));
     expect(text).toContain("### Carried-forward open findings from earlier rounds\n\n- **🔴 High** `src/a.ts:3` — Token is logged");
   });
 });

@@ -74,13 +74,12 @@ export function reviewEventFor(verdict: Verdict): "APPROVE" | "COMMENT" | "REQUE
 }
 
 /**
- * Check-run conclusion: `success` for a clean review, `action_required` when a blocking finding was posted (also on a
- * partial review), `neutral` otherwise.
+ * Any open finding (including info and low) fails the GitHub check, even on partial reviews.
+ * With no findings, only complete coverage is green. Severity controls the review event separately.
  */
-export function checkConclusionFor(result: Pick<VerdictResult, "verdict" | "blocking">): "success" | "neutral" | "action_required" {
-  if (result.verdict === "approve") return "success";
-  if (result.verdict === "request_changes" || result.blocking > 0) return "action_required";
-  return "neutral";
+export function checkConclusionFor(result: Pick<VerdictResult, "verdict" | "total" | "carried">): "success" | "neutral" | "failure" {
+  if (result.total > 0 || (result.carried ?? 0) > 0) return "failure";
+  return result.verdict === "approve" ? "success" : "neutral";
 }
 
 export const VERDICT_LABELS: Readonly<Record<Verdict, string>> = {
@@ -177,12 +176,43 @@ export interface InlineCommentOptions {
   maxAlsoAt?: number;
 }
 
+/** GitHub renders entities literally in code. Only escape HTML openers in prose. */
+function escapeMarkup(text: string): string {
+  let fence = "";
+  return text.split("\n").map(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
+    if (fence) {
+      if (marker?.[1]?.startsWith(fence) && !marker[2]?.trim()) fence = "";
+      return line;
+    }
+    if (marker?.[1] && !(marker[1].startsWith("`") && marker[2]?.includes("`"))) {
+      fence = marker[1];
+      return line;
+    }
+    // A span needs a closing run of exactly the same length. An unmatched tick protects nothing.
+    return line.replace(/(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)|<(?=[a-z!/?])/gi,
+      token => token === "<" ? "&lt;" : token);
+  }).join("\n");
+}
+
 export function formatInlineComment(input: InlineCommentInput, options: InlineCommentOptions = {}): string {
-  const meta = [`**${SEVERITY_BADGES[input.severity]}**`, oneLine(input.category)];
+  const [icon, level] = SEVERITY_BADGES[input.severity].split(" ");
+  const title = escapeMarkup(oneLine(input.title));
+  const meta = [level, escapeMarkup(oneLine(input.category))];
   if (input.critiqueGrade === "proven") meta.push("verified");
-  const parts = [meta.filter((m) => m !== "").join(" · "), `**${oneLine(input.title)}**`];
-  const body = input.body.trim();
-  if (body !== "" && oneLine(body) !== oneLine(input.title)) parts.push(body);
+  const parts = [`${icon} **${title}**\n\n<sub>${meta.filter(Boolean).join(" · ")}</sub>`];
+  const body = escapeMarkup(input.body.trim());
+  const [impact = "", ...repair] = body.split(/\r?\n(?:\r?\n)*\*\*[ \t]*Suggested[ \t]+fix[ \t]*\*\*[ \t]*/i);
+  if (impact && oneLine(impact) !== title) {
+    if (impact.length > 420) {
+      // Fold only plain prose at an unambiguous boundary. Keep Markdown and abbreviations intact.
+      const lead = impact.match(/^([^\n`*_[<>]{30,240}?[.!?])\s+(?=[A-Z])/u)?.[1];
+      if (lead && !/(?:[a-z]\.[a-z]|\d|Mr|Dr|etc|vs)\.$/i.test(lead)) {
+        parts.push(lead, `<details>\n<summary>Details</summary>\n\n${impact.slice(lead.length).trim()}\n\n</details>`);
+      } else parts.push(impact);
+    } else parts.push(impact);
+  }
+  if (repair.length) parts.push(`**Suggested fix** ${repair.join(" ")}`);
   if (input.suggestion !== undefined && input.suggestion.trim() !== "") {
     parts.push(
       options.committableSuggestion === false
@@ -243,8 +273,8 @@ export interface ReviewSummaryInput {
 
 function summaryFindingLine(f: SummaryFinding): string {
   const more = f.moreLocations !== undefined && f.moreLocations > 0 ? ` (+${f.moreLocations} more location${f.moreLocations === 1 ? "" : "s"})` : "";
-  const head = `- **${SEVERITY_BADGES[f.severity]}** ${inlineCode(formatLocation(f))} — ${oneLine(f.title)}${more}`;
-  const detail = f.body !== undefined && f.body.trim() !== "" && oneLine(f.body) !== oneLine(f.title) ? `\n  ${excerpt(f.body)}` : "";
+  const head = `- **${SEVERITY_BADGES[f.severity]}** ${inlineCode(formatLocation(f))} — ${escapeMarkup(oneLine(f.title))}${more}`;
+  const detail = f.body !== undefined && f.body.trim() !== "" && oneLine(f.body) !== oneLine(f.title) ? `\n  ${escapeMarkup(excerpt(f.body))}` : "";
   return head + detail;
 }
 
@@ -284,7 +314,7 @@ export function formatReviewSummary(input: ReviewSummaryInput): string {
   const walkthrough = input.walkthrough?.trim();
   if (walkthrough) sections.push(walkthrough);
   const blastRadius = input.blastRadius?.trim();
-  if (blastRadius) sections.push(blastRadius);
+
 
   const max = Math.max(1, input.maxListed ?? 30);
   if (input.carriedForward && input.carriedForward.length > 0) {
@@ -299,6 +329,7 @@ export function formatReviewSummary(input: ReviewSummaryInput): string {
     sections.push(`### Not reviewed\n\n${listed.join("\n")}`);
   }
 
+  if (blastRadius) sections.push(`<details>\n<summary>Change map and files</summary>\n\n${blastRadius}\n\n</details>`);
   if (input.diagnostics && input.diagnostics.length > 0) {
     sections.push(`<details>\n<summary>Diagnostics</summary>\n\n${input.diagnostics.map((d) => `- ${oneLine(d)}`).join("\n")}\n\n</details>`);
   }

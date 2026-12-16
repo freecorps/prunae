@@ -16,7 +16,9 @@ const EVIDENCE_RULES = `Ground rules:
 - No speculation ("might", "could potentially", "consider"), no style or naming preferences, no requests for tests or docs, no praise, no restating what the diff does.
 - Anchor every finding to a head-side line number taken from the diff (the right-hand number of each diff line, or a "+" line). Use \`endLine\` only for a contiguous range.
 - One finding per root cause. If the same mistake repeats, report the first occurrence and mention the others in \`body\`.
-- \`body\`: what goes wrong, under which input or state, and the consequence. Keep it under 120 words.
+- \`title\`: lead with a concrete action and the failure it prevents. Keep it under 80 characters.
+- \`body\`: give one reproducible trigger and its observable effect in at most two sentences (45 words). Name the relevant symbol. Do not repeat the title or include badges, headings or code fences.
+- \`fix\`: describe the smallest safe change in one imperative sentence. Omit when the patch speaks for itself. Never invent a fix or include a second diagnosis.
 - \`suggestion\` (optional): replacement code for exactly the anchored lines, only when the fix is local and certain.
 - Severity: critical = exploitable security hole, data loss or corruption, outage; high = wrong results or crash on a realistic path; medium = bug on an edge path or a broken contract; low = minor defect with limited impact; info = rarely useful, prefer omitting.
 - \`confidence\` is the probability the defect is real. Below 0.5, leave the finding out.
