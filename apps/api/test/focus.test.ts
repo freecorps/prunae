@@ -1,0 +1,16 @@
+import { expect, it } from "vitest";
+import { inputDigest, focusQuestions, missingPaths } from "../src/review/focus.ts";
+
+it("focuses on changed contracts and exits and ignores context and comments", () => {
+  expect(focusQuestions(" 1 1  return a;\n   2 +// throw error")).toEqual([]);
+  expect(focusQuestions("   2 +export function open() {\n   3 +if (!ready) return;")).toHaveLength(2);
+  expect(missingPaths("The file `src/foo.ts` does not exist.")).toEqual(["src/foo.ts"]);
+  expect(missingPaths("src/foo.ts is missing a guard")).toEqual([]);
+});
+it("invalidates reuse on any change to context, policy or indentation", async () => {
+  const digest = (ctx: string, model = "v1", diff = "+ a") => inputDigest(diff, ctx, [model]);
+  const key = await digest("test");
+  expect(await digest("new caller")).not.toBe(key);
+  expect(await digest("test", "v2")).not.toBe(key);
+  expect(await digest("test", "v1", "+a")).not.toBe(key);
+});

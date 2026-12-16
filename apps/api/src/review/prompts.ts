@@ -4,6 +4,7 @@
  * Every stage reports through `submit_review`. Prompts are pure functions of their inputs so a trace replays exactly.
  */
 import { diffFilePath, estimateTokens, formatDiffFile, formatHunk, type DiffFile, type SkippedFile } from "@freecorps/prunae-core";
+import { focusQuestions } from "./focus.ts";
 import type { PullRequestFacts } from "./types.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -64,6 +65,8 @@ export function buildPartUserMessage(input: PartPromptInput): string {
     `This is part ${input.partIndex + 1} of ${input.totalParts}. Review only the files of this part; other parts are reviewed separately.`,
     `Files in this part:\n${input.files.map((f) => `- ${f}`).join("\n")}`,
   ];
+  const focus = focusQuestions(input.diff);
+  if (focus.length) sections.push("Check against the supplied evidence only:\n" + focus.join("\n"));
   if (input.context.trim() !== "") sections.push(`<context_pack>\n${input.context.trimEnd()}\n</context_pack>`);
   sections.push(
     `<diff>\nEach line shows: base line, head line, marker (+ added, - removed, space unchanged), code.\n${input.diff.trimEnd()}\n</diff>`,

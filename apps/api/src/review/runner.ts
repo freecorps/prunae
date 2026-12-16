@@ -86,7 +86,7 @@ export interface PartRunInput extends PartPromptInput {
   allowedPaths: ReadonlySet<string>;
 }
 
-export type PartPath = "one_turn" | "two_turn" | "degraded" | "failed";
+export type PartPath = "reused" | "one_turn" | "two_turn" | "degraded" | "failed";
 
 export interface PartOutcome {
   partIndex: number;
