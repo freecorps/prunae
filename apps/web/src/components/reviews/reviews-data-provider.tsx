@@ -50,7 +50,7 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
   const detailState = useQueryState(LIVE_REFS.reviewsGet, watched ? { reviewId: watched } : "skip", { shard });
   const detailValue =
     detailState.status === "success" ? detailState.data : detailState.status === "error" ? null : undefined;
-  const upsert = useMutation(LIVE_REFS.reposUpsert, { shard });
+  const update = useMutation(LIVE_REFS.updateReviewSettings, { shard });
   const feedback = useMutation(LIVE_REFS.findingFeedback, { shard });
 
   const onRepoReviews = useCallback((repoId: string, docs: LiveReviewDoc[]) => {
@@ -82,23 +82,11 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
       reviews,
       detailFor: (reviewId) => (reviewId === watched ? detail : undefined),
       watch: setWatched,
-      setAutoReview: async (repoId, autoReview) => {
-        const repo = repositories.find((r) => r.id === repoId);
-        if (!repo) return false;
-        const result = await upsert.safe({
-          githubRepoId: repo.githubRepoId,
-          owner: repo.owner,
-          name: repo.name,
-          defaultBranch: repo.defaultBranch,
-          enabled: repo.enabled,
-          autoReview,
-          timeBudgetSeconds: repo.timeBudgetSeconds,
-        });
-        return result.ok;
-      },
+      setAutoReview: async (repoId, autoReview) => (await update.safe({ repoId, autoReview })).ok,
+      setReviewBudget: async (repoId, timeBudgetSeconds) => (await update.safe({ repoId, timeBudgetSeconds })).ok,
       sendFeedback: async (findingId, kind: FindingFeedback) => (await feedback.safe({ findingId, feedback: kind })).ok,
     }),
-    [repoState.status, repositories, reviews, watched, detail, upsert, feedback],
+    [repoState.status, repositories, reviews, watched, detail, update, feedback],
   );
 
   return (
@@ -140,6 +128,7 @@ function UnavailableReviewsData({ children }: { children: ReactNode }) {
       detailFor: () => null,
       watch: () => {},
       setAutoReview: async () => false,
+      setReviewBudget: async () => false,
       sendFeedback: async () => false,
     }),
     [],
@@ -169,6 +158,15 @@ function PreviewReviewsData({ children }: { children: ReactNode }) {
       reviews: [...state.reviews].sort((a, b) => b.startedAt - a.startedAt),
       detailFor: (reviewId) => state.details[reviewId] ?? null,
       watch: () => {},
+      setReviewBudget: async (repoId, timeBudgetSeconds) => {
+        setState((s) => ({
+          ...s,
+          repositories: s.repositories.map((r) =>
+            r.id === repoId ? { ...r, timeBudgetSeconds, updatedAt: Date.now() } : r,
+          ),
+        }));
+        return true;
+      },
       setAutoReview: async (repoId, autoReview) => {
         setState((s) => ({
           ...s,

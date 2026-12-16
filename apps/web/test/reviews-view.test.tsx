@@ -235,7 +235,13 @@ describe("repositories view", () => {
 
     const emberRow = screen.getByRole("row", { name: /freecorps\/ember/ });
     expect(emberRow.textContent).toContain("main");
-    expect(emberRow.textContent).toContain("300s");
+    const budget = screen.getByRole("combobox", { name: "Review budget for freecorps/ember" }) as HTMLSelectElement;
+    expect(budget.value).toBe("300");
+    fireEvent.change(budget, { target: { value: "600" } });
+    await waitFor(() => expect(budget.value).toBe("600"));
+    expect(
+      screen.getByRole("combobox", { name: "Review budget for freecorps/legacy-site" }).hasAttribute("disabled"),
+    ).toBe(true);
     expect(emberRow.textContent).toContain("Changes requested");
 
     fireEvent.click(screen.getByRole("button", { name: "Show reviews for freecorps/ember" }));

@@ -51,7 +51,7 @@ or degrade cleanly without losing completed work, and every stage transition str
 ```text
 prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts + build Context Packs)
   │
-  ├──► [parallel, bounded by 70% global time budget]
+  ├──► [parallel, bounded by 90% of the stage budget]
   │      ├── part 1..N:
   │      │     Turn 1 (thinking, hedged): prompt + context pack + lookup tools + submit_review
   │      │     If lookup tools requested -> execute lookups in parallel -> Turn 2 (submit_review only)
@@ -59,15 +59,20 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
   │      ├── whole-PR system pass (when parts >= 2)
   │      └── security pass
   │
-  ├──► [parallel as parts complete, bounded by 90% global time budget]
+  ├──► [after parts complete, parallel batches sharing one deadline]
   │      └── self-critique batches (grade each draft finding: proven | likely | unverified | dismissed)
   │
   └──► publish (dedupe, group repeated findings, compute verdict, post GitHub review + check-run, write trace to R2)
 ```
 
 ### Budget & Degradation Contract
-- Default global budget: `timeBudgetSeconds = 300` (configurable per repo).
-- Parts & side passes share a 70% deadline; self-critique runs up to 90%.
+- The Repositories view stores `timeBudgetSeconds` per repository. The default is 300 seconds per stage.
+- Each part, side pass and critique stage starts its clock on admission to the review lane. All model work shares
+  a cutoff of the repository budget plus ten minutes from enqueue. Preparation, queue delays and preceding stages
+  count against that grace period. Turns, retries and critique batches never restart the stage clock.
+- Parts and side passes get 90% of the stage budget. Each part reserves 30 seconds for fallback, leaving up to
+  four minutes of analysis by default. A thinking turn or side pass gets at most five minutes. Fallback calls
+  and critique batches get at most two minutes each. A stream idle for 25 seconds is aborted.
 - A thinking call that has not emitted a first stream event within `hedgeAfterSeconds` fires a hedged duplicate; first
   stream wins and the sibling is aborted via `AbortController`.
 - A part is **never** retried from scratch on deadline expiry; it falls back once to a fast non-thinking call so files

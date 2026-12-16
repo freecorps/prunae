@@ -438,8 +438,9 @@ describe("staged review workflow", () => {
     const { reviewId, github, llm } = await startReview({
       shard,
       diff: INVOICE_DIFF + LOCK_DIFF,
-      timeBudgetSeconds: 60,
-      runtime: { budget: { hedgeAfterSeconds: 0.15, minThinkingSeconds: 0.1, degradedCallSeconds: 2 } },
+      // Simulate admission six minutes after enqueue, beyond the old absolute deadline.
+      timeBudgetSeconds: 300,
+      runtime: { now: () => Date.now() + 360_000, budget: { hedgeAfterSeconds: 0.15 } },
       script: (call, signal) => {
         if (call.kind === "critique") return gradeAll(call);
         if (call.kind === "turn1" && call.nth === 1) return hang(signal); // the primary stalls: the hedge wins
@@ -524,6 +525,9 @@ describe("staged review workflow", () => {
       ],
     });
     expect(trace.parts[0].outcome).toMatchObject({ path: "one_turn", status: "completed" });
+    expect(trace.parts[0].outcome.calls[0].deadlineMs).toBeGreaterThan(180_000);
+    const critique = JSON.parse(await r2Text(`traces/staged-one-turn/${reviewId}/critique.json`));
+    expect(critique.outcome.batches[0].call.deadlineMs).toBe(120_000);
     expect(trace.parts[0].outcome.calls[0]).toMatchObject({ label: "part-0/turn1", ok: true, hedged: true, attempts: 2 });
 
     // One ledger row per call: the hedge's losing stream is not billed twice.
@@ -854,24 +858,45 @@ describe("review building blocks", () => {
     expect(parseSubmitReview({ findings: [] }, { source: "system_pass" })).toEqual({ ok: true, findings: [], warnings: [] });
   });
 
-  it("splits the global budget: 70% for parts, a per-turn thinking cap, a degraded reserve, and a degraded floor", () => {
-    const plan = planReviewBudget(0, resolveBudgetSettings({ timeBudgetSeconds: 300 }));
-    expect(plan).toMatchObject({
-      partsDeadlineAt: 210_000,
-      critiqueDeadlineAt: 270_000,
-      hardDeadlineAt: 300_000,
-      degradedCallMs: 30_000,
-      maxThinkingTurnMs: 60_000,
-    });
+  it("keeps active turns alive past three minutes and reserves a single bounded fallback", () => {
+    const plan = planReviewBudget(0, resolveBudgetSettings());
+    expect(plan).toMatchObject({ partsDeadlineAt: 270_000, critiqueDeadlineAt: 300_000, hardDeadlineAt: 300_000 });
     let now = 0;
-    const budget = new BudgetTracker(plan, () => now);
-    expect(budget.thinkingTurnMs()).toBe(60_000);
-    now = 140_000; // 70 s before parts deadline → 40 s after 30 s degraded reserve (below 60 s cap)
+    const budget = BudgetTracker.forStage(plan, () => now);
+    expect(budget.thinkingTurnMs()).toBe(240_000);
+    expect(budget.degradedCallMs()).toBe(120_000);
+    now = 200_000;
     expect(budget.thinkingTurnMs()).toBe(40_000);
-    now = 195_000; // 15 s before the parts deadline: no thinking turn, the degraded call still gets its 30 s floor
+    now = 255_000;
     expect(budget.thinkingTurnMs()).toBeNull();
     expect(budget.degradedCallMs()).toBe(30_000);
-    now = 269_500; // past the critique deadline minus 1 s: no degraded call either
+    now = 299_500;
     expect(budget.degradedCallMs()).toBeNull();
+  });
+
+  it("lets queued parts and critique start after a delay without extending the global cutoff on retries", () => {
+    const plan = planReviewBudget(0, resolveBudgetSettings());
+    let now = 360_000;
+    const part = BudgetTracker.forStage(plan, () => now);
+    expect(part.thinkingTurnMs()).toBe(240_000);
+    expect(part.sidePassMs()).toBe(270_000);
+    now += 120_000;
+    expect(part.thinkingTurnMs()).toBe(120_000);
+    expect(BudgetTracker.forStage(plan, () => now).critiqueRemainingMs()).toBe(300_000);
+    now = 900_001;
+    const late = BudgetTracker.forStage(plan, () => now);
+    expect(late.thinkingTurnMs()).toBeNull();
+    expect(late.sidePassMs()).toBeNull();
+    expect(late.degradedCallMs()).toBeNull();
+    expect(late.critiqueRemainingMs()).toBeLessThan(0);
+    expect(plan.startedAt).toBe(0);
+  });
+
+  it("bounds individual calls even with a longer repository budget", () => {
+    const plan = planReviewBudget(0, resolveBudgetSettings({ timeBudgetSeconds: 900 }));
+    const budget = BudgetTracker.forStage(plan, () => 0);
+    expect(budget.thinkingTurnMs()).toBe(300_000);
+    expect(budget.sidePassMs()).toBe(300_000);
+    expect(budget.degradedCallMs()).toBe(120_000);
   });
 });

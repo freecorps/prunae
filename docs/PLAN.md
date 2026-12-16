@@ -6,7 +6,7 @@ Prunae is FreeCorps' AI Pull Request reviewer, built from the ground up on **Emb
 
 1. **Evidence over noise.** Every finding must cite concrete code and survive a self-critique pass before being posted.
    Prefer zero comments over speculative nitpicks.
-2. **Bounded time & predictable cost.** Reviews run under a global time budget with deterministic context gathering,
+2. **Bounded time & predictable cost.** Review stages share a bounded queue allowance and run under per-repository time budgets with deterministic context gathering,
    at most two thinking calls per part, non-thinking degraded fallbacks (never silently skipping files), and streaming
    hedging against stalled gateways.
 3. **Never starve interactive chat.** LLM concurrency is governed per API key/endpoint via `@freecorps/ember-workpool`
@@ -50,7 +50,7 @@ operations:
     lookup tools → submit-only; degraded non-thinking fallback on timeout/parse error) + `whole-PR system pass` +
     `security pass` → parallel `self-critique` verification batches → grouping, deduplication, verdict, summary & GitHub
     check-run
-  - Global budget enforcement (70% parts / 90% critique), stage diagnostics (`hedged`, `degraded`, `stage_left_out`), and
+  - Stage deadlines with a shared cutoff for queued work, stage diagnostics (`hedged`, `degraded`, `stage_left_out`), and
     incremental follow-up reviews (only new commits since last reviewed SHA)
 - **Epic 5 — Interactive `@prunae` Chat, Thread Evidence & Learning Loop**
   - `@prunae` PR conversation & inline review-thread agent on `@freecorps/ember-agent` with deterministic repo lookup

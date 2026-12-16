@@ -93,19 +93,13 @@ export interface LiveReviewGet {
   findings: LiveFindingDoc[];
 }
 
-export interface RepoUpsertArgs {
-  githubRepoId: number;
-  owner: string;
-  name: string;
-  defaultBranch: string;
-  enabled: boolean;
-  autoReview: boolean;
-  timeBudgetSeconds?: number;
-}
-
 export const LIVE_REFS = {
   reposList: makeFunctionReference<"query", Record<string, never>, LiveRepositoryDoc[]>("repos:list"),
-  reposUpsert: makeFunctionReference<"mutation", RepoUpsertArgs, string>("repos:upsert"),
+  updateReviewSettings: makeFunctionReference<
+    "mutation",
+    { repoId: string; autoReview?: boolean; timeBudgetSeconds?: number },
+    null
+  >("repos:updateReviewSettings"),
   reviewsListByRepo: makeFunctionReference<"query", { repoId: string }, LiveReviewDoc[]>("reviews:listByRepo"),
   reviewsGet: makeFunctionReference<"query", { reviewId: string }, LiveReviewGet | null>("reviews:get"),
   /** Finding feedback (accept / dismiss). Lands with the learned-rules loop; until then the call fails loudly. */
@@ -192,6 +186,7 @@ export interface ReviewsDataValue {
   detailFor: (reviewId: string) => ReviewDetail | null | undefined;
   /** Subscribes to one review's parts and findings (master-detail keeps a single one watched). */
   watch: (reviewId: string | null) => void;
+  setReviewBudget: (repoId: string, timeBudgetSeconds: number) => Promise<boolean>;
   setAutoReview: (repoId: string, autoReview: boolean) => Promise<boolean>;
   sendFeedback: (findingId: string, feedback: FindingFeedback) => Promise<boolean>;
 }

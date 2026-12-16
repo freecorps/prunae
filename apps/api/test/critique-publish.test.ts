@@ -636,7 +636,7 @@ describe("critique → publish workflow", () => {
         if (call.kind === "turn1") return submit([slow, weak, graded]);
         if (call.kind === "critique") {
           if (call.user.includes(graded.title)) return grades(call.user, () => "likely");
-          return hang(signal); // runs into the critique deadline (90% of 4 s)
+          return hang(signal); // runs into the critique deadline (4 s)
         }
         throw new Error(`unexpected ${call.kind}`);
       },

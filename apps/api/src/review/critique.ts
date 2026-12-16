@@ -3,7 +3,7 @@
  *
  * ```text
  * drafts ──► batches of `batchSize` (default 6), all in parallel, each one call bounded by the critique deadline
- *            (90% of the review budget): finding + numbered diff hunk + head-side excerpt + Turn 1 lookup results
+ *            (shared across batches): finding + numbered diff hunk + head-side excerpt + Turn 1 lookup results
  *        ──► submit_grades { id, grade: proven | likely | unverified | dismissed, reason }
  *        ──► policy: drop dismissed; keep proven; keep likely ≥ minConfidence; keep unverified only ≥ highConfidence
  * ```
@@ -342,7 +342,7 @@ export function keepAfterCritique(confidence: number, grade: CritiqueGrade | und
 // ---------------------------------------------------------------------------------------------------------------
 
 export const DEFAULT_CRITIQUE_MAX_OUTPUT_TOKENS = 4_096;
-export const DEFAULT_CRITIQUE_BATCH_CAP_MS = 45_000;
+export const DEFAULT_CRITIQUE_BATCH_CAP_MS = 120_000;
 export const DEFAULT_CRITIQUE_IDLE_TIMEOUT_MS = 25_000;
 
 export interface CritiqueDeps {

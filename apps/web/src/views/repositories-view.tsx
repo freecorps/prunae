@@ -108,7 +108,7 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
       <div className="flex items-end justify-between gap-4">
         <ViewHeader
           title="Repositories"
-          description="Repositories the GitHub App can see, and how Prunae reviews each one."
+          description="Choose the time budget for each review stage. Changes apply to future reviews."
         />
         <div className="mb-0.5 flex shrink-0 items-center gap-3">
           <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
@@ -188,7 +188,7 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
                       </span>
                     </TableCell>
                     <TableCell className="text-right font-mono text-[12px] tabular-nums">
-                      {repo.timeBudgetSeconds}s
+                      <ReviewBudget repo={repo} />
                     </TableCell>
                     <TableCell>
                       {latest ? (
@@ -234,5 +234,35 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
         </Table>
       </div>
     </div>
+  );
+}
+
+function ReviewBudget({ repo }: { repo: RepositoryRow }) {
+  const { setReviewBudget } = useReviewsData();
+  const [saving, setSaving] = useState(false);
+  const options = [...new Set([120, 300, 600, 900, repo.timeBudgetSeconds])].sort((a, b) => a - b);
+  const change = async (seconds: number) => {
+    setSaving(true);
+    try {
+      if (!(await setReviewBudget(repo.id, seconds)))
+        toast.error(`Couldn't save the review budget for ${repo.fullName}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <select
+      className="h-7 rounded-md border border-border bg-background px-1.5 font-mono text-xs tabular-nums outline-none hover:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+      aria-label={`Review budget for ${repo.fullName}`}
+      value={repo.timeBudgetSeconds}
+      disabled={!repo.enabled || saving}
+      onChange={(event) => void change(Number(event.target.value))}
+    >
+      {options.map((seconds) => (
+        <option key={seconds} value={seconds}>
+          {seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds}s`}
+        </option>
+      ))}
+    </select>
   );
 }

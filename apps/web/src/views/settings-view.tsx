@@ -16,11 +16,8 @@ import { ViewHeader } from "./placeholder-view";
  * ----------------------------------------------------------------------------------------------------------------- */
 
 const SETTINGS_STORAGE_PREFIX = "prunae-workspace-settings:";
-const BUDGETS = [120, 300, 600, 900] as const;
-type Budget = (typeof BUDGETS)[number];
 
 interface WorkspaceDefaults {
-  budgetSeconds: Budget;
   autoReviewNewRepos: boolean;
   reviewDrafts: boolean;
   incrementalFollowUps: boolean;
@@ -28,7 +25,6 @@ interface WorkspaceDefaults {
 }
 
 const DEFAULTS: WorkspaceDefaults = {
-  budgetSeconds: 300,
   autoReviewNewRepos: true,
   reviewDrafts: false,
   incrementalFollowUps: true,
@@ -41,9 +37,6 @@ function readDefaults(orgKey: string): WorkspaceDefaults {
     if (!raw) return DEFAULTS;
     const parsed = JSON.parse(raw) as Partial<WorkspaceDefaults>;
     return {
-      budgetSeconds: BUDGETS.includes(parsed.budgetSeconds as Budget)
-        ? (parsed.budgetSeconds as Budget)
-        : DEFAULTS.budgetSeconds,
       autoReviewNewRepos: parsed.autoReviewNewRepos ?? DEFAULTS.autoReviewNewRepos,
       reviewDrafts: parsed.reviewDrafts ?? DEFAULTS.reviewDrafts,
       incrementalFollowUps: parsed.incrementalFollowUps ?? DEFAULTS.incrementalFollowUps,
@@ -63,7 +56,7 @@ function writeDefaults(orgKey: string, value: WorkspaceDefaults | null): void {
   }
 }
 
-const TOGGLES: readonly { key: Exclude<keyof WorkspaceDefaults, "budgetSeconds">; label: string; hint: string }[] = [
+const TOGGLES: readonly { key: keyof WorkspaceDefaults; label: string; hint: string }[] = [
   {
     key: "autoReviewNewRepos",
     label: "Auto-review new repositories",
@@ -163,26 +156,9 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
             title="Review defaults"
             aside={<span className="text-[11px] text-muted-foreground">Saved in this browser</span>}
           >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-              <div>
-                <p className="text-[13px]">Review time budget</p>
-                <p className="text-[12px] text-muted-foreground">
-                  Wall-clock budget per review: parts get 70%, critique ends by 90%.
-                </p>
-              </div>
-              <SegmentedControl
-                label="Default review budget"
-                variant="track"
-                layoutId="settings-budget"
-                value={String(defaults.budgetSeconds)}
-                onChange={(value) => save({ budgetSeconds: Number(value) as Budget })}
-                options={BUDGETS.map((b) => ({
-                  id: String(b),
-                  label: <span className="font-mono tabular-nums">{b}s</span>,
-                  name: `${b} seconds`,
-                }))}
-              />
-            </div>
+            <p className="border-b border-border pb-3 text-[12px] text-muted-foreground">
+              Set the review time budget for each project in Repositories.
+            </p>
             <ul className="m-0 list-none divide-y divide-border p-0">
               {TOGGLES.map((toggle) => (
                 <li key={toggle.key} className="flex items-center justify-between gap-4 py-3 last:pb-0">
@@ -206,7 +182,7 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
             <ul className="m-0 list-none divide-y divide-border p-0">
               <DangerRow
                 title="Reset review defaults"
-                hint="Restores the 300s budget and default review behavior for this workspace."
+                hint="Restores the review preferences saved in this browser."
                 action={
                   <Button
                     type="button"

@@ -152,6 +152,18 @@ describe("org-scoped RPCs route by the caller's org claim", () => {
     expect((await rows(ALPHA, "repositories")).filter((r) => r.githubRepoId === 91_999)).toEqual([]);
   });
 
+  it("persists a tenant's review budget independently of the auto-review toggle", async () => {
+    const patch = (data: Record<string, unknown>, shard = ALPHA) =>
+      rpc("mutation", "repos:updateReviewSettings", { repoId: alpha.repoId, ...data }, ALPHA_MEMBER, shard);
+    expect((await patch({ timeBudgetSeconds: 600 }, BETA)).body.ok).toBe(false);
+    expect((await patch({ timeBudgetSeconds: 600 })).body.ok).toBe(true);
+    expect((await patch({ autoReview: false })).body.ok).toBe(true);
+    for (const timeBudgetSeconds of [0, 1.5, 901]) expect((await patch({ timeBudgetSeconds })).body.ok).toBe(false);
+    const repo = (await rpc("query", "repos:list", {}, ALPHA_MEMBER)).body.value.find((r: any) => r._id === alpha.repoId);
+    expect(repo).toMatchObject({ timeBudgetSeconds: 600, autoReview: false, enabled: true });
+    await patch({ timeBudgetSeconds: 300, autoReview: true });
+  });
+
   it("rejects a signed-in user without an active organization", async () => {
     for (const [kind, fn, args] of [
       ["query", "repos:list", {}],

@@ -7,10 +7,10 @@
  *            reviewParts rows; check run `in_progress`
  *            follow-up round (synchronize after a completed review): `priorHeadSha...headSha` only when the last
  *            reviewed head is an ancestor of the new one, else the full PR diff (`incrementalFallback`)
- * reviewing  Promise.all([part 0..N-1, system_pass (N ≥ 2), security_pass (N ≥ 2)])   ≤ 70% of the budget
+ * reviewing  Promise.all([part 0..N-1, system_pass (N ≥ 2), security_pass (N ≥ 2)])   ≤ 90% of the stage budget
  *            each part: Turn 1 → (lookups → Turn 2) → else exactly one degraded call; drafts + metrics persisted
  *            finalizeReviewing: file counts, diagnostics (stage_left_out), full trace → R2 (r2TraceKey)
- * critiquing critique: drafts + diff hunk + head excerpt + Turn 1 lookups → parallel batches of 6 (≤ 90% of the budget)
+ * critiquing critique: drafts + diff hunk + head excerpt + Turn 1 lookups → parallel batches of 6 (shared deadline)
  *            → critiqueGrade per draft; dismissed / low-confidence drafts → `dismissed`; ungraded drafts withheld
  * publishing publish: drop repeats of still-open earlier findings → dedupe → group (Also at) → map onto the diff
  *            → cap inline comments → verdict (+ carried-forward findings) → blast-radius diagram
@@ -64,7 +64,7 @@ import { streamLlm } from "../src/llm/client.ts";
 import { LlmError } from "../src/llm/errors.ts";
 import type { LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { ReasoningLevel } from "../src/llm/types.ts";
-import { BudgetTracker, planReviewBudget, resolveBudgetSettings, type ReviewBudgetPlan } from "../src/review/budget.ts";
+import { BudgetTracker, planReviewBudget, resolveBudgetSettings, STAGE_WAIT_GRACE_MS, type ReviewBudgetPlan } from "../src/review/budget.ts";
 import {
   hunkExcerpt,
   replacementLine,
@@ -851,7 +851,7 @@ export const reviewPart = internalAction({
           { ...input, pr: record.pr, allowedPaths: new Set(record.reviewedPaths) },
           {
             complete: completer(ctx, models.endpoint, reviewId),
-            budget: new BudgetTracker(plan, now),
+            budget: BudgetTracker.forStage(plan, now),
             models: { review: models.review, degraded: models.degraded },
             ...(models.reviewReasoning !== undefined ? { reasoningEffort: models.reviewReasoning } : {}),
             lookups: (calls) =>
@@ -942,7 +942,7 @@ export const sidePass = internalAction({
         { kind, pr: record.pr, material: input.material, allowedPaths: new Set(record.reviewedPaths) },
         {
           complete: completer(ctx, models.endpoint, reviewId),
-          budget: new BudgetTracker(plan, now),
+          budget: BudgetTracker.forStage(plan, now),
           models: { review: models.review, degraded: models.degraded },
           ...(models.reviewReasoning !== undefined ? { reasoningEffort: models.reviewReasoning } : {}),
           ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
@@ -1132,7 +1132,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const bucket = bucketOf(ctx);
   const models = requireModels(context);
   const record = await loadPrepareRecord(ctx, bucket, reviewId);
-  const budget = new BudgetTracker(plan, now);
+  const budget = BudgetTracker.forStage(plan, now);
   const diffFiles = filesByPath(await readDiffFiles(bucket, context.review.r2DiffKey));
 
   // Only exact replacements of a previously reported line in a directly comparable delta are eligible.
@@ -1759,9 +1759,6 @@ export const cancelStage = internalMutation({
   args: { workId: v.string() },
   handler: (ctx, { workId }) => cancelLaneItem(ctx, workId),
 });
-
-/** Beyond the review's own budget, how long a stage may wait for a review-lane slot before the workflow gives up on it. */
-const STAGE_WAIT_GRACE_MS = 10 * 60_000;
 
 /**
  * Runs one LLM stage on the review lane and returns its action's result: enqueue (a mutation step), then wait for the
