@@ -203,6 +203,10 @@ export default defineSchema({
       githubReviewId: v.optional(v.number()),
       githubCheckRunId: v.optional(v.number()),
       r2DiffKey: v.optional(v.string()),
+      mergeCommitSha: v.optional(v.string()),
+      correction: v.optional(v.object({ sha: v.string(), kind: v.union(v.literal("revert"), v.literal("fix")) })),
+      correctionPending: v.optional(v.boolean()),
+      correctionFixture: v.optional(v.id("backtestFixtures")),
       r2TraceKey: v.optional(v.string()),
       filesChanged: v.number(),
       filesReviewed: v.number(),
@@ -229,6 +233,8 @@ export default defineSchema({
     })
       .index("by_repo_pr", ["repoId", "prNumber"])
       .index("by_repo_sha", ["repoId", "headSha"])
+      .index("by_merge", ["repoId", "mergeCommitSha"])
+      .index("by_correction", ["correctionPending"])
       .index("by_status", ["status"])
       .index("by_started", ["startedAt"]),
 

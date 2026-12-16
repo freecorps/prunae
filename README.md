@@ -46,6 +46,20 @@ bun run dev:web      # Vite+ dashboard with same-origin proxy to apps/api
 - **MCP Endpoint:** `POST https://prunae.dev/mcp` (JSON-RPC 2.0, Bearer JWT)
 - **README Status Badge:** `https://prunae.dev/badges/<owner>/<repo>.svg`
 
+## Reviewing on GitHub
+
+`prunae/review` fails while a published finding remains open, including one carried from an earlier round. A complete clean review succeeds. Incomplete reviews without findings and canceled runs stay neutral. Making this check required also blocks merges on low-severity findings. Repository policies use a separate `prunae/checks` gate. Approval also depends on the current revision and required checks.
+
+Use `@prunae review-rest` to retry missing files on the same revision. When the remaining scope cannot be established, Prunae requests the full diff. Use `@prunae review` for a fresh review.
+
+## Quality Lab
+
+Single call is the default comparison mode. Staged replay runs review parts, applicable side passes, criticism and publication planning without writing to GitHub. It can only consult the archived snapshot subset. Each staged arm stops starting calls at 12 calls or US$1 estimated per fixture, whichever comes first. A call can exceed the estimate. Failed attempts contribute known cost but do not count toward paired accuracy.
+
+Merged PRs targeting the default branch can nominate a past review by including a standalone `Fixes: <40-character merge SHA>`, `Hotfix: <SHA>` or `This reverts commit <SHA>.` in their body. Subscribe the GitHub App to **Push** to also recognize those lines in default-branch commits. The collector checks the last 100 commits of a delivery and accepts up to 10 links. Only full reviews of the exact merged head recorded since rollout qualify.
+
+The org-scoped `quality:listCorrections` query lists pending candidates. Check the two commits before calling `quality:archiveCorrection` with `reviewId` and a nonempty `groundTruth` array of confirmed findings (path, added line, title). Use `quality:dismissCorrection` with `reviewId` for unrelated or operational rollbacks. Candidates alone never affect scores, rules or default backtests.
+
 ## License
 
 [MIT](LICENSE) — Copyright (c) 2026 FreeCorps.

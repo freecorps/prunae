@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { DEGRADED_SYSTEM_PROMPT, SYSTEM_PASS_PROMPT, SECURITY_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime } from "../src/review/runtime.ts";
+import { signGitHubPayload } from "../src/github/signature.ts";
+import { correctionLink } from "../src/quality/corrections.ts";
 import { setQualityRuntime } from "../src/quality/backtest.ts";
 import { PEER_RULE_DRAFT_SYSTEM_PROMPT } from "../src/quality/peerRecall.ts";
 
@@ -45,10 +47,14 @@ async function run(fn: string, args: unknown, shard: string): Promise<any> {
 }
 
 /** Runs a public, org-routed function through the admin API as a member of `shard`'s organization (`org` claim). */
-async function runAsMember(fn: string, args: unknown, shard: string): Promise<any> {
+async function memberResponse(fn: string, args: unknown, shard: string): Promise<any> {
   const as = { subject: "heitor", claims: { org: shard.replace(/^org:/, "") } };
   const res = await SELF.fetch(`${BASE}/api/_ember/run`, { method: "POST", headers: ADMIN, body: JSON.stringify({ fn, args, shard, as }) });
-  const body = (await res.json()) as any;
+  return res.json();
+}
+
+async function runAsMember(fn: string, args: unknown, shard: string): Promise<any> {
+  const body = await memberResponse(fn, args, shard);
   expect(body.ok, JSON.stringify(body)).toBe(true);
   return body.value;
 }
@@ -170,10 +176,11 @@ async function setupOrg(shard: string, githubRepoId = 4242) {
   return { repoId: repoId as string, endpointId: endpointId as string };
 }
 
-async function seedReview(shard: string, repoId: string, prNumber: number, findings: Record<string, unknown>[]) {
+async function seedReview(shard: string, repoId: string, prNumber: number, findings: Record<string, unknown>[], diffKey?: string) {
   const reviewId = await insert(shard, "reviews", {
     repoId,
     prNumber,
+    ...(diffKey ? { diffMode: "full", r2DiffKey: diffKey } : {}),
     prTitle: "Billing changes",
     prAuthor: "octo",
     baseSha: BASE_SHA,
@@ -421,6 +428,73 @@ describe("paired A/B backtests", () => {
   async function archive(shard: string, input: Record<string, unknown>) {
     return runAsMember("quality:archiveFixture", input, shard);
   }
+
+  it("routes signed default-branch pushes and merged PR bodies to the original review", async () => {
+    const org = "replaywebhook";
+    const shard = "org:" + org;
+    const repository = { id: 7400, full_name: org + "/app", default_branch: "main" };
+    const installation = { id: 7401, account: { login: org, type: "Organization", id: 7402 } };
+    async function webhook(event: string, extra: object) {
+      const body = JSON.stringify({ repository, installation, sender: { login: "octo" }, ...extra });
+      const result = await SELF.fetch(BASE + "/webhooks/github", { method: "POST", headers: {
+        "content-type": "application/json", "x-github-event": event, "x-github-delivery": crypto.randomUUID(),
+        "x-hub-signature-256": await signGitHubPayload("whsec_test_prunae", body),
+      }, body });
+      expect(result.status).toBe(202);
+      return (await result.json() as { dispatch: unknown }).dispatch;
+    }
+    await webhook("installation", { action: "created", repositories: [repository] });
+    const [repo] = await rows(shard, "repositories");
+    const merge = async (number: number, sha: string, body = "") => webhook("pull_request", {
+      action: "closed", pull_request: { number, merged: true, body, user: { login: "octo" }, merge_commit_sha: sha,
+        base: { ref: "main", sha: BASE_SHA }, head: { sha: HEAD } },
+    });
+    const a = "a".repeat(40), b = "b".repeat(40), c = "c".repeat(40);
+    await seedReview(shard, repo._id, 101, [], "diff-a");
+    await seedReview(shard, repo._id, 102, [], "diff-b");
+    await merge(101, a);
+    await merge(102, b, "Fixes: " + a);
+    const commits = [{ id: c, message: "This reverts commit " + b + "." }];
+    expect(await webhook("push", { ref: "refs/heads/topic", commits })).toMatchObject({ kind: "ignored" });
+    expect(await webhook("push", { ref: "refs/heads/main", commits })).toMatchObject({ kind: "corrections", recorded: 1 });
+    const candidates = await ok("query", "quality:listCorrections", {}, shard);
+    expect(candidates.map((x: any) => x.correction.kind).sort()).toEqual(["fix", "revert"]);
+  });
+
+  it("nominates explicit same-repository corrections once and requires a label before replay", async () => {
+    const shard = newShard("revert");
+    const { repoId } = await setupOrg(shard, 7300);
+    const key = "diffs/" + shard + "/invoice.diff";
+    await env.EMBER_FILES.put(key, INVOICE_DIFF);
+    const { reviewId } = await seedReview(shard, repoId, 9, [], key);
+    const merge = "b".repeat(40);
+    const sha = "c".repeat(40);
+    const link = correctionLink("Revert billing\n\nThis reverts commit " + merge + ".", sha);
+    expect(link).toEqual({ original: merge, kind: "revert", sha });
+    expect(correctionLink("Fixes: " + merge, sha)?.kind).toBe("fix");
+    expect(correctionLink("fix billing " + merge, sha)).toBeNull();
+    expect(correctionLink("Fixes: deadbee", sha)).toBeNull();
+    expect(correctionLink("Fixes: " + sha, sha)).toBeNull();
+    await run("quality:schedulePeerRecall", { githubRepoId: 7300, prNumber: 9, headSha: HEAD, mergeCommitSha: merge, delayMs: 0 }, shard);
+    const record = (githubRepoId: number) => run("quality:recordCorrections", { githubRepoId, links: [link] }, shard);
+    expect(await record(7301)).toBe(0);
+    expect(await record(7300)).toBe(1);
+    expect(await record(7300)).toBe(0);
+    const pending = () => ok("query", "quality:listCorrections", {}, shard);
+    expect(await pending()).toMatchObject([{ reviewId, mergeCommitSha: merge, correction: { sha, kind: "revert" } }]);
+    expect(await rows(shard, "backtestFixtures")).toHaveLength(0);
+    expect(await rows(shard, "learnedRules")).toHaveLength(0);
+    const label = { path: rounding.path, line: 5, title: rounding.title };
+    const archive = () => memberResponse("quality:archiveCorrection", { reviewId, groundTruth: [label] }, shard);
+    const attempts = await Promise.all([archive(), archive()]);
+    expect(attempts.filter(r => r.ok)).toHaveLength(1);
+    const saved = attempts.find(r => r.ok).value;
+    const objects = await env.EMBER_FILES.list({ prefix: "fixtures/" + shard.slice(4) + "/" });
+    expect(objects.objects.map(o => o.key)).toEqual([saved.r2Key]);
+    expect(await r2Json(saved.r2Key)).toMatchObject({ diff: INVOICE_DIFF, headSha: HEAD, groundTruth: [label] });
+    expect(await pending()).toEqual([]);
+    expect(await record(7300)).toBe(0);
+  });
 
   it("runs both submit-only side passes on a multipart replay and bounds UTF-8 context", async () => {
     const shard = newShard("multipart");
