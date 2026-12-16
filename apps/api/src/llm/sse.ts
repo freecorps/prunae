@@ -3,7 +3,7 @@
  * streams into one `LlmCompletion`.
  */
 import { classifyStreamError, LlmError, parseError } from "./errors.ts";
-import { recoverDsmlToolCalls, streamableLength } from "./textToolCalls.ts";
+import { recoverDsmlToolCalls, streamableLength, stripDsmlCalls } from "./textToolCalls.ts";
 import type { LlmCompletion, LlmFinishReason, LlmStreamDelta, LlmToolCall, TokenUsage } from "./types.ts";
 
 export interface SseEvent {
@@ -310,11 +310,15 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
     }
   }
 
-  /** After recovery, streams the prose that followed the markup so live text ends where the final text does. */
-  private streamRecoveredTail(finalText: string): void {
-    const sent = this.text.slice(0, this.streamed);
-    if (!this.holding || !finalText.startsWith(sent) || finalText.length <= sent.length) return;
-    this.onDelta?.({ type: "text", text: finalText.slice(sent.length) });
+  /**
+   * After recovery, streams the prose that followed the markup. The unsent tail starts at or before the first tag, so it
+   * holds every recovered block; live text then differs from the final text only by surrounding whitespace.
+   */
+  private streamRecoveredTail(): void {
+    if (!this.holding) return;
+    const tail = stripDsmlCalls(this.text.slice(this.streamed)).trimEnd();
+    if (tail.trim() !== "") this.onDelta?.({ type: "text", text: tail });
+    this.streamed = this.text.length;
   }
 
   finish(): LlmCompletion {
@@ -326,7 +330,7 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
     const recovered = toolCalls.length === 0 ? recoverDsmlToolCalls(text) : null;
     if (recovered) {
       ({ toolCalls, text } = recovered);
-      this.streamRecoveredTail(text);
+      this.streamRecoveredTail();
     }
     let finishReason = mapOpenAiFinish(this.rawFinish ?? "stop");
     // Several compatible providers report "stop" even when the turn ends in tool calls.

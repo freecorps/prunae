@@ -79,7 +79,10 @@ export function recoverDsmlToolCalls(text: string): RecoveredToolCalls | null {
     toolCalls.push({ id: `dsml_${toolCalls.length}`, name: name.trim(), arguments: JSON.stringify(args) });
   }
   if (!toolCalls.length) return null;
-  // A wrapper whose closing tag never arrived must not leave markup behind.
-  const rest = text.replace(BLOCK, "").replace(INVOKE, "").replace(WRAPPER, "").trim();
-  return { toolCalls, text: rest };
+  return { toolCalls, text: stripDsmlCalls(text).trim() };
+}
+
+/** `text` without its complete DSML calls; a wrapper whose closing tag never arrived must not leave markup behind. */
+export function stripDsmlCalls(text: string): string {
+  return text.replace(BLOCK, "").replace(INVOKE, "").replace(WRAPPER, "");
 }

@@ -705,6 +705,24 @@ describe("DSML tool-call recovery", () => {
     expect(deltas.map((d) => (d.type === "text" ? d.text : "")).join("")).toBe(result.text);
   });
 
+  it("streams the recovered tail even when the final text trims leading whitespace", async () => {
+    const block = '<｜DSML｜invoke name="read_file">\n<｜DSML｜parameter name="path" string="true">a.ts</｜DSML｜parameter>\n</｜DSML｜invoke>';
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { content: "\n  Before. " + block + " After." } }] }),
+          data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    const live = deltas.map((d) => (d.type === "text" ? d.text : "")).join("");
+    expect(result.text).toBe("Before.  After.");
+    expect(live).not.toMatch(/DSML/);
+    expect(live.trim()).toBe(result.text);
+  });
+
   it("drops a wrapper whose closing tag never arrived and never coerces untyped prose", () => {
     const text = '<｜DSML｜function_calls>\n<｜DSML｜invoke name="submit_verdict">\n<｜DSML｜parameter name="verdict">fixed</｜DSML｜parameter>\n<｜DSML｜parameter name="explanation">true</｜DSML｜parameter>\n<｜DSML｜parameter name="line">12</｜DSML｜parameter>\n</｜DSML｜invoke>';
     const recovered = recoverDsmlToolCalls(text)!;
