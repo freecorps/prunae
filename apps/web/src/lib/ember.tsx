@@ -1,0 +1,405 @@
+import { EmberClient } from "@freecorps/ember-client";
+import { EmberProvider } from "@freecorps/ember-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  PREVIEW_SESSION,
+  SessionContext,
+  type AuthResult,
+  type AuthStatus,
+  type BackendStatus,
+  type EmailCredentials,
+  type PrunaeOrg,
+  type PrunaeSession,
+  type PrunaeUser,
+  type SessionContextValue,
+  type SignUpInput,
+} from "./session";
+
+const ACTIVE_ORG_KEY = "prunae-active-org";
+const PREVIEW_KEY = "prunae-preview";
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Small, dependency-free Better Auth client (same origin, cookie session)
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+type Fetch = typeof fetch;
+
+class BackendUnavailableError extends Error {}
+
+function storage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readStored(key: string): string | null {
+  try {
+    return storage()?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key: string, value: string | null): void {
+  try {
+    if (value === null) storage()?.removeItem(key);
+    else storage()?.setItem(key, value);
+  } catch {
+    // Storage is a convenience here, never a requirement.
+  }
+}
+
+function resolveBaseUrl(explicit?: string): string {
+  if (explicit) return explicit.replace(/\/+$/, "");
+  if (typeof window === "undefined") return "";
+  const origin = window.location?.origin;
+  return origin && origin !== "null" ? origin : "";
+}
+
+async function readJson(res: Response): Promise<unknown> {
+  const text = await res.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    // An HTML page (a static host or the Vite dev server without a proxy target) means no API is attached.
+    throw new BackendUnavailableError("The auth endpoint did not answer with JSON");
+  }
+}
+
+function errorMessage(body: unknown, fallback: string): string {
+  if (body && typeof body === "object") {
+    const record = body as Record<string, unknown>;
+    if (typeof record.message === "string" && record.message) return record.message;
+    if (typeof record.error === "string" && record.error) return record.error;
+  }
+  return fallback;
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined;
+}
+
+function toUser(raw: unknown): PrunaeUser | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const id = asString(r.id);
+  const email = asString(r.email);
+  if (!id || !email) return null;
+  return { id, email, name: asString(r.name) ?? email.split("@")[0] ?? email, image: asString(r.image) ?? null };
+}
+
+function toOrg(raw: unknown): PrunaeOrg | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const id = asString(r.id);
+  if (!id) return null;
+  const slug = asString(r.slug) ?? id;
+  return {
+    id,
+    slug,
+    name: asString(r.name) ?? slug,
+    shard: `org:${slug}`,
+    ...(asString(r.role) ? { role: asString(r.role) } : {}),
+  };
+}
+
+function personalOrg(user: PrunaeUser): PrunaeOrg {
+  return { id: `personal_${user.id}`, slug: "personal", name: "Personal", shard: `org:${user.id}`, role: "owner" };
+}
+
+interface AuthApi {
+  getSession(): Promise<PrunaeSession | null>;
+  signInEmail(input: EmailCredentials): Promise<AuthResult>;
+  signUpEmail(input: SignUpInput): Promise<AuthResult>;
+  signInSocial(provider: "github"): Promise<{ url: string } | { error: string }>;
+  signOut(): Promise<void>;
+  setActiveOrganization(orgId: string): Promise<void>;
+  token(): Promise<string | null>;
+}
+
+function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
+  const url = (path: string) => `${baseUrl}/api/auth${path}`;
+
+  const request = async (path: string, init?: { method?: "GET" | "POST"; body?: unknown }): Promise<Response> => {
+    try {
+      return await fetchImpl(url(path), {
+        method: init?.method ?? "GET",
+        credentials: "include",
+        headers:
+          init?.body === undefined
+            ? { accept: "application/json" }
+            : { "content-type": "application/json", accept: "application/json" },
+        ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      });
+    } catch {
+      throw new BackendUnavailableError("The Prunae API could not be reached");
+    }
+  };
+
+  const mutate = async (path: string, body: unknown, fallback: string): Promise<AuthResult> => {
+    try {
+      const res = await request(path, { method: "POST", body });
+      const json = await readJson(res);
+      if (!res.ok) return { ok: false, error: errorMessage(json, fallback) };
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof BackendUnavailableError) {
+        return { ok: false, error: "Can't reach the Prunae API. Check your connection or open the preview workspace." };
+      }
+      return { ok: false, error: fallback };
+    }
+  };
+
+  const listOrgs = async (user: PrunaeUser): Promise<PrunaeOrg[]> => {
+    try {
+      const res = await request("/organization/list");
+      if (!res.ok) return [personalOrg(user)];
+      const json = await readJson(res);
+      const orgs = Array.isArray(json) ? json.map(toOrg).filter((o): o is PrunaeOrg => o !== null) : [];
+      return orgs.length > 0 ? orgs : [personalOrg(user)];
+    } catch {
+      return [personalOrg(user)];
+    }
+  };
+
+  return {
+    async getSession() {
+      const res = await request("/get-session");
+      if (res.status === 404 || res.status >= 500) throw new BackendUnavailableError(`get-session: ${res.status}`);
+      const json = await readJson(res);
+      if (!res.ok || !json || typeof json !== "object") return null;
+      const body = json as { user?: unknown; session?: { activeOrganizationId?: unknown } };
+      const user = toUser(body.user);
+      if (!user) return null;
+      const orgs = await listOrgs(user);
+      return { mode: "live", user, orgs, activeOrgId: asString(body.session?.activeOrganizationId) ?? null };
+    },
+    signInEmail: (input) =>
+      mutate(
+        "/sign-in/email",
+        { email: input.email, password: input.password, rememberMe: true },
+        "Invalid email or password.",
+      ),
+    signUpEmail: (input) =>
+      mutate(
+        "/sign-up/email",
+        { name: input.name, email: input.email, password: input.password },
+        "Could not create the account.",
+      ),
+    async signInSocial(provider) {
+      try {
+        const callbackURL = typeof window === "undefined" ? "/" : window.location.href;
+        const res = await request("/sign-in/social", { method: "POST", body: { provider, callbackURL } });
+        const json = await readJson(res);
+        const redirect = json && typeof json === "object" ? asString((json as Record<string, unknown>).url) : undefined;
+        if (!res.ok || !redirect)
+          return { error: errorMessage(json, "GitHub sign-in is not enabled on this server yet.") };
+        return { url: redirect };
+      } catch {
+        return { error: "GitHub sign-in needs the Prunae API. Open the preview workspace to look around." };
+      }
+    },
+    async signOut() {
+      try {
+        await request("/sign-out", { method: "POST", body: {} });
+      } catch {
+        // Signing out locally is what matters; a dead backend has no session to end.
+      }
+    },
+    async setActiveOrganization(orgId) {
+      try {
+        await request("/organization/set-active", { method: "POST", body: { organizationId: orgId } });
+      } catch {
+        // Older servers without the organization plugin: the selection still applies client-side.
+      }
+    },
+    async token() {
+      try {
+        const res = await request("/token");
+        if (!res.ok) return null;
+        const json = await readJson(res);
+        return json && typeof json === "object" ? (asString((json as Record<string, unknown>).token) ?? null) : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Ember client (same origin)
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+const clients = new Map<string, EmberClient>();
+
+/**
+ * One client per origin for the page's lifetime (StrictMode mounts twice; closing on unmount would hand the second
+ * mount a dead client). Nothing connects until a query subscribes. Skipped under Vitest/happy-dom and without a
+ * WebSocket implementation.
+ */
+function browserEmberClient(baseUrl: string): EmberClient | null {
+  if (!baseUrl || typeof window === "undefined" || typeof window.WebSocket !== "function") return null;
+  if (import.meta.env.MODE === "test" || navigator.userAgent.includes("HappyDOM")) return null;
+  const cached = clients.get(baseUrl);
+  if (cached) return cached;
+  try {
+    const client = new EmberClient({ url: baseUrl, defaultShard: "global:main" });
+    clients.set(baseUrl, client);
+    return client;
+  } catch {
+    return null;
+  }
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Provider
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+export interface PrunaeEmberProviderProps {
+  children: ReactNode;
+  /** API origin. Defaults to `window.location.origin` (Prunae's web app and API are always same-origin). */
+  baseUrl?: string;
+  /** Injected `fetch` (tests). */
+  fetch?: Fetch;
+  /** Skip the session probe and start from this session (`null`: signed out). */
+  initialSession?: PrunaeSession | null;
+  /** Ember client override; `null` runs without one. */
+  client?: EmberClient | null;
+  /** Allow the local preview workspace. Default: dev builds, or whenever the API is unreachable. */
+  allowPreview?: boolean;
+}
+
+export function PrunaeEmberProvider({
+  children,
+  baseUrl: baseUrlProp,
+  fetch: fetchProp,
+  initialSession,
+  client: clientProp,
+  allowPreview,
+}: PrunaeEmberProviderProps) {
+  const baseUrl = useMemo(() => resolveBaseUrl(baseUrlProp), [baseUrlProp]);
+  const api = useMemo(
+    () => createAuthApi(baseUrl, fetchProp ?? ((input, init) => globalThis.fetch(input, init))),
+    [baseUrl, fetchProp],
+  );
+  const [client] = useState<EmberClient | null>(() =>
+    clientProp === undefined ? browserEmberClient(baseUrl) : clientProp,
+  );
+
+  const hasInitial = initialSession !== undefined;
+  const [session, setSession] = useState<PrunaeSession | null>(() => {
+    if (hasInitial) return initialSession;
+    return readStored(PREVIEW_KEY) === "1" ? PREVIEW_SESSION : null;
+  });
+  const [status, setStatus] = useState<AuthStatus>(() => (hasInitial || session ? statusOf(session) : "loading"));
+  const [backend, setBackend] = useState<BackendStatus>(() =>
+    initialSession?.mode === "live" ? "online" : hasInitial ? "offline" : "checking",
+  );
+  const [activeOrgId, setActiveOrgId] = useState<string | null>(() => readStored(ACTIVE_ORG_KEY));
+
+  // Session probe on mount (skipped when a session was injected). A live session wins over a stored preview.
+  useEffect(() => {
+    if (hasInitial) return;
+    let cancelled = false;
+    void probeSession(api).then(({ live, backend: reachable }) => {
+      if (cancelled) return;
+      const next = live ?? (readStored(PREVIEW_KEY) === "1" ? PREVIEW_SESSION : null);
+      setBackend(reachable);
+      setSession(next);
+      setStatus(statusOf(next));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, hasInitial]);
+
+  // Ember identity follows the Better Auth session: short-lived JWTs from `/api/auth/token` (they carry the org claim).
+  useEffect(() => {
+    if (!client) return;
+    if (session?.mode === "live") client.setAuth(() => api.token());
+    else client.clearAuth();
+  }, [api, client, session?.mode, activeOrgId]);
+
+  const orgs = useMemo(() => session?.orgs ?? [], [session]);
+  const activeOrg =
+    orgs.find((o) => o.id === activeOrgId) ?? orgs.find((o) => o.id === session?.activeOrgId) ?? orgs[0] ?? null;
+
+  const setActiveOrg = useCallback(
+    (orgId: string) => {
+      setActiveOrgId(orgId);
+      writeStored(ACTIVE_ORG_KEY, orgId);
+      if (session?.mode === "live" && !orgId.startsWith("personal_")) void api.setActiveOrganization(orgId);
+    },
+    [api, session?.mode],
+  );
+
+  const completeLiveSignIn = useCallback(
+    async (result: AuthResult): Promise<AuthResult> => {
+      if (!result.ok) return result;
+      const { live, backend: reachable } = await probeSession(api);
+      setBackend(reachable);
+      if (!live) return { ok: false, error: "Signed in, but the session could not be loaded. Try again." };
+      writeStored(PREVIEW_KEY, null);
+      setSession(live);
+      setStatus("signed-in");
+      return { ok: true };
+    },
+    [api],
+  );
+
+  const value = useMemo<SessionContextValue>(
+    () => ({
+      status,
+      backend,
+      session,
+      user: session?.user ?? null,
+      orgs,
+      activeOrg,
+      setActiveOrg,
+      previewAvailable: allowPreview ?? (import.meta.env.DEV || backend === "offline"),
+      signIn: {
+        email: async (input) => completeLiveSignIn(await api.signInEmail(input)),
+        github: async () => {
+          const result = await api.signInSocial("github");
+          if ("error" in result) return { ok: false, error: result.error };
+          window.location.assign(result.url);
+          return { ok: true };
+        },
+        preview: () => {
+          writeStored(PREVIEW_KEY, "1");
+          setSession(PREVIEW_SESSION);
+          setStatus("signed-in");
+        },
+      },
+      signUp: {
+        email: async (input) => completeLiveSignIn(await api.signUpEmail(input)),
+      },
+      signOut: async () => {
+        if (session?.mode === "live") await api.signOut();
+        writeStored(PREVIEW_KEY, null);
+        setSession(null);
+        setStatus("signed-out");
+      },
+      client,
+    }),
+    [status, backend, session, orgs, activeOrg, setActiveOrg, allowPreview, completeLiveSignIn, api, client],
+  );
+
+  const content = <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+  return client ? <EmberProvider client={client}>{content}</EmberProvider> : content;
+}
+
+async function probeSession(api: AuthApi): Promise<{ live: PrunaeSession | null; backend: BackendStatus }> {
+  try {
+    return { live: await api.getSession(), backend: "online" };
+  } catch {
+    return { live: null, backend: "offline" };
+  }
+}
+
+function statusOf(session: PrunaeSession | null): AuthStatus {
+  return session ? "signed-in" : "signed-out";
+}

@@ -39,6 +39,8 @@
   --sidebar-accent-foreground: oklch(0.205 0.006 285.8);
   --sidebar-border: oklch(0.912 0.004 286.3);
   --sidebar-ring: oklch(0.68 0.16 55);
+  --success: oklch(0.6 0.13 155);
+  color-scheme: light;
 }
 
 .dark {
@@ -71,6 +73,14 @@
   --sidebar-accent-foreground: oklch(0.965 0.003 286.3);
   --sidebar-border: oklch(0.225 0.006 285.9);
   --sidebar-ring: oklch(0.75 0.17 52);
+  --success: oklch(0.72 0.14 155);
+  color-scheme: dark;
+}
+
+/* Motion tokens (Emil Kowalski's curves): strong ease-out for UI, strong ease-in-out for on-screen movement. */
+@theme {
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
 }
 
 @theme inline {
@@ -105,6 +115,7 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --color-success: var(--success);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -123,4 +134,39 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Press feedback for any pressable surface: instant, subtle, compositor-only. */
+.pressable {
+  transition: transform 140ms var(--ease-out-strong);
+}
+.pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Theme toggle crossfade (View Transitions): one composited snapshot, short and ease-out. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 200ms;
+  animation-timing-function: var(--ease-out-strong);
+}
+
+/*
+ * The ⌘K palette opens hundreds of times a day from the keyboard: it must appear instantly. Strip the dialog
+ * enter/exit keyframes for the palette and its overlay (Radix unmounts at once when no animation runs).
+ */
+[data-slot="dialog-content"].prunae-palette,
+[data-slot="dialog-overlay"]:has(+ .prunae-palette) {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pressable {
+    transition: none;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
 }
