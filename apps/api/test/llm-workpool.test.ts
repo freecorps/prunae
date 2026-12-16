@@ -430,8 +430,8 @@ describe("usage ledger", () => {
     );
     await waitFor(() => poolStatus(shard), (s) => idle(s) && s.stats.totals.succeeded === 3);
 
-    // Reference pricing: (600·1 + 400·0.1 + 200·4) / 1e6 = 0.00144 USD; deepseek-v4.1-flash credits ×0.5; costScale ×2.
-    const reference = 0.00144 * 2;
+    // Preset pricing for deepseek-v4.1-flash: (600·0.28 + 400·0.028 + 200·0.42) / 1e6 = 0.0002632 USD; credits ×0.5; costScale ×2.
+    const presetPrice = ((600 * 0.28 + 400 * 0.028 + 200 * 0.42) / 1_000_000) * 2;
     // Explicit pricing: (600·2 + 400·0.5 + 200·8) / 1e6 = 0.003 USD; the SSE stream reports the model it ran.
     const explicit = 0.003 * 2;
 
@@ -443,12 +443,12 @@ describe("usage ledger", () => {
       outputTokens: 600,
       reasoningTokens: 150,
     });
-    expect(breakdown.totals.estimatedUsd).toBeCloseTo(reference * 2 + explicit, 10);
-    expect(breakdown.totals.estimatedPlanCredits).toBeCloseTo(reference * 0.5 * 2 + explicit * 0.5, 10);
+    expect(breakdown.totals.estimatedUsd).toBeCloseTo(presetPrice * 2 + explicit, 10);
+    expect(breakdown.totals.estimatedPlanCredits).toBeCloseTo(presetPrice * 0.5 * 2 + explicit * 0.5, 10);
     const stages = Object.fromEntries(breakdown.stages.map((s: any) => [s.stage, s]));
     expect(stages.review_part).toMatchObject({ calls: 2, inputTokens: 2000, models: ["deepseek-v4.1-flash"] });
     expect(stages.critique).toMatchObject({ calls: 1, outputTokens: 200 });
-    expect(stages.critique.estimatedUsd).toBeCloseTo(reference, 10);
+    expect(stages.critique.estimatedUsd).toBeCloseTo(presetPrice, 10);
 
     const { review } = await ok("query", "reviews:get", { reviewId }, shard);
     expect(review).toMatchObject({

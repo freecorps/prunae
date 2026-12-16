@@ -588,5 +588,18 @@ export default defineSchema({
     })
       .index("by_endpoint_time", ["endpointId", "createdAt"])
       .index("by_review", ["reviewId"]),
+
+    /** Per-org workspace configuration (one row per org shard): model roles & reasoning preferences. */
+    orgSettings: defineTable({
+      modelRoles: v.array(
+        v.object({
+          role: v.union(v.literal("review"), v.literal("critique"), v.literal("chat"), v.literal("mechanical")),
+          endpointId: v.optional(v.id("llmEndpoints")),
+          model: v.string(),
+          reasoning: v.union(v.literal("high"), v.literal("medium"), v.literal("low"), v.literal("none")),
+        }),
+      ),
+      updatedAt: v.number(),
+    }),
   },
 });

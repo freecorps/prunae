@@ -710,7 +710,7 @@ interface AgentOutcome {
 }
 
 const PROVIDER_DEFAULT_CHAT_MODEL: Readonly<Record<string, string>> = {
-  opendesign: "deepseek-v4.1-flash",
+  opendesign: "deepseek-v4.1-flash-eco",
   openai: "gpt-5.2",
   anthropic: "claude-sonnet-5-5",
   "cloudflare-gateway": "openai/gpt-5.2",

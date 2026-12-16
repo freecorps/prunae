@@ -47,6 +47,8 @@ export interface LlmRequest {
   temperature?: number;
   /** Launch one duplicate request when no SSE event has arrived after this many ms. */
   hedgeAfterMs?: number;
+  /** Abort a stream that stops emitting SSE chunks for this many ms after headers arrive. */
+  idleTimeoutMs?: number;
   /** Hard wall-clock deadline for the whole call, hedge included. */
   deadlineMs?: number;
   /** Caller cancellation; aborting rejects with the signal's reason. */
@@ -378,6 +380,7 @@ interface AttemptContext {
   /** Claims the win on this attempt's first SSE event; false when the sibling already won. */
   claim: () => boolean;
   onDelta: ((delta: LlmStreamDelta) => void) | undefined;
+  idleTimeoutMs: number | undefined;
 }
 
 async function readErrorBody(response: Response): Promise<string> {
@@ -415,7 +418,25 @@ async function runAttempt(ctx: AttemptContext, signal: AbortSignal): Promise<Llm
   const accumulator: StreamAccumulator =
     ctx.http.protocol === "anthropic-messages" ? new AnthropicStreamAccumulator() : new OpenAiStreamAccumulator();
   const reader = response.body.getReader();
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleError: LlmError | undefined;
+  const clearIdle = () => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+  };
+  const armIdle = () => {
+    clearIdle();
+    if (ctx.idleTimeoutMs === undefined || ctx.idleTimeoutMs <= 0) return;
+    const ms = ctx.idleTimeoutMs;
+    idleTimer = setTimeout(() => {
+      idleError = timeoutError(ms);
+      reader.cancel(idleError).catch(() => undefined);
+    }, ms);
+  };
   const onAbort = () => {
+    clearIdle();
     reader.cancel(signal.reason).catch(() => undefined);
   };
   signal.addEventListener("abort", onAbort, { once: true });
@@ -440,23 +461,28 @@ async function runAttempt(ctx: AttemptContext, signal: AbortSignal): Promise<Llm
   try {
     if (signal.aborted) throw signal.reason;
     let ended = false;
+    armIdle();
     for (;;) {
       const { done, value } = await reader.read();
+      if (idleError) throw idleError;
       if (signal.aborted) throw signal.reason;
       if (done) break;
+      armIdle();
       if (feed(parser.push(decoder.decode(value, { stream: true })))) {
         ended = true;
         break;
       }
     }
+    clearIdle();
     if (!ended) feed([...parser.push(decoder.decode()), ...parser.flush()]);
     else reader.cancel().catch(() => undefined);
     claimOnce(); // a stream that ended without any event still has to win to count
     return accumulator.finish();
   } catch (error) {
     reader.cancel(error).catch(() => undefined);
-    throw error;
+    throw idleError ?? error;
   } finally {
+    clearIdle();
     signal.removeEventListener("abort", onAbort);
   }
 }
@@ -556,7 +582,14 @@ export async function streamLlm(options: LlmClientOptions, request: LlmRequest):
       master.signal.addEventListener("abort", relay, { once: true });
 
       runAttempt(
-        { fetch: fetchImpl, http, now, claim: () => claim(index), onDelta: request.onDelta },
+        {
+          fetch: fetchImpl,
+          http,
+          now,
+          claim: () => claim(index),
+          onDelta: request.onDelta,
+          idleTimeoutMs: request.idleTimeoutMs,
+        },
         controller.signal,
       ).then(
         (completion) => {

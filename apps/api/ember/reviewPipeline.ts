@@ -59,6 +59,7 @@ import { createInstallationClient } from "../src/github/client.ts";
 import { streamLlm } from "../src/llm/client.ts";
 import { LlmError } from "../src/llm/errors.ts";
 import type { LlmEndpointConfig } from "../src/llm/presets.ts";
+import type { ReasoningLevel } from "../src/llm/types.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings, type ReviewBudgetPlan } from "../src/review/budget.ts";
 import {
   hunkExcerpt,
@@ -131,6 +132,7 @@ const vPlan = v.object({
   hedgeAfterMs: v.number(),
   contextPackMs: v.number(),
   minThinkingMs: v.number(),
+  maxThinkingTurnMs: v.optional(v.number()),
 });
 
 const vSidePassKind = v.union(v.literal("system_pass"), v.literal("security_pass"));
@@ -296,19 +298,58 @@ function endpointConfig(endpoint: Doc<"llmEndpoints">, apiKey: string | undefine
 }
 
 const PROVIDER_DEFAULT_REVIEW_MODEL: Readonly<Record<string, string>> = {
-  opendesign: "deepseek-v4.1-flash",
+  opendesign: "deepseek-v4.1-flash-eco",
   openai: "gpt-5.2",
   anthropic: "claude-sonnet-5-5",
   "cloudflare-gateway": "openai/gpt-5.2",
   "workers-ai": "@cf/openai/gpt-oss-120b",
 };
 
-function requireModels(context: PipelineContext): { endpoint: Doc<"llmEndpoints">; review: string; degraded: string } {
-  if (!context.endpoint) throw new ReviewSetupError("no_llm_endpoint", "no enabled LLM endpoint is configured for this repository");
-  const review = context.repo.reviewModel?.trim() || PROVIDER_DEFAULT_REVIEW_MODEL[context.endpoint.provider];
+interface ResolvedPipelineModels {
+  endpoint: Doc<"llmEndpoints">;
+  critiqueEndpoint: Doc<"llmEndpoints">;
+  review: string;
+  critique: string;
+  degraded: string;
+  reviewReasoning?: ReasoningLevel;
+  critiqueReasoning?: ReasoningLevel;
+}
+
+function requireModels(context: PipelineContext): ResolvedPipelineModels {
+  const roles = context.modelRoles ?? [];
+  const enabled = context.enabledEndpoints ?? [];
+  const roleOf = (role: "review" | "critique" | "chat" | "mechanical") => roles.find((r) => r.role === role);
+  const endpointById = (id: Id<"llmEndpoints"> | undefined) =>
+    id !== undefined ? enabled.find((e) => e._id === id) : undefined;
+
+  const reviewRole = roleOf("review");
+  const critiqueRole = roleOf("critique");
+  const mechanicalRole = roleOf("mechanical");
+
+  const endpoint =
+    (context.repo.endpointId !== undefined ? context.endpoint : null) ??
+    endpointById(reviewRole?.endpointId) ??
+    context.endpoint;
+  if (!endpoint) throw new ReviewSetupError("no_llm_endpoint", "no enabled LLM endpoint is configured for this repository");
+
+  const review =
+    context.repo.reviewModel?.trim() ||
+    reviewRole?.model.trim() ||
+    PROVIDER_DEFAULT_REVIEW_MODEL[endpoint.provider];
   if (!review) throw new ReviewSetupError("no_review_model", "the repository has no review model configured");
-  // The degraded call is the same judgement model with thinking switched off: cheaper and faster, not dumber.
-  return { endpoint: context.endpoint, review, degraded: review };
+
+  const critiqueEndpoint = endpointById(critiqueRole?.endpointId) ?? endpoint;
+  const critique = critiqueRole?.model.trim() || review;
+  const degraded = context.repo.mechanicalModel?.trim() || mechanicalRole?.model.trim() || review;
+  return {
+    endpoint,
+    critiqueEndpoint,
+    review,
+    critique,
+    degraded,
+    ...(reviewRole?.reasoning ? { reviewReasoning: reviewRole.reasoning } : {}),
+    ...(critiqueRole?.reasoning ? { critiqueReasoning: critiqueRole.reasoning } : {}),
+  };
 }
 
 /**
@@ -757,6 +798,7 @@ export const reviewPart = internalAction({
             complete: completer(ctx, models.endpoint, reviewId),
             budget: new BudgetTracker(plan, now),
             models: { review: models.review, degraded: models.degraded },
+            ...(models.reviewReasoning !== undefined ? { reasoningEffort: models.reviewReasoning } : {}),
             lookups: (calls) =>
               executeLookups(
                 calls,
@@ -842,6 +884,7 @@ export const sidePass = internalAction({
           complete: completer(ctx, models.endpoint, reviewId),
           budget: new BudgetTracker(plan, now),
           models: { review: models.review, degraded: models.degraded },
+          ...(models.reviewReasoning !== undefined ? { reasoningEffort: models.reviewReasoning } : {}),
           ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
           ...(runtime.sleep ? { sleep: runtime.sleep } : {}),
         },
@@ -1086,12 +1129,13 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   });
 
   const outcome: CritiqueOutcome = await runCritique(record.pr, items, {
-    complete: completer(ctx, models.endpoint, reviewId),
+    complete: completer(ctx, models.critiqueEndpoint, reviewId),
     budget,
-    model: models.review,
+    model: models.critique,
+    ...(models.critiqueReasoning !== undefined ? { reasoningEffort: models.critiqueReasoning } : {}),
     ...(runtime.critiqueBatchSize !== undefined ? { batchSize: runtime.critiqueBatchSize } : {}),
     // The critique holds one review-lane slot; its batches never run more calls at once than the lane allows.
-    concurrency: laneCapacity(models.endpoint).review,
+    concurrency: laneCapacity(models.critiqueEndpoint).review,
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
   });
 

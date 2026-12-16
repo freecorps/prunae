@@ -364,6 +364,41 @@ function parseModelsPayload(payload: unknown): string[] {
   return [...ids].sort((a, b) => a.localeCompare(b));
 }
 
+const vModelRoleAssignment = v.object({
+  role: v.union(v.literal("review"), v.literal("critique"), v.literal("chat"), v.literal("mechanical")),
+  endpointId: v.optional(v.id("llmEndpoints")),
+  model: v.string(),
+  reasoning: v.union(v.literal("high"), v.literal("medium"), v.literal("low"), v.literal("none")),
+});
+
+/** Organization-wide model role assignments (review / critique / chat / mechanical), or `null` when unset. */
+export const getModelRoles = query({
+  shard: { org: fromAuth("org") },
+  args: {},
+  handler: (ctx) => ctx.db.query("orgSettings").first()?.modelRoles ?? null,
+});
+
+/** Persists organization-wide model role assignments on the org shard so reviews and chat honor them. */
+export const setModelRoles = mutation({
+  shard: { org: fromAuth("org") },
+  args: { roles: v.array(vModelRoleAssignment) },
+  handler: (ctx, { roles }) => {
+    ctx.auth.require();
+    const cleaned = roles.map((r) => ({
+      role: r.role,
+      ...(r.endpointId !== undefined ? { endpointId: r.endpointId } : {}),
+      model: r.model.trim(),
+      reasoning: r.reasoning,
+    }));
+    const existing = ctx.db.query("orgSettings").first();
+    if (existing) {
+      ctx.db.patch(existing._id, { modelRoles: cleaned, updatedAt: ctx.now });
+      return existing._id;
+    }
+    return ctx.db.insert("orgSettings", { modelRoles: cleaned, updatedAt: ctx.now });
+  },
+});
+
 /**
  * Fetches available model IDs from an endpoint's `/models` API using its Worker secret reference (never exposing
  * credentials to the browser). Returns `{ models, source: "remote" | "fallback", error? }`.

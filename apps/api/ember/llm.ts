@@ -33,7 +33,7 @@ import { components, fromAuth, internalAction, internalMutation, query, type Mut
 import { laneCapacity, maskSecretRef } from "./endpoints";
 import { streamLlm, type LlmRequest } from "../src/llm/client.ts";
 import { isLlmError, LlmError, type LlmErrorCategory } from "../src/llm/errors.ts";
-import { creditMultiplier, type LlmEndpointConfig } from "../src/llm/presets.ts";
+import { creditMultiplier, modelPricing, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { LlmFinishReason, LlmToolCall, ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { getReviewRuntime } from "../src/review/runtime.ts";
 
@@ -315,7 +315,7 @@ export function estimateCallCost(
   usage: TokenUsage,
   pricing?: ModelPricing,
 ): { estimatedUsd: number; estimatedPlanCredits: number } {
-  const base = pricing ?? REFERENCE_PRICING;
+  const base = pricing ?? modelPricing(endpoint.provider, model) ?? REFERENCE_PRICING;
   const estimate = estimateUsage(usage, {
     ...base,
     planMultiplier: base.planMultiplier ?? creditMultiplier(endpoint.provider, model),

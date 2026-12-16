@@ -425,6 +425,12 @@ export const pipelineContext = internalQuery({
     const repo = ctx.db.get(review.repoId);
     if (!repo) return null;
     const endpoint = pipelineEndpoint(ctx, repo);
+    const settings = ctx.db.query("orgSettings").first();
+    const modelRoles = settings?.modelRoles ?? [];
+    const enabledEndpoints = ctx.db
+      .query("llmEndpoints")
+      .collect()
+      .filter((e) => e.enabled);
     const learnedRules = [
       ...ctx.db
         .query("learnedRules")
@@ -443,7 +449,7 @@ export const pipelineContext = internalQuery({
             .query("reviewParts")
             .withIndex("by_review", (q) => q.eq("reviewId", reviewId).eq("partIndex", partIndex))
             .first() ?? null);
-    return { review, repo, endpoint, learnedRules, part };
+    return { review, repo, endpoint, enabledEndpoints, modelRoles, learnedRules, part };
   },
 });
 

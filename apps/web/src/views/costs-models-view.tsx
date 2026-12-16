@@ -90,7 +90,11 @@ export function CostsModelsView() {
 
       <Section
         title="Model roles"
-        description="Judgement roles think; mechanical work never does. Saved for this workspace in this browser."
+        description={
+          data.mode === "live"
+            ? "Judgement roles think; mechanical work never does. Saved to your organization."
+            : "Judgement roles think; mechanical work never does. Saved for this workspace in this browser."
+        }
       >
         <ModelRoles roles={data.roles} endpoints={data.endpoints} onChange={data.setRole} />
       </Section>

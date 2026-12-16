@@ -27,6 +27,8 @@ export interface BudgetSettings {
   contextPackSeconds: number;
   /** A thinking turn with less time than this left is not started (the part degrades at once). Default 10. */
   minThinkingSeconds: number;
+  /** Cap for a single thinking turn so a stalled/looping call degrades quickly instead of burning the whole budget. Default 60. */
+  maxThinkingTurnSeconds: number;
 }
 
 export const DEFAULT_BUDGET_SETTINGS: Readonly<BudgetSettings> = {
@@ -37,6 +39,7 @@ export const DEFAULT_BUDGET_SETTINGS: Readonly<BudgetSettings> = {
   hedgeAfterSeconds: 20,
   contextPackSeconds: 20,
   minThinkingSeconds: 10,
+  maxThinkingTurnSeconds: 60,
 };
 
 /** Absolute deadlines of one review (epoch ms). Plain data: it is passed between Workflow steps. */
@@ -50,6 +53,7 @@ export interface ReviewBudgetPlan {
   hedgeAfterMs: number;
   contextPackMs: number;
   minThinkingMs: number;
+  maxThinkingTurnMs?: number;
 }
 
 function positive(value: number | undefined, fallback: number): number {
@@ -78,6 +82,7 @@ export function resolveBudgetSettings(...layers: ReadonlyArray<Partial<BudgetSet
     hedgeAfterSeconds: positive(merged.hedgeAfterSeconds, d.hedgeAfterSeconds),
     contextPackSeconds: positive(merged.contextPackSeconds, d.contextPackSeconds),
     minThinkingSeconds: positive(merged.minThinkingSeconds, d.minThinkingSeconds),
+    maxThinkingTurnSeconds: positive(merged.maxThinkingTurnSeconds, d.maxThinkingTurnSeconds),
   };
 }
 
@@ -93,6 +98,7 @@ export function planReviewBudget(startedAt: number, settings: BudgetSettings): R
     hedgeAfterMs: Math.round(settings.hedgeAfterSeconds * 1000),
     contextPackMs: Math.round(settings.contextPackSeconds * 1000),
     minThinkingMs: Math.round(settings.minThinkingSeconds * 1000),
+    maxThinkingTurnMs: Math.round(settings.maxThinkingTurnSeconds * 1000),
   };
 }
 
@@ -125,7 +131,8 @@ export class BudgetTracker {
    */
   thinkingTurnMs(): number | null {
     const ms = this.partsRemainingMs() - this.plan.degradedCallMs;
-    return ms >= this.plan.minThinkingMs ? ms : null;
+    if (ms < this.plan.minThinkingMs) return null;
+    return this.plan.maxThinkingTurnMs !== undefined ? Math.min(ms, this.plan.maxThinkingTurnMs) : ms;
   }
 
   /** Deadline for a side pass (no degraded fallback, so no reserve). `null` when below `minThinkingMs`. */

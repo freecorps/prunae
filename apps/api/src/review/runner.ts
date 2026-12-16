@@ -22,7 +22,7 @@
  */
 import { isLlmError, redactSecrets } from "../llm/errors.ts";
 import type { LlmRequest, LlmResult } from "../llm/client.ts";
-import type { LlmMessage, LlmToolCall, LlmToolDefinition, ReasoningMode } from "../llm/types.ts";
+import type { LlmMessage, LlmToolCall, LlmToolDefinition, ReasoningLevel, ReasoningMode } from "../llm/types.ts";
 import type { BudgetTracker } from "./budget.ts";
 import type { LookupEvidence, LookupResult, LookupRound } from "./lookups.ts";
 import {
@@ -58,11 +58,20 @@ export interface RunnerModels {
   degraded: string;
 }
 
+export const DEFAULT_TURN1_MAX_OUTPUT_TOKENS = 8_192;
+export const DEFAULT_TURN2_MAX_OUTPUT_TOKENS = 12_288;
+export const DEFAULT_DEGRADED_MAX_OUTPUT_TOKENS = 6_144;
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 25_000;
+
 export interface RunnerDeps {
   complete: CompleteFn;
   budget: BudgetTracker;
   models: RunnerModels;
+  /** Desired reasoning effort for review turns (`"none"` disables thinking). */
+  reasoningEffort?: ReasoningLevel;
   maxOutputTokens?: number;
+  /** Abort a stream that stops emitting SSE chunks for this long. Default 25 000 ms. */
+  idleTimeoutMs?: number;
   /** Refusal retries per call (`concurrency_limit`). Default 2. */
   maxRefusalRetries?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -122,6 +131,8 @@ interface CallSpec {
   stage: ReviewLlmStage;
   model: string;
   reasoningMode: ReasoningMode;
+  reasoningEffort?: ReasoningLevel;
+  maxOutputTokens?: number;
   messages: LlmMessage[];
   tools: readonly LlmToolDefinition[];
   toolChoice: LlmRequest["toolChoice"];
@@ -170,10 +181,13 @@ async function call(deps: RunnerDeps, spec: CallSpec): Promise<CallResult> {
       reasoningMode: spec.reasoningMode,
       tools: spec.tools,
       deadlineMs: Math.max(1, remaining),
+      idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS,
     };
+    if (spec.reasoningEffort !== undefined) request.reasoningEffort = spec.reasoningEffort;
     if (spec.toolChoice !== undefined) request.toolChoice = spec.toolChoice;
     if (spec.hedgeAfterMs !== undefined && spec.hedgeAfterMs < remaining) request.hedgeAfterMs = spec.hedgeAfterMs;
-    if (deps.maxOutputTokens !== undefined) request.maxOutputTokens = deps.maxOutputTokens;
+    const outputCap = deps.maxOutputTokens ?? spec.maxOutputTokens;
+    if (outputCap !== undefined) request.maxOutputTokens = outputCap;
     try {
       const result = await deps.complete(request, { label: spec.label, stage: spec.stage });
       trace.ok = true;
@@ -257,6 +271,7 @@ export async function runReviewPart(input: PartRunInput, deps: PartRunDeps): Pro
       stage: "review_part_degraded",
       model: deps.models.degraded,
       reasoningMode: "none",
+      maxOutputTokens: DEFAULT_DEGRADED_MAX_OUTPUT_TOKENS,
       messages: [
         { role: "system", content: DEGRADED_SYSTEM_PROMPT },
         { role: "user", content: buildDegradedUserMessage(input, renderGatheredEvidence(gathered)) },
@@ -285,11 +300,14 @@ export async function runReviewPart(input: PartRunInput, deps: PartRunDeps): Pro
     { role: "system", content: PART_SYSTEM_PROMPT },
     { role: "user", content: buildPartUserMessage(input) },
   ];
+  const reviewReasoningMode: ReasoningMode = deps.reasoningEffort === "none" ? "none" : "thinking";
   const turn1 = await call(deps, {
     label: `part-${input.partIndex}/turn1`,
     stage: "review_part",
     model: deps.models.review,
-    reasoningMode: "thinking",
+    reasoningMode: reviewReasoningMode,
+    ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
+    maxOutputTokens: DEFAULT_TURN1_MAX_OUTPUT_TOKENS,
     messages,
     tools: [...LOOKUP_TOOLS, SUBMIT_REVIEW_TOOL],
     toolChoice: "auto",
@@ -332,7 +350,9 @@ export async function runReviewPart(input: PartRunInput, deps: PartRunDeps): Pro
     label: `part-${input.partIndex}/turn2`,
     stage: "review_part",
     model: deps.models.review,
-    reasoningMode: "thinking",
+    reasoningMode: reviewReasoningMode,
+    ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
+    maxOutputTokens: DEFAULT_TURN2_MAX_OUTPUT_TOKENS,
     messages: turn2Messages,
     tools: [SUBMIT_REVIEW_TOOL],
     toolChoice: "auto",
@@ -384,7 +404,9 @@ export async function runSidePass(input: SidePassInput, deps: RunnerDeps): Promi
     label: input.kind,
     stage: input.kind,
     model: deps.models.review,
-    reasoningMode: "thinking",
+    reasoningMode: deps.reasoningEffort === "none" ? "none" : "thinking",
+    ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
+    maxOutputTokens: DEFAULT_TURN1_MAX_OUTPUT_TOKENS,
     messages: [
       { role: "system", content: system },
       { role: "user", content: user },

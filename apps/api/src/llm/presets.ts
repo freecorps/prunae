@@ -5,6 +5,7 @@
  * Model rules are matched in order with `*` globs. Each field of a model profile comes from the first matching rule
  * that defines it, so a narrow rule (a multiplier for one model) can sit above a broad rule (levels for a family).
  */
+import type { ModelPricing } from "@freecorps/prunae-core";
 import { LlmError } from "./errors.ts";
 import { REASONING_LEVEL_ORDER, type LlmProtocol, type ReasoningLevel, type ReasoningMode } from "./types.ts";
 
@@ -34,6 +35,8 @@ export interface AnthropicThinkingProfile {
 export interface ModelProfile {
   /** Plan credit multiplier (OpenDesign Cloud); 1 when unset. */
   creditMultiplier?: number;
+  /** USD per 1M input / cached / output tokens; falls back to `REFERENCE_PRICING` when unset. */
+  pricing?: ModelPricing;
   /** Reasoning levels the model honors. Empty means the model takes no reasoning parameter at all. */
   reasoningLevels?: readonly ReasoningLevel[];
   anthropicThinking?: AnthropicThinkingProfile;
@@ -84,26 +87,74 @@ const ANTHROPIC_MODELS: readonly ModelRule[] = [
   // Thinking is always on: "none" falls back to the lowest effort the API accepts.
   { match: "claude-fable-*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "lowest_effort", enable: "adaptive" } },
   { match: "claude-mythos-*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "lowest_effort", enable: "adaptive" } },
-  { match: "claude-opus-5-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "lowest_effort", enable: "adaptive" } },
+  {
+    match: "claude-opus-5-5*",
+    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
+    reasoningLevels: ADAPTIVE_LEVELS,
+    anthropicThinking: { disable: "lowest_effort", enable: "adaptive" },
+  },
   // Rejects `disabled`; `between_tools` is its thinking-off switch.
-  { match: "claude-sonnet-5-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "between_tools", enable: "adaptive" } },
-  { match: "claude-opus-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
-  { match: "claude-sonnet-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
-  { match: "claude-haiku-5*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
-  { match: "claude-opus-4-8*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
-  { match: "claude-opus-4-7*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "disabled", enable: "adaptive" } },
+  {
+    match: "claude-sonnet-5-5*",
+    pricing: { inputUsdPerMillion: 3, cachedInputUsdPerMillion: 0.3, outputUsdPerMillion: 15 },
+    reasoningLevels: ADAPTIVE_LEVELS,
+    anthropicThinking: { disable: "between_tools", enable: "adaptive" },
+  },
+  {
+    match: "claude-opus-5*",
+    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
+    reasoningLevels: ADAPTIVE_LEVELS,
+    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+  },
+  {
+    match: "claude-sonnet-5*",
+    pricing: { inputUsdPerMillion: 3, cachedInputUsdPerMillion: 0.3, outputUsdPerMillion: 15 },
+    reasoningLevels: ADAPTIVE_LEVELS,
+    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+  },
+  {
+    match: "claude-haiku-5*",
+    pricing: { inputUsdPerMillion: 0.8, cachedInputUsdPerMillion: 0.08, outputUsdPerMillion: 4 },
+    reasoningLevels: ADAPTIVE_LEVELS,
+    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+  },
+  {
+    match: "claude-opus-4-8*",
+    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
+    reasoningLevels: ADAPTIVE_LEVELS,
+    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+  },
+  {
+    match: "claude-opus-4-7*",
+    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
+    reasoningLevels: ADAPTIVE_LEVELS,
+    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+  },
   {
     match: "claude-opus-4-6*",
+    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
     reasoningLevels: ["none", "low", "medium", "high", "max"],
     anthropicThinking: { disable: "disabled", enable: "adaptive" },
   },
   {
     match: "claude-sonnet-4-6*",
+    pricing: { inputUsdPerMillion: 3, cachedInputUsdPerMillion: 0.3, outputUsdPerMillion: 15 },
     reasoningLevels: ["none", "low", "medium", "high", "max"],
     anthropicThinking: { disable: "disabled", enable: "adaptive" },
   },
-  // Older models (Haiku 4.5, Sonnet 4.5, …) only know fixed thinking budgets.
-  { match: "claude-*", reasoningLevels: ["none", "low", "medium", "high"], anthropicThinking: { disable: "disabled", enable: "budget" } },
+  {
+    match: "claude-haiku-*",
+    pricing: { inputUsdPerMillion: 0.8, cachedInputUsdPerMillion: 0.08, outputUsdPerMillion: 4 },
+    reasoningLevels: ["none", "low", "medium", "high"],
+    anthropicThinking: { disable: "disabled", enable: "budget" },
+  },
+  // Older models (Sonnet 4.5, …) only know fixed thinking budgets.
+  {
+    match: "claude-*",
+    pricing: { inputUsdPerMillion: 3, cachedInputUsdPerMillion: 0.3, outputUsdPerMillion: 15 },
+    reasoningLevels: ["none", "low", "medium", "high"],
+    anthropicThinking: { disable: "disabled", enable: "budget" },
+  },
 ];
 
 export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
@@ -118,10 +169,22 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
     defaultReasoningLevels: OPENAI_STYLE_LEVELS,
     defaultMaxOutputTokens: 32_000,
     models: [
-      { match: "deepseek-v4.1-flash-eco", creditMultiplier: 0.27 },
-      { match: "deepseek-v4.1-flash", creditMultiplier: 0.5 },
+      {
+        match: "deepseek-v4.1-flash-eco",
+        creditMultiplier: 0.27,
+        pricing: { inputUsdPerMillion: 0.14, cachedInputUsdPerMillion: 0.014, outputUsdPerMillion: 0.28 },
+      },
+      {
+        match: "deepseek-v4.1-flash",
+        creditMultiplier: 0.5,
+        pricing: { inputUsdPerMillion: 0.28, cachedInputUsdPerMillion: 0.028, outputUsdPerMillion: 0.42 },
+      },
       // DeepSeek is either thinking or not: any thinking request maps to "high".
-      { match: "deepseek-*", reasoningLevels: ["none", "high"] },
+      {
+        match: "deepseek-*",
+        reasoningLevels: ["none", "high"],
+        pricing: { inputUsdPerMillion: 0.28, cachedInputUsdPerMillion: 0.028, outputUsdPerMillion: 0.42 },
+      },
     ],
     plans: OPENDESIGN_PLANS,
   },
@@ -136,13 +199,17 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
     defaultReasoningLevels: ["none", "low", "medium", "high", "xhigh"],
     defaultMaxOutputTokens: 32_000,
     models: [
-      { match: "gpt-5", reasoningLevels: ["minimal", "low", "medium", "high"] },
-      { match: "gpt-5-*", reasoningLevels: ["minimal", "low", "medium", "high"] },
-      { match: "gpt-5.*", reasoningLevels: ["none", "low", "medium", "high", "xhigh"] },
+      { match: "gpt-5-mini*", pricing: { inputUsdPerMillion: 0.25, cachedInputUsdPerMillion: 0.025, outputUsdPerMillion: 2 }, reasoningLevels: ["minimal", "low", "medium", "high"] },
+      { match: "gpt-5.*-mini*", pricing: { inputUsdPerMillion: 0.25, cachedInputUsdPerMillion: 0.025, outputUsdPerMillion: 2 }, reasoningLevels: ["none", "low", "medium", "high"] },
+      { match: "gpt-5", pricing: { inputUsdPerMillion: 1.25, cachedInputUsdPerMillion: 0.125, outputUsdPerMillion: 10 }, reasoningLevels: ["minimal", "low", "medium", "high"] },
+      { match: "gpt-5-*", pricing: { inputUsdPerMillion: 1.25, cachedInputUsdPerMillion: 0.125, outputUsdPerMillion: 10 }, reasoningLevels: ["minimal", "low", "medium", "high"] },
+      { match: "gpt-5.*", pricing: { inputUsdPerMillion: 1.25, cachedInputUsdPerMillion: 0.125, outputUsdPerMillion: 10 }, reasoningLevels: ["none", "low", "medium", "high", "xhigh"] },
       { match: "o1*", reasoningLevels: ["low", "medium", "high"] },
       { match: "o3*", reasoningLevels: ["low", "medium", "high"] },
+      { match: "o4-mini*", pricing: { inputUsdPerMillion: 1.1, cachedInputUsdPerMillion: 0.275, outputUsdPerMillion: 4.4 }, reasoningLevels: ["low", "medium", "high"] },
       { match: "o4*", reasoningLevels: ["low", "medium", "high"] },
-      { match: "gpt-4*", reasoningLevels: [] },
+      { match: "gpt-4o-mini*", pricing: { inputUsdPerMillion: 0.15, cachedInputUsdPerMillion: 0.075, outputUsdPerMillion: 0.6 }, reasoningLevels: [] },
+      { match: "gpt-4*", pricing: { inputUsdPerMillion: 2.5, cachedInputUsdPerMillion: 1.25, outputUsdPerMillion: 10 }, reasoningLevels: [] },
     ],
   },
   anthropic: {
@@ -245,6 +312,7 @@ export function matchModel(pattern: string, model: string): boolean {
 
 export interface ResolvedModelProfile {
   creditMultiplier: number;
+  pricing?: ModelPricing;
   reasoningLevels: readonly ReasoningLevel[];
   anthropicThinking?: AnthropicThinkingProfile;
 }
@@ -267,11 +335,13 @@ export function resolveModelProfile(
   const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
 
   let creditMultiplier: number | undefined;
+  let pricing: ModelPricing | undefined;
   let reasoningLevels: readonly ReasoningLevel[] | undefined;
   let anthropicThinking: AnthropicThinkingProfile | undefined;
   for (const rule of rules) {
     if (!matchModel(rule.match, model) && !matchModel(rule.match, bare)) continue;
     creditMultiplier ??= rule.creditMultiplier;
+    pricing ??= rule.pricing;
     reasoningLevels ??= rule.reasoningLevels;
     anthropicThinking ??= rule.anthropicThinking;
   }
@@ -281,8 +351,14 @@ export function resolveModelProfile(
     creditMultiplier: creditMultiplier ?? 1,
     reasoningLevels: endpoint.reasoningLevels ?? reasoningLevels ?? preset.defaultReasoningLevels,
   };
+  if (pricing) profile.pricing = pricing;
   if (anthropicThinking) profile.anthropicThinking = anthropicThinking;
   return profile;
+}
+
+/** Per-model pricing when the preset knows it, else `undefined` (callers fall back to `REFERENCE_PRICING`). */
+export function modelPricing(provider: ProviderId, model: string): ModelPricing | undefined {
+  return resolveModelProfile({ provider }, model).pricing;
 }
 
 /** Credit multiplier for a model (OpenDesign Cloud plans); 1 when the preset does not price per model. */

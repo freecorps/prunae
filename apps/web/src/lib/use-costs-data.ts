@@ -37,7 +37,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     hint: "Plan-aware concurrency & allowance",
     baseUrl: "https://amr-link.open-design.ai/v1",
     secretRef: "OPENDESIGN_API_KEY",
-    defaultModel: "deepseek-v4.1-flash",
+    defaultModel: "deepseek-v4.1-flash-eco",
     defaultConcurrency: 10,
   },
   {
@@ -316,6 +316,13 @@ export interface EndpointUpdateArgs {
   enabled?: boolean;
 }
 
+export interface LiveModelRoleDoc {
+  role: ModelRole;
+  endpointId?: string;
+  model: string;
+  reasoning: ReasoningEffort;
+}
+
 export const COSTS_REFS = {
   endpointsList: makeFunctionReference<"query", Record<string, never>, LiveEndpointDoc[]>("endpoints:list"),
   endpointsCreate: makeFunctionReference<"mutation", EndpointCreateArgs, string>("endpoints:create"),
@@ -325,6 +332,12 @@ export const COSTS_REFS = {
     { endpointId: string },
     { removed: boolean; unlinkedRepositories: number }
   >("endpoints:remove"),
+  endpointsGetModelRoles: makeFunctionReference<"query", Record<string, never>, LiveModelRoleDoc[] | null>(
+    "endpoints:getModelRoles",
+  ),
+  endpointsSetModelRoles: makeFunctionReference<"mutation", { roles: LiveModelRoleDoc[] }, string>(
+    "endpoints:setModelRoles",
+  ),
   usageSummary: makeFunctionReference<"query", { endpointId?: string; now?: number }, LiveUsageSummary[]>(
     "usage:summaryByEndpoint",
   ),

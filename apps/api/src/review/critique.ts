@@ -15,7 +15,7 @@
 import { CRITIQUE_GRADES, formatHunk, type CritiqueGrade, type DiffFile, type DiffHunk, type Severity } from "@freecorps/prunae-core";
 import type { LlmRequest } from "../llm/client.ts";
 import { isLlmError, redactSecrets } from "../llm/errors.ts";
-import type { LlmToolDefinition, ReasoningMode } from "../llm/types.ts";
+import type { LlmToolDefinition, ReasoningLevel, ReasoningMode } from "../llm/types.ts";
 import type { BudgetTracker } from "./budget.ts";
 import type { CompleteFn } from "./runner.ts";
 import { parseLooseJson } from "./tools.ts";
@@ -315,6 +315,10 @@ export function keepAfterCritique(confidence: number, grade: CritiqueGrade | und
 // Runner
 // ---------------------------------------------------------------------------------------------------------------
 
+export const DEFAULT_CRITIQUE_MAX_OUTPUT_TOKENS = 4_096;
+export const DEFAULT_CRITIQUE_BATCH_CAP_MS = 45_000;
+export const DEFAULT_CRITIQUE_IDLE_TIMEOUT_MS = 25_000;
+
 export interface CritiqueDeps {
   complete: CompleteFn;
   budget: BudgetTracker;
@@ -328,7 +332,11 @@ export interface CritiqueDeps {
   concurrency?: number;
   /** Default `"thinking"`. */
   reasoningMode?: ReasoningMode;
+  /** Optional reasoning depth (`"none"` disables thinking). */
+  reasoningEffort?: ReasoningLevel;
   maxOutputTokens?: number;
+  /** Abort a stalled stream after this many ms without chunks. Default 25 000 ms. */
+  idleTimeoutMs?: number;
 }
 
 export type CritiqueBatchStatus = "graded" | "timed_out" | "failed" | "unparseable" | "skipped";
@@ -399,23 +407,28 @@ async function runBatch(pr: PullRequestFacts, items: readonly CritiqueItem[], in
     ...extra,
   });
 
-  const deadlineMs = deps.budget.critiqueRemainingMs();
-  if (deadlineMs < 1_000) return base("skipped", { error: "no time left before the critique deadline" });
+  const remainingMs = deps.budget.critiqueRemainingMs();
+  if (remainingMs < 1_000) return base("skipped", { error: "no time left before the critique deadline" });
+  const deadlineMs = Math.min(remainingMs, DEFAULT_CRITIQUE_BATCH_CAP_MS);
 
   const shortIds = items.map((_, i) => `F${i + 1}`);
   const messages = [
     { role: "system" as const, content: CRITIQUE_SYSTEM_PROMPT },
     { role: "user" as const, content: buildCritiqueUserMessage(pr, items, shortIds) },
   ];
+  const reasoningMode: ReasoningMode =
+    deps.reasoningMode ?? (deps.reasoningEffort === "none" ? "none" : "thinking");
   const request: LlmRequest = {
     model: deps.model,
     messages,
-    reasoningMode: deps.reasoningMode ?? "thinking",
+    reasoningMode,
+    ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
     tools: [SUBMIT_GRADES_TOOL],
     toolChoice: { name: SUBMIT_GRADES },
     deadlineMs,
+    idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_CRITIQUE_IDLE_TIMEOUT_MS,
+    maxOutputTokens: deps.maxOutputTokens ?? DEFAULT_CRITIQUE_MAX_OUTPUT_TOKENS,
   };
-  if (deps.maxOutputTokens !== undefined) request.maxOutputTokens = deps.maxOutputTokens;
   const trace: LlmCallTrace = {
     label: `critique/batch-${index}`,
     stage: "critique",

@@ -852,12 +852,20 @@ describe("review building blocks", () => {
     expect(parseSubmitReview({ findings: [] }, { source: "system_pass" })).toEqual({ ok: true, findings: [], warnings: [] });
   });
 
-  it("splits the global budget: 70% for parts, a degraded reserve, and a degraded floor", () => {
+  it("splits the global budget: 70% for parts, a per-turn thinking cap, a degraded reserve, and a degraded floor", () => {
     const plan = planReviewBudget(0, resolveBudgetSettings({ timeBudgetSeconds: 300 }));
-    expect(plan).toMatchObject({ partsDeadlineAt: 210_000, critiqueDeadlineAt: 270_000, hardDeadlineAt: 300_000, degradedCallMs: 30_000 });
+    expect(plan).toMatchObject({
+      partsDeadlineAt: 210_000,
+      critiqueDeadlineAt: 270_000,
+      hardDeadlineAt: 300_000,
+      degradedCallMs: 30_000,
+      maxThinkingTurnMs: 60_000,
+    });
     let now = 0;
     const budget = new BudgetTracker(plan, () => now);
-    expect(budget.thinkingTurnMs()).toBe(180_000);
+    expect(budget.thinkingTurnMs()).toBe(60_000);
+    now = 140_000; // 70 s before parts deadline → 40 s after 30 s degraded reserve (below 60 s cap)
+    expect(budget.thinkingTurnMs()).toBe(40_000);
     now = 195_000; // 15 s before the parts deadline: no thinking turn, the degraded call still gets its 30 s floor
     expect(budget.thinkingTurnMs()).toBeNull();
     expect(budget.degradedCallMs()).toBe(30_000);
