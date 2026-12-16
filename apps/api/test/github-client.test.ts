@@ -930,6 +930,11 @@ describe("GitHub authorization", () => {
     const { client } = harness(() => json({ data: { repository: { pullRequest: pr } } }));
     const check = () => client.canApprove("org", "app", 1, "base", "head", 11);
     expect(await check()).toBe(true);
+    expect(await client.canApprove("org", "app", 1, "base", "head")).toBe(false);
+    Object.assign(nodes[0]!, { status: "COMPLETED", conclusion: "FAILURE" });
+    expect(await check()).toBe(false);
+    Object.assign(nodes[0]!, { status: "COMPLETED", conclusion: "SUCCESS" });
+    expect(await client.canApprove("org", "app", 1, "base", "head")).toBe(true);
     nodes.push({ databaseId: 12, isRequired: true, status: "IN_PROGRESS", conclusion: "" });
     expect(await check()).toBe(false);
     Object.assign(nodes[1]!, { status: "COMPLETED", conclusion: "SUCCESS" });

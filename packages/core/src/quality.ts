@@ -426,6 +426,8 @@ export function computePairedBacktestScorecard(
         tally.planCredits += safeNumber(run.planCredits);
       }
       score.skipped = missing ?? "not replayed";
+      if (runA?.error !== undefined) score.a = { found: 0, matched: 0, latencyMs: safeNumber(runA.latencyMs), usd: safeNumber(runA.usd) };
+      if (runB?.error !== undefined) score.b = { found: 0, matched: 0, latencyMs: safeNumber(runB.latencyMs), usd: safeNumber(runB.usd) };
       if (runA && runA.error === undefined) score.a = { found: runA.findings.length, matched: matchFindings(runA.findings, truth, options).matched.length, latencyMs: safeNumber(runA.latencyMs), usd: safeNumber(runA.usd) };
       if (runB && runB.error === undefined) score.b = { found: runB.findings.length, matched: matchFindings(runB.findings, truth, options).matched.length, latencyMs: safeNumber(runB.latencyMs), usd: safeNumber(runB.usd) };
       fixtures.push(score);

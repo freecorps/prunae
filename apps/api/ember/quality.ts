@@ -63,6 +63,7 @@ import {
   type BacktestArmConfig,
   type BacktestFixtureBundle,
 } from "../src/quality/backtest.ts";
+import { vBacktestConfig } from "../src/quality/config.ts";
 import { stagedArmRunner } from "../src/quality/staged.ts";
 import {
   BUGFIX_SOURCE,
@@ -620,8 +621,7 @@ function peerRecallReport(ctx: QueryCtx, repoId: Id<"repositories"> | undefined)
 // Paired A/B backtests (#26)
 // ===============================================================================================================
 
-const vReasoning = v.union(v.literal("none"), v.literal("low"), v.literal("medium"), v.literal("high"));
-export const vBacktestConfig = v.object({ label: v.string(), model: v.string(), reasoning: vReasoning, promptRevision: v.string(), pipeline: v.optional(v.union(v.literal("single"), v.literal("staged"))) });
+
 
 const vGroundTruthInput = v.object({
   path: v.string(),
@@ -874,7 +874,10 @@ export const runBacktestArm = internalAction({
         throw new Error("Replay budget exhausted");
       }
       calls++;
-      const result = await streamLlm(options, request);
+      // A hedged request would start a second transport attempt outside the per-fixture counter.
+      const bounded = { ...request };
+      if (config.pipeline === "staged") delete bounded.hedgeAfterMs;
+      const result = await streamLlm(options, bounded);
       const model = result.model ?? request.model;
       const cost = estimateCallCost(endpoint, model, result.usage);
       usd += cost.estimatedUsd;
@@ -936,7 +939,7 @@ type ArmEvent = { ok: true; summary: ArmSummary } | { ok: false; error: string }
 
 function isArmSummary(value: unknown): value is ArmSummary {
   const o = value as Partial<ArmSummary> | null;
-  return !!o && typeof o.found === "number" && typeof o.matched === "number" && typeof o.latencyMs === "number" && typeof o.usd === "number" && typeof o.planCredits === "number";
+  return !!o && (o.error === undefined || typeof o.error === "string") && typeof o.found === "number" && typeof o.matched === "number" && typeof o.latencyMs === "number" && typeof o.usd === "number" && typeof o.planCredits === "number";
 }
 
 /** `onComplete` of an arm item: writes its outcome on the run (live progress) and wakes the workflow. */
@@ -948,13 +951,11 @@ export const armSettled = internalMutation({
     const { runId, fixtureRowId, arm } = context;
     const run = ctx.db.get(runId);
     if (!run || run.status !== "running") return null;
-    const event: ArmEvent =
-      result.kind === "success" && isArmSummary(result.returnValue)
-        ? { ok: true, summary: result.returnValue }
-        : { ok: false, error: result.kind === "failed" ? result.error.slice(0, 500) : result.kind === "canceled" ? "canceled" : "the arm returned no result" };
-    const value = event.ok
-      ? event.summary
-      : { found: 0, matched: 0, latencyMs: 0, usd: 0, planCredits: 0, error: event.error };
+    const value: ArmSummary = result.kind === "success" && isArmSummary(result.returnValue)
+      ? result.returnValue
+      : { found: 0, matched: 0, latencyMs: 0, usd: 0, planCredits: 0,
+          error: result.kind === "failed" ? result.error.slice(0, 500) : result.kind === "canceled" ? "canceled" : "the arm returned no result" };
+    const event: ArmEvent = value.error === undefined ? { ok: true, summary: value } : { ok: false, error: value.error };
     const fixtureResults = run.fixtureResults.map((r) => (r.fixtureId === fixtureRowId ? { ...r, [arm]: value } : r));
     ctx.db.patch(runId, {
       fixtureResults,
@@ -1149,7 +1150,7 @@ export const runBacktest = workflow.define({
 
 type ArmResult = NonNullable<Doc<"backtestRuns">["fixtureResults"][number]["a"]>;
 
-/** An arm's score over the fixtures both arms have finished so far (the final scorecard replaces it). */
+/** Accuracy and latency use complete pairs. Spend counts all attempts, including failed arms. */
 function liveScore(run: Doc<"backtestRuns">, groundTruthOf: (id: Id<"backtestFixtures">) => number, arm: "a" | "b") {
   const paired = run.fixtureResults.filter((r) => r.a && r.b && r.a.error === undefined && r.b.error === undefined);
   if (paired.length === 0) return undefined;

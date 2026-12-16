@@ -157,6 +157,7 @@ describe("computePairedBacktestScorecard", () => {
     expect(card.fixturesSkipped).toBe(1);
     expect(card.a.usd).toBeCloseTo(0.03);
     expect(card.b.usd).toBeCloseTo(0.05);
+    expect(card.fixtures.find(f => f.fixtureId === "fx1")?.b?.usd).toBeCloseTo(0.02);
     expect(card.fixtures.find((f) => f.fixtureId === "fx1")?.skipped).toBe("B failed: timeout");
     const none = computePairedBacktestScorecard({ fixtures: [] }, { fixtures: [] }, {});
     expect(none.fixturesPaired).toBe(0);

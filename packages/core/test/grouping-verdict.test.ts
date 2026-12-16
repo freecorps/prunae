@@ -141,6 +141,8 @@ describe("computeVerdict", () => {
     for (const filesSkipped of [0, 1]) {
       const prior = computeVerdict({ findings: [], carriedForward: [{ severity: "low" }], filesSkipped });
       const current = computeVerdict({ findings: [{ severity: "info" }], filesSkipped });
+      expect(prior.verdict).toBe(filesSkipped ? "partial" : "comment");
+      expect(current.verdict).toBe(filesSkipped ? "partial" : "comment");
       expect(checkConclusionFor(prior)).toBe("failure");
       expect(checkConclusionFor(current)).toBe("failure");
       expect(reviewEventFor(prior.verdict)).toBe("COMMENT");
@@ -192,6 +194,15 @@ describe("Markdown formatting", () => {
       body: lead + " " + "A second request arrives. ".repeat(24) + "\n\n**Suggested fix** Use the invoice ID as the key." });
     expect(comment).toContain(lead + "\n\n<details>");
     expect(comment).toContain("</details>\n\n**Suggested fix** Use the invoice ID as the key.");
+  });
+
+  it("preserves abbreviations, code spans and single-newline repairs", () => {
+    for (const start of ["The names are separated by periods e.g. London", "Consider the literal `a very long sentence. Next word`"]) {
+      const body = start + " " + "detail ".repeat(70) + "\n**Suggested fix** Use a stable identifier.";
+      const text = formatInlineComment({ severity: "medium", category: "bug", title: "Fix the key", body });
+      expect(text).not.toContain("<details>");
+      expect(text).toContain("\n\n**Suggested fix** Use a stable identifier.");
+    }
   });
 
   it("shows a suggestion as plain code when it cannot be committed, with a longer fence for backticks", () => {

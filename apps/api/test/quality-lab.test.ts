@@ -1,7 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
-import { DEGRADED_SYSTEM_PROMPT } from "../src/review/prompts.ts";
+import { DEGRADED_SYSTEM_PROMPT, SYSTEM_PASS_PROMPT, SECURITY_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime } from "../src/review/runtime.ts";
 import { setQualityRuntime } from "../src/quality/backtest.ts";
 import { PEER_RULE_DRAFT_SYSTEM_PROMPT } from "../src/quality/peerRecall.ts";
@@ -421,6 +421,28 @@ describe("paired A/B backtests", () => {
   async function archive(shard: string, input: Record<string, unknown>) {
     return runAsMember("quality:archiveFixture", input, shard);
   }
+
+  it("runs both submit-only side passes on a multipart replay and bounds UTF-8 context", async () => {
+    const shard = newShard("multipart");
+    const llm = fakeLlm(c => submit(c.model, []));
+    setReviewRuntime({ llmFetch: llm.fetch, chunk: { maxPartTokens: 125 } });
+    await setupOrg(shard);
+    await archive(shard, { repoFullName: "Acme/App", prNumber: 70, headSha: HEAD, diff: INVOICE_DIFF + ROUTES_DIFF,
+      files: [{ path: rounding.path, content: "字".repeat(9000) }], groundTruth: [] });
+    const configA = { label: "A", model: MODEL_A, reasoning: "none", promptRevision: "current" };
+    const runId = await ok("mutation", "quality:startBacktest",
+      { configA, configB: { ...configA, pipeline: "staged", label: "B", model: MODEL_B }, fixtureKeys: [] }, shard);
+    const done = await waitFor(
+      async () => (await ok("query", "quality:listBacktests", {}, shard)).find((r: any) => r._id === runId),
+      (r: any) => r?.status === "completed" || r?.status === "failed",
+    );
+    expect(done.error).toBeUndefined();
+    const calls = llm.calls.filter(c => c.model === MODEL_B);
+    expect(calls.every(c => !c.user.includes("字"))).toBe(true);
+    for (const system of [SYSTEM_PASS_PROMPT, SECURITY_PASS_PROMPT]) {
+      expect(calls.filter(c => c.system === system).map(c => c.tools)).toEqual([["submit_review"]]);
+    }
+  });
 
   it("pairs the same model in single and staged modes, scoring only publishable findings after critique", async () => {
     const shard = newShard("staged");
