@@ -188,6 +188,19 @@ describe("Markdown formatting", () => {
     );
   });
 
+  it("keeps model HTML out of the comment structure and preserves committable code", () => {
+    const text = formatInlineComment({
+      severity: "high", category: "billing</sub>", title: "Unexpected <details>",
+      body: "The total is negative when `x < y`.</details>\n\n**Suggested  fix** Remove <summary>.",
+      suggestion: "return <summary>{total}</summary>;",
+    });
+    expect(text).toContain("Unexpected &lt;details>");
+    expect(text).toContain("<sub>High · billing&lt;/sub></sub>");
+    expect(text).toContain("`x < y`.&lt;/details>");
+    expect(text).toContain("**Suggested fix** Remove &lt;summary>.");
+    expect(text).toContain("```suggestion\nreturn <summary>{total}</summary>;\n```");
+  });
+
   it("folds a long explanation without hiding the repair", () => {
     const lead = "A retry after the first write charges the invoice twice.";
     const comment = formatInlineComment({ severity: "high", category: "billing", title: "Deduplicate invoice writes",
