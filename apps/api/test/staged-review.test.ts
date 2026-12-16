@@ -877,6 +877,20 @@ describe("review building blocks", () => {
     expect(budget.degradedCallMs()).toBeNull();
   });
 
+  it("honors a fallback reserve above two minutes without crossing the critique deadline", () => {
+    const plan = planReviewBudget(0, resolveBudgetSettings({ degradedCallSeconds: 150, critiqueShare: 0.95 }));
+    let now = 0;
+    const budget = BudgetTracker.forStage(plan, () => now);
+    expect(budget.thinkingTurnMs()).toBe(120_000);
+    expect(budget.degradedCallMs()).toBe(150_000);
+    now = 130_000;
+    expect(budget.degradedCallMs()).toBe(150_000); // only 140s of part time remain
+    now = 275_000;
+    expect(budget.degradedCallMs()).toBe(10_000);
+    now = 285_000;
+    expect(budget.degradedCallMs()).toBeNull();
+  });
+
   it("lets queued parts and critique start after a delay without extending the global cutoff on retries", () => {
     const plan = planReviewBudget(0, resolveBudgetSettings());
     let now = 360_000;

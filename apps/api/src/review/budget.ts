@@ -148,11 +148,12 @@ export class BudgetTracker {
   }
 
   /**
-   * An early failure can spend unused part time on fallback, up to two minutes. A late failure can
-   * still use its reserve, clipped to the remaining critique window. Skip if less than a second remains.
+   * The fallback can use up to two minutes of unused part time or its configured reserve, whichever
+   * is larger. The critique deadline bounds both. Skip if less than a second remains.
    */
   degradedCallMs(): number | null {
-    const ms = Math.min(this.critiqueRemainingMs(), Math.max(this.partsRemainingMs(), this.plan.degradedCallMs));
-    return ms >= 1000 ? Math.min(ms, 120_000) : null;
+    const unused = Math.min(this.partsRemainingMs(), 120_000);
+    const ms = Math.min(this.critiqueRemainingMs(), Math.max(unused, this.plan.degradedCallMs));
+    return ms >= 1000 ? ms : null;
   }
 }
