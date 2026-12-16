@@ -19,6 +19,9 @@ export default defineApp({
     // Dashboard sign-in with GitHub (Better Auth social provider; off unless both are set).
     GITHUB_OAUTH_CLIENT_ID: v.optional(v.string()),
     GITHUB_OAUTH_CLIENT_SECRET: v.optional(v.string()),
+    // Set DISABLE_SIGNUP=true to lock new user registrations; optional SIGNUP_ALLOWED_EMAILS="you@x.com,@company.com".
+    DISABLE_SIGNUP: v.optional(v.string()),
+    SIGNUP_ALLOWED_EMAILS: v.optional(v.string()),
   },
 })
   .use(workflows)

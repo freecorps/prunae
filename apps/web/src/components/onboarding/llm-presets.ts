@@ -12,6 +12,7 @@ export interface ProviderOption {
   hint: string;
   baseUrl: string;
   defaultModel: string;
+  defaultSecretRef: string;
   recommended?: boolean;
 }
 
@@ -22,6 +23,7 @@ export const PROVIDERS: readonly ProviderOption[] = [
     hint: "One-click preset, plan-aware concurrency",
     baseUrl: "https://amr-link.open-design.ai/v1",
     defaultModel: "deepseek-v4.1-flash-eco",
+    defaultSecretRef: "OPENDESIGN_API_KEY",
     recommended: true,
   },
   {
@@ -30,6 +32,7 @@ export const PROVIDERS: readonly ProviderOption[] = [
     hint: "GPT-5 family, Responses-compatible",
     baseUrl: "https://api.openai.com/v1",
     defaultModel: "gpt-5.2",
+    defaultSecretRef: "OPENAI_API_KEY",
   },
   {
     id: "anthropic",
@@ -37,6 +40,7 @@ export const PROVIDERS: readonly ProviderOption[] = [
     hint: "Claude with adaptive thinking",
     baseUrl: "https://api.anthropic.com/v1",
     defaultModel: "claude-sonnet-5-5",
+    defaultSecretRef: "ANTHROPIC_API_KEY",
   },
   {
     id: "cloudflare-gateway",
@@ -44,6 +48,7 @@ export const PROVIDERS: readonly ProviderOption[] = [
     hint: "Any provider through your gateway",
     baseUrl: "https://gateway.ai.cloudflare.com/v1/{accountId}/{gatewayId}/compat",
     defaultModel: "openai/gpt-5.2",
+    defaultSecretRef: "AI_GATEWAY_TOKEN",
   },
 ];
 

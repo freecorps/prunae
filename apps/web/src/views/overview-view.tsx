@@ -1,17 +1,161 @@
+import { makeFunctionReference } from "@freecorps/ember-client";
 import { Activity, Gauge, GitPullRequest, ShieldCheck } from "lucide-react";
 import { motion } from "motion/react";
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { toast } from "sonner";
-import { OnboardingWizard } from "@/components/onboarding/onboarding-wizard";
-import { useSession } from "@/lib/session";
+import { planById, providerById } from "@/components/onboarding/llm-presets";
+import { OnboardingWizard, type OnboardingResult } from "@/components/onboarding/onboarding-wizard";
+import type { OnboardingRepo } from "@/components/onboarding/preview-repos";
+import { useNow } from "@/components/reviews/use-now";
 import { EASE_IN_OUT } from "@/lib/motion";
+import { useSession } from "@/lib/session";
+import {
+  allowanceGauges,
+  defaultHeadroomSlots,
+  formatPercent,
+  formatResetIn,
+  formatUsd,
+  useCostsData,
+} from "@/lib/use-costs-data";
+import { useReviewsData } from "@/lib/use-reviews-data";
 import { cn } from "@/lib/utils";
 import { ViewHeader } from "./placeholder-view";
 
-/** Overview: first-run setup next to the org's pulse (preview numbers until #23/#24 wire live queries). */
+const LINK_INSTALLATION_REF = makeFunctionReference<
+  "action",
+  { githubInstallationId: number },
+  { orgShardKey: string; accountLogin: string; repositoriesSynced: number }
+>("installations:linkToActiveOrg");
+
+function readInstallationIdFromUrl(): number | null {
+  if (typeof window === "undefined") return null;
+  const raw = new URLSearchParams(window.location.search).get("installation_id");
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function clearInstallationIdFromUrl(): void {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("installation_id")) return;
+  url.searchParams.delete("installation_id");
+  url.searchParams.delete("setup_action");
+  window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+}
+
+/** Overview: first-run setup next to the org's pulse (live shard data when signed in, preview numbers otherwise). */
 export function OverviewView() {
-  const { activeOrg, session, backend } = useSession();
+  const { activeOrg, session, backend, client } = useSession();
+  const reviewsData = useReviewsData();
+  const costsData = useCostsData();
   const preview = session?.mode !== "live";
+  const now = useNow(!preview, 60_000);
+  const linkedRef = useRef<number | null>(null);
+
+  const linkInstallation = useCallback(async (): Promise<boolean> => {
+    if (preview) return true;
+    const installationId = readInstallationIdFromUrl();
+    if (installationId !== null && client) {
+      try {
+        const res = await client.action(LINK_INSTALLATION_REF, { githubInstallationId: installationId });
+        clearInstallationIdFromUrl();
+        toast.success(`Connected @${res.accountLogin}`, {
+          description:
+            res.repositoriesSynced > 0
+              ? `Synced ${res.repositoriesSynced} ${res.repositoriesSynced === 1 ? "repository" : "repositories"}.`
+              : "GitHub App linked to this organization.",
+        });
+        return true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Could not link GitHub App installation.";
+        toast.error("GitHub App link failed", { description: message });
+        return false;
+      }
+    }
+    return reviewsData.repositories.length > 0;
+  }, [client, preview, reviewsData.repositories.length]);
+
+  // If GitHub redirected back here with `?installation_id=...`, bind it to the active org automatically.
+  useEffect(() => {
+    if (preview || !client || !activeOrg || activeOrg.id.startsWith("personal_")) return;
+    const installationId = readInstallationIdFromUrl();
+    if (installationId === null || linkedRef.current === installationId) return;
+    linkedRef.current = installationId;
+    void linkInstallation();
+  }, [activeOrg, client, linkInstallation, preview]);
+
+  const onboardingRepos = useMemo<OnboardingRepo[] | undefined>(() => {
+    if (preview) return undefined;
+    return reviewsData.repositories.map((repo) => ({
+      id: repo.id,
+      fullName: repo.fullName,
+      language: repo.defaultBranch,
+      openPulls: reviewsData.reviews.filter((r) => r.repoId === repo.id).length,
+    }));
+  }, [preview, reviewsData.repositories, reviewsData.reviews]);
+
+  const handleComplete = useCallback(
+    async ({ endpoint, repositories }: OnboardingResult): Promise<boolean> => {
+      if (preview) {
+        toast.success(
+          repositories.length > 0
+            ? `Auto-review enabled on ${repositories.length} ${repositories.length === 1 ? "repository" : "repositories"}`
+            : "Setup complete",
+        );
+        return true;
+      }
+
+      const preset = providerById(endpoint.provider);
+      const plan = endpoint.provider === "opendesign" ? planById(endpoint.plan) : undefined;
+      const maxConcurrency = plan?.concurrency ?? 8;
+      const alreadyExists = costsData.endpoints.some(
+        (existing) => existing.provider === endpoint.provider && existing.baseUrl === endpoint.baseUrl,
+      );
+
+      if (!alreadyExists) {
+        const name = plan ? `${preset.label} · ${plan.label}` : preset.label;
+        const result = await costsData.createEndpoint({
+          name,
+          provider: endpoint.provider,
+          baseUrl: endpoint.baseUrl,
+          secretRef: endpoint.secretRef ?? preset.defaultSecretRef,
+          ...(plan ? { planId: plan.id } : {}),
+          maxConcurrency,
+          headroomSlots: defaultHeadroomSlots(maxConcurrency),
+          enabled: true,
+        });
+        if (!result.ok) {
+          toast.error("Could not save LLM endpoint", { description: result.error });
+          return false;
+        }
+      }
+
+      const selected = new Set(repositories);
+      await Promise.all(
+        reviewsData.repositories.map((repo) => {
+          const want = selected.has(repo.fullName);
+          return repo.autoReview === want ? Promise.resolve(true) : reviewsData.setAutoReview(repo.id, want);
+        }),
+      );
+
+      toast.success(
+        repositories.length > 0
+          ? `Saved endpoint and enabled auto-review on ${repositories.length} ${repositories.length === 1 ? "repository" : "repositories"}`
+          : "LLM endpoint saved to workspace",
+      );
+      return true;
+    },
+    [costsData, preview, reviewsData],
+  );
+
+  // Live pulse metrics for the right-hand column.
+  const openDesignEndpoint = costsData.endpoints.find((e) => e.provider === "opendesign" && e.planId !== undefined);
+  const fiveHourGauge = openDesignEndpoint
+    ? allowanceGauges(openDesignEndpoint, costsData.usage[openDesignEndpoint.id])[0]
+    : undefined;
+  const totalFindings = reviewsData.reviews.reduce((sum, r) => sum + r.findingsPosted, 0);
+  const totalUsd = reviewsData.reviews.reduce((sum, r) => sum + r.estimatedUsd, 0);
 
   return (
     <div className="space-y-6">
@@ -23,13 +167,10 @@ export function OverviewView() {
         <OnboardingWizard
           key={activeOrg?.id ?? "none"}
           mode={session?.mode ?? "preview"}
-          onComplete={({ repositories }) =>
-            toast.success(
-              repositories.length > 0
-                ? `Auto-review enabled on ${repositories.length} ${repositories.length === 1 ? "repository" : "repositories"}`
-                : "Setup complete",
-            )
-          }
+          alreadyInstalled={!preview && reviewsData.repositories.length > 0}
+          {...(onboardingRepos !== undefined ? { repositories: onboardingRepos } : {})}
+          verifyInstallation={linkInstallation}
+          onComplete={handleComplete}
         />
         <div className="flex flex-col gap-4">
           <StatusCard
@@ -45,20 +186,31 @@ export function OverviewView() {
 
           <StatusCard icon={<Gauge />} title="Allowance · 5h window" aside={<PreviewTag show={preview} />}>
             <div className="flex items-baseline justify-between">
-              <span className="font-mono text-xl tabular-nums">{preview ? "38%" : "—"}</span>
+              <span className="font-mono text-xl tabular-nums">
+                {preview ? "38%" : fiveHourGauge ? formatPercent(fiveHourGauge.ratio) : "—"}
+              </span>
               <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                {preview ? "resets in 2h 14m" : "awaiting first call"}
+                {preview
+                  ? "resets in 2h 14m"
+                  : fiveHourGauge?.resetsAt !== undefined
+                    ? formatResetIn(fiveHourGauge.resetsAt, now)
+                    : openDesignEndpoint
+                      ? "Rolling 5 hours"
+                      : "awaiting endpoint"}
               </span>
             </div>
-            <Meter value={preview ? 0.38 : 0} />
+            <Meter value={preview ? 0.38 : (fiveHourGauge?.ratio ?? 0)} />
           </StatusCard>
 
           <StatusCard icon={<GitPullRequest />} title="Last 7 days" aside={<PreviewTag show={preview} />}>
             <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-              <Stat label="Reviews" value={preview ? "42" : "—"} />
-              <Stat label="Findings" value={preview ? "117" : "—"} />
-              <Stat label="Median time" value={preview ? "2m 14s" : "—"} />
-              <Stat label="Spend" value={preview ? "$3.81" : "—"} />
+              <Stat label="Reviews" value={preview ? "42" : String(reviewsData.reviews.length)} />
+              <Stat label="Findings" value={preview ? "117" : String(totalFindings)} />
+              <Stat
+                label="Endpoints"
+                value={preview ? "3" : String(costsData.endpoints.filter((e) => e.enabled).length)}
+              />
+              <Stat label="Spend" value={preview ? "$3.81" : formatUsd(totalUsd)} />
             </dl>
           </StatusCard>
 

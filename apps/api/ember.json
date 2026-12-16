@@ -13,7 +13,8 @@
       },
       "vars": {
         "GITHUB_APP_ID": "6242027",
-        "GITHUB_OAUTH_CLIENT_ID": "Iv23li1uEFYWldhPMbXF"
+        "GITHUB_OAUTH_CLIENT_ID": "Iv23li1uEFYWldhPMbXF",
+        "DISABLE_SIGNUP": "true"
       }
     }
   },

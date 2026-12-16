@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { AuthMode } from "@/lib/session";
 import { EASE_IN_OUT, EASE_OUT, PILL_SPRING } from "@/lib/motion";
+import { validateSecretRef } from "@/lib/use-costs-data";
 import { cn } from "@/lib/utils";
 import { GITHUB_APP_INSTALL_URL } from "@/lib/views";
 import {
@@ -54,18 +55,20 @@ export interface ConnectionResult {
 }
 
 export interface OnboardingResult {
-  endpoint: Omit<LlmEndpointDraft, "apiKey">;
+  endpoint: Omit<LlmEndpointDraft, "apiKey"> & { secretRef?: string };
   repositories: string[];
 }
 
 export interface OnboardingWizardProps {
   mode?: AuthMode;
   repositories?: readonly OnboardingRepo[];
+  /** True when the active org already has the GitHub App installed (e.g. synced repos). */
+  alreadyInstalled?: boolean;
   /** Checks whether the GitHub App is installed for the active org. */
   verifyInstallation?: () => Promise<boolean>;
   /** Sends a tiny completion to the endpoint. */
   testConnection?: (endpoint: LlmEndpointDraft) => Promise<ConnectionResult>;
-  onComplete?: (result: OnboardingResult) => void;
+  onComplete?: (result: OnboardingResult) => void | Promise<boolean | void>;
   className?: string;
 }
 
@@ -120,6 +123,7 @@ const stepVariants: Variants = {
 export function OnboardingWizard({
   mode = "preview",
   repositories,
+  alreadyInstalled = false,
   verifyInstallation,
   testConnection,
   onComplete,
@@ -128,14 +132,15 @@ export function OnboardingWizard({
   const [step, setStep] = useState(0);
   const [direction, setDirection] = useState(1);
   const [done, setDone] = useState(false);
-  const [install, setInstall] = useState<InstallStatus>("not-installed");
+  const [saving, setSaving] = useState(false);
+  const [install, setInstall] = useState<InstallStatus>(alreadyInstalled ? "installed" : "not-installed");
   const [installHint, setInstallHint] = useState<string | null>(null);
   const [endpoint, setEndpoint] = useState<LlmEndpointDraft>(() => ({
     provider: "opendesign",
     plan: "plus",
     model: providerById("opendesign").defaultModel,
     baseUrl: providerById("opendesign").baseUrl,
-    apiKey: "",
+    apiKey: mode === "live" ? providerById("opendesign").defaultSecretRef : "",
   }));
   const [connection, setConnection] = useState<{ status: ConnectionStatus; result?: ConnectionResult }>({
     status: "idle",
@@ -174,7 +179,12 @@ export function OnboardingWizard({
 
   const selectProvider = (provider: ProviderId) => {
     const preset = providerById(provider);
-    updateEndpoint({ provider, model: preset.defaultModel, baseUrl: preset.baseUrl });
+    updateEndpoint({
+      provider,
+      model: preset.defaultModel,
+      baseUrl: preset.baseUrl,
+      ...(mode === "live" ? { apiKey: preset.defaultSecretRef } : {}),
+    });
   };
 
   const onTest = async () => {
@@ -185,11 +195,21 @@ export function OnboardingWizard({
 
   const enabledCount = repos.filter((r) => enabled[r.id]).length;
 
-  const finish = () => {
-    const { apiKey: _apiKey, ...publicEndpoint } = endpoint;
-    onComplete?.({ endpoint: publicEndpoint, repositories: repos.filter((r) => enabled[r.id]).map((r) => r.fullName) });
-    setDirection(1);
-    setDone(true);
+  const finish = async () => {
+    const { apiKey, ...publicEndpoint } = endpoint;
+    const payload: OnboardingResult = {
+      endpoint: mode === "live" ? { ...publicEndpoint, secretRef: apiKey.trim() } : publicEndpoint,
+      repositories: repos.filter((r) => enabled[r.id]).map((r) => r.fullName),
+    };
+    setSaving(true);
+    try {
+      const ok = await onComplete?.(payload);
+      if (ok === false) return;
+      setDirection(1);
+      setDone(true);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const restart = () => {
@@ -198,7 +218,15 @@ export function OnboardingWizard({
     setStep(0);
   };
 
-  const canContinue = step === 0 ? install === "installed" : step === 1 ? endpoint.apiKey.trim().length > 0 : true;
+  const secretError = mode === "live" ? validateSecretRef(endpoint.apiKey.trim()) : null;
+  const canContinue =
+    step === 0
+      ? install === "installed"
+      : step === 1
+        ? mode === "live"
+          ? secretError === null
+          : endpoint.apiKey.trim().length > 0
+        : true;
   const progress = done ? 1 : step / STEPS.length;
 
   return (
@@ -270,6 +298,8 @@ export function OnboardingWizard({
               <GithubStep status={install} hint={installHint} onInstall={onInstall} onVerify={() => void onVerify()} />
             ) : step === 1 ? (
               <LlmStep
+                mode={mode}
+                secretError={secretError}
                 endpoint={endpoint}
                 connection={connection}
                 onProvider={selectProvider}
@@ -325,7 +355,14 @@ export function OnboardingWizard({
                 <ArrowRight />
               </Button>
             ) : (
-              <Button type="button" size="sm" className="pressable text-[13px]" onClick={finish}>
+              <Button
+                type="button"
+                size="sm"
+                className="pressable text-[13px]"
+                disabled={saving}
+                onClick={() => void finish()}
+              >
+                {saving ? <LoaderCircle className="animate-spin" /> : null}
                 {enabledCount > 0
                   ? `Enable auto-review on ${enabledCount} ${enabledCount === 1 ? "repository" : "repositories"}`
                   : "Finish setup"}
@@ -482,12 +519,16 @@ function GithubStep({
 }
 
 function LlmStep({
+  mode,
+  secretError,
   endpoint,
   connection,
   onProvider,
   onChange,
   onTest,
 }: {
+  mode: AuthMode;
+  secretError: string | null;
   endpoint: LlmEndpointDraft;
   connection: { status: ConnectionStatus; result?: ConnectionResult };
   onProvider: (provider: ProviderId) => void;
@@ -497,6 +538,8 @@ function LlmStep({
   const id = useId();
   const isOpenDesign = endpoint.provider === "opendesign";
   const plan = planById(endpoint.plan);
+  const preset = providerById(endpoint.provider);
+  const isLive = mode === "live";
 
   return (
     <div>
@@ -639,7 +682,7 @@ function LlmStep({
 
       <div className="mt-5 flex flex-col gap-1.5">
         <Label htmlFor={`${id}-key`} className="text-[12.5px] text-muted-foreground">
-          API key
+          {isLive ? "Worker secret name" : "API key"}
         </Label>
         <div className="flex gap-2">
           <div className="relative flex-1">
@@ -649,10 +692,10 @@ function LlmStep({
             />
             <Input
               id={`${id}-key`}
-              type="password"
+              type={isLive ? "text" : "password"}
               autoComplete="off"
               spellCheck={false}
-              placeholder={isOpenDesign ? "od-…" : "sk-…"}
+              placeholder={isLive ? preset.defaultSecretRef : isOpenDesign ? "od-…" : "sk-…"}
               value={endpoint.apiKey}
               onChange={(e) => onChange({ apiKey: e.target.value })}
               className="h-9 pl-8 font-mono text-[12.5px]"
@@ -664,12 +707,22 @@ function LlmStep({
             size="sm"
             className="pressable h-9 text-[13px]"
             onClick={onTest}
-            disabled={!endpoint.apiKey.trim() || connection.status === "testing"}
+            disabled={
+              isLive
+                ? secretError !== null || connection.status === "testing"
+                : !endpoint.apiKey.trim() || connection.status === "testing"
+            }
           >
             {connection.status === "testing" ? <LoaderCircle className="animate-spin" /> : <PlugZap />}
             Test connection
           </Button>
         </div>
+        {isLive ? (
+          <p className={cn("text-[11.5px]", secretError ? "text-destructive" : "text-muted-foreground")}>
+            {secretError ??
+              `References the Cloudflare Worker secret (e.g. ${preset.defaultSecretRef}). Never paste raw API keys here.`}
+          </p>
+        ) : null}
         <div aria-live="polite" className="min-h-[18px] text-[12px]">
           {connection.status === "ok" ? (
             <span className="inline-flex items-center gap-1.5 text-success">
