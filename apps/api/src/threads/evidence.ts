@@ -41,9 +41,10 @@ const DISMISSAL =
 
 /** Feedback a thread reply carries on its finding: an explicit dismissal, or nothing. */
 export function classifyReplyFeedback(body: string): "dismiss" | null {
-  const text = stripCode(body);
+  const text = stripCode(body).trim();
   if (/(?:not|never|n't|não|nao|nunca)\s+(?:(?:a|um|é|e|the|foi|is|an|o)\s+){0,3}(?:false positive|falso positivo|por design|comportamento esperado|intentional|by design|expected behaviou?r)/i.test(text)) return null;
-  if (/^(?:is (?:this|it|that)|could (?:this|it)|would (?:this|it)|será que|isso é|é )[^.!?]*\?/i.test(text.trim())) return null;
+  const question = /^(?:is (?:this|it|that)|could (?:this|it)|would (?:this|it)|será que|isso é|é )[^.!?]*\?\s*/i.exec(text);
+  if (question && !/^(?:yes|sim)(?:[,.!:\s]|$)/i.test(text.slice(question[0].length))) return null;
   return DISMISSAL.test(text) || /(?:falso positivo|já (?:é )?valida|por design|comportamento esperado|no change needed|caller already validates)/i.test(text) ? "dismiss" : null;
 }
 
