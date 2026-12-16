@@ -258,6 +258,7 @@ export default defineSchema({
     }).index("by_review", ["reviewId", "partIndex"]),
 
     findings: defineTable({
+      ruleId: v.optional(v.id("learnedRules")),
       reviewId: v.id("reviews"),
       repoId: v.id("repositories"),
       prNumber: v.number(),

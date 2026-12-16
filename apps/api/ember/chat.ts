@@ -335,17 +335,11 @@ export const handleComment = internalMutation({
       return { status, threadId: thread._id, messageId, mode: "notice" };
     }
 
-    let feedback: ChatHandleResult["feedback"];
-    if (finding && classifyReplyFeedback(req.comment.body) === "dismiss") {
-      applyFindingFeedback(ctx, finding, "dismiss", { reason: req.comment.body.slice(0, 2_000), source: "github", actor: req.comment.author });
-      feedback = "dismiss";
-    }
-
-    const mode: ChatMode = finding && feedback === undefined && claimsFix(req.comment.body) ? "verification" : "chat";
+    const mode: ChatMode = finding && (classifyReplyFeedback(req.comment.body) || claimsFix(req.comment.body)) ? "verification" : "chat";
     const stage = finding || req.trigger === "thread_reply" ? "thread_reply" : "chat";
     const messageId = insertAssistant(ctx, thread._id, mode, { triggerCommentId: req.comment.id });
     const run = startRun(ctx, repo, messageId, stage);
-    return { status: "queued", threadId: thread._id, messageId, mode, ...(feedback ? { feedback } : {}), ...run };
+    return { status: "queued", threadId: thread._id, messageId, mode, ...run };
   },
 });
 
@@ -532,11 +526,15 @@ export const recordPosted = internalMutation({
 
 /** A whole-fix verdict on the finding: `fixed` resolves it; the others keep it open. */
 export const recordVerification = internalMutation({
-  args: { findingId: v.id("findings"), verdict: vVerdict },
-  handler: (ctx, { findingId, verdict }) => {
+  args: { findingId: v.id("findings"), verdict: vVerdict, dispute: v.optional(v.object({ actor: v.string(), reason: v.string() })) },
+  handler: (ctx, { findingId, verdict, dispute }) => {
     const finding = ctx.db.get(findingId);
     if (!finding) return { resolved: false };
     const resolve = verdict === "fixed" && (finding.status === "posted" || finding.status === "draft");
+    if (dispute && resolve) {
+      applyFindingFeedback(ctx, finding, "dismiss", { ...dispute, source: "github" });
+      return { resolved: true };
+    }
     ctx.db.patch(findingId, {
       verification: verdict,
       ...(resolve ? { status: "resolved" as const, resolvedAt: ctx.now } : {}),
@@ -861,7 +859,8 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
   if (!finding) return runChat(ctx, context, github, head, "thread_reply");
   const reply = context.trigger?.text ?? "";
   const originalSha = context.findingReview?.headSha ?? head.headSha ?? "";
-  const headSha = head.headSha ?? originalSha;
+  const dispute = classifyReplyFeedback(reply) === "dismiss";
+  const headSha = dispute ? originalSha : head.headSha ?? originalSha;
 
   // The fix: every file changed between the reviewed head and the PR head.
   let fixFiles: PullRequestFile[] = [];
@@ -951,6 +950,7 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
               category: finding.category,
             },
             reply,
+            dispute,
             replyAuthor: context.trigger?.author ?? "developer",
             originalSha,
             headSha,
@@ -967,7 +967,12 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
       deadlineMs: 120_000,
     });
     reasoning = result.reasoning;
-    verdict = guardVerdict(parseVerdict(result.toolCalls, result.text), { findingPath: finding.path, windows, deletedPaths: deleted });
+    const parsed = parseVerdict(result.toolCalls, result.text);
+    const evidence = parseReferences(parsed.explanation, { knownPaths: wanted.keys() });
+    verdict = guardVerdict(parsed, { findingPath: finding.path, windows, deletedPaths: deleted, references: [...refs, ...evidence] });
+    if (verdict.verdict === "fixed" && dispute && (!context.findingReview?.headSha || !evidence.some(e => e.line !== undefined))) {
+      verdict = { verdict: "unverifiable", explanation: "The original review lacks a verifiable counterexample." };
+    }
   }
 
   if (verdict.verdict === "unverifiable") {
@@ -977,15 +982,21 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
       }`,
     );
   }
-  await ctx.runMutation(internal.chat.recordVerification, { findingId: finding._id, verdict: verdict.verdict });
+  const recorded = await ctx.runMutation(internal.chat.recordVerification, {
+    findingId: finding._id, verdict: verdict.verdict,
+    ...(dispute ? { dispute: { actor: context.trigger?.author ?? "developer", reason: redactText(verdict.explanation).slice(0, 2000) } } : {}),
+  });
+  const response = dispute
+    ? (verdict.verdict === "fixed" ? "I retract this finding. " : "Keeping this thread open. ") + verdict.explanation
+    : renderVerdictReply(verdict, headSha || "unknown");
   return {
-    text: redactText(renderVerdictReply(verdict, headSha || "unknown")).slice(0, ANSWER_MAX_CHARS),
+    text: redactText(response).slice(0, ANSWER_MAX_CHARS),
     status: "done",
     citations,
     verdict: verdict.verdict,
     ...(reasoning.trim() ? { reasoning: redactText(reasoning.trim()).slice(0, 8_000) } : {}),
     reasoningMs: Date.now() - started,
-    resolveThread: verdict.verdict === "fixed",
+    resolveThread: recorded.resolved,
   };
 }
 

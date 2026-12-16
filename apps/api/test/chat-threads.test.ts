@@ -234,7 +234,7 @@ function fakeGitHub(owner: string, repo: string) {
     }
     if (path.startsWith("/contents/")) {
       const file = decodeURIComponent(path.slice("/contents/".length));
-      const text = url.searchParams.get("ref") === HEAD2 ? HEAD2_FILES[file] : undefined;
+      const text = url.searchParams.get("ref") === HEAD2 ? HEAD2_FILES[file] : file === "src/cart/total.ts" ? TOTAL_TS : undefined;
       if (text === undefined) return json({ message: "Not Found" }, 404);
       return json({ type: "file", path: file, sha: `blob-${file}`, size: text.length, encoding: "base64", content: utf8Base64(text) });
     }
@@ -634,6 +634,9 @@ describe("thread evidence", () => {
   it("maps fix patches to changed lines and classifies replies", () => {
     expect(changedLines(DISCOUNT_PATCH)).toEqual([3, 4]);
     expect(changedLines(null)).toEqual([]);
+    expect(claimsFix("Já corrigi")).toBe(true);
+    expect(claimsFix("Ainda não corrigi")).toBe(false);
+    expect(classifyReplyFeedback("Já valida no chamador")).toBe("dismiss");
     expect(claimsFix("Fixed in the latest push, thanks!")).toBe(true);
     expect(claimsFix("Done — guard added upstream")).toBe(true);
     expect(claimsFix("This is not fixed yet")).toBe(false);
@@ -678,6 +681,9 @@ describe("thread evidence", () => {
     expect(hasReadableEvidence(windows)).toBe(false);
     const fixed = { verdict: "fixed" as const, explanation: "Looks fixed." };
     expect(guardVerdict(fixed, { findingPath: "src/cart/total.ts", windows })).toMatchObject({ verdict: "unverifiable", guarded: true });
+    const readable = buildEvidenceWindows([{ path: "ok.ts", text: "let x = 1", anchors: [1], roles: ["finding"] }]);
+    expect(guardVerdict(fixed, { findingPath: "ok.ts", windows: readable, references: [{ path: "missing.ts" }] }).guarded).toBe(true);
+    expect(guardVerdict(fixed, { findingPath: "ok.ts", windows: readable, references: [{ path: "ok.ts", line: 100 }] }).guarded).toBe(true);
     // A fix that deletes the file may resolve it.
     expect(guardVerdict(fixed, { findingPath: "src/cart/total.ts", windows, deletedPaths: new Set(["src/cart/total.ts"]) })).toMatchObject({
       verdict: "fixed",
@@ -765,13 +771,14 @@ describe("whole-fix thread verification", () => {
     expect(org.github.of("POST", /\/graphql$/).filter((c) => String(c.body.query).includes("resolveReviewThread"))).toHaveLength(0);
   });
 
-  it("records a false-positive reply as dismiss feedback and still answers it", async () => {
+  it("requires a cited counterexample at the original revision before learning", async () => {
     const org = await setupOrg("Fbco", 7006, 70_006, "shop", (call) =>
-      call.kind === "chat1" ? textAnswer("Understood — I'll treat this pattern as intentional.") : textAnswer("x"),
+      call.kind === "verify" ? toolCalls([{ name: "submit_verdict", args: { verdict: "fixed", explanation: "src/cart/total.ts:4 uses an initial zero for the sum." } }]) : textAnswer("x"),
     );
-    const { findingId } = await seedFinding(org, 9, { path: "src/cart/total.ts", line: 4, githubCommentId: 7201, title: "Cart total can go negative" });
-    const reply = await deliver("pull_request_review_comment", threadReply(org, 9, 7202, 7201, "False positive: totals are clamped by the caller."));
-    expect(reply.body.dispatch).toMatchObject({ status: "queued", mode: "chat", feedback: "dismiss" });
+    const { findingId } = await seedFinding(org, 9, { path: "src/cart/total.ts", line: 4, githubCommentId: 7201, title: "Empty input crashes reduce" });
+    const reply = await deliver("pull_request_review_comment", threadReply(org, 9, 7202, 7201, "False positive: reduce uses an initial zero."));
+    expect(reply.body.dispatch).toMatchObject({ status: "queued", mode: "verification" });
+    await waitFor(() => ok("query", "chat:getThread", { threadId: reply.body.dispatch.threadId }, org.shard), answered);
     expect(await findingRow(org, findingId)).toMatchObject({ status: "dismissed", feedback: "dismiss" });
     const rules = await ok("query", "rules:list", {}, org.shard);
     expect(rules.filter((r: any) => r.sourceFindingId === findingId)).toHaveLength(1);

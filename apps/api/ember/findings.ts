@@ -61,11 +61,9 @@ export function applyFindingFeedback(
   const result: FeedbackResult = { status, rulesCounted: 0 };
   if (feedback !== "dismiss" || wasDismissed) return result;
 
-  // Active rules that covered this finding's file did not prevent the noise: their keep rate drops.
-  const covering = ctx.db
-    .query("learnedRules")
-    .withIndex("by_active", (q) => q.eq("active", true))
-    .collect()
+  // A path match alone says nothing about which rule informed the finding.
+  const attributed = finding.ruleId ? ctx.db.get(finding.ruleId) : null;
+  const covering = (attributed?.active ? [attributed] : [])
     .filter((r) =>
       ruleCoversPath(
         { rule: r.rule, active: r.active, ...(r.repoId !== undefined ? { repoId: r.repoId } : {}), ...(r.pathGlob !== undefined ? { pathGlob: r.pathGlob } : {}) },
