@@ -300,7 +300,7 @@ export function buildEvidenceWindows(sources: readonly EvidenceSource[], options
     }
     const lines = splitLines(source.text);
     const total = lines.length;
-    const anchors = [...new Set(source.anchors.filter((n) => Number.isInteger(n) && n >= 1).map((n) => Math.min(n, total)))].sort((a, b) => a - b);
+    const anchors = [...new Set(source.anchors.filter((n) => Number.isInteger(n) && n >= 1).map((n) => Math.min(n, total)))];
     const distance = new Map<number, number>();
     if (anchors.length === 0) {
       for (let n = 1; n <= Math.min(total, headLines); n += 1) distance.set(n, n);
@@ -313,7 +313,10 @@ export function buildEvidenceWindows(sources: readonly EvidenceSource[], options
         }
       }
     }
-    const order = [...distance.keys()].sort((a, b) => (distance.get(a) ?? 0) - (distance.get(b) ?? 0) || a - b);
+    // Keep anchors in caller priority order. Only surrounding context competes on distance.
+    const context = [...distance.keys()].filter((n) => distance.get(n) !== 0);
+    context.sort((a, b) => (distance.get(a) ?? 0) - (distance.get(b) ?? 0) || a - b);
+    const order = [...anchors, ...context];
     const width = String(total).length;
     const cost = new Map<number, number>();
     let wanted = 0;
@@ -345,7 +348,7 @@ export function buildEvidenceWindows(sources: readonly EvidenceSource[], options
     let used = 0;
     for (const n of c.order) {
       const cost = c.cost.get(n) ?? 0;
-      if (used + cost > allowance) break;
+      if (used + cost > allowance) continue;
       kept.push(n);
       used += cost;
     }
@@ -487,9 +490,15 @@ function asVerdict(value: unknown): FixVerdict | null {
   return null;
 }
 
+/** Some providers emit DSML tool calls as plain text instead of structured calls. */
+export function hasToolMarkup(text: string): boolean {
+  return /<\/?[｜|]+DSML[｜|]+/i.test(text);
+}
+
 /** The verdict from a `submit_verdict` call (or a JSON answer in the text); `unverifiable` when unparseable. */
 export function parseVerdict(toolCalls: readonly LlmToolCall[], text: string): ParsedVerdict {
   const raw = toolCalls.find((c) => c.name === SUBMIT_VERDICT)?.arguments ?? text;
+  if (hasToolMarkup(raw)) return { verdict: "unverifiable", explanation: "The verification answer could not be read." };
   let value: unknown;
   try {
     value = parseLooseJson(raw);

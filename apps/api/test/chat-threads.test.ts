@@ -525,6 +525,20 @@ describe("@prunae PR chat", () => {
     expect(again.body.dispatch).toMatchObject({ status: "duplicate", threadId });
   });
 
+  it("keeps raw provider tool calls out of stored answers and GitHub replies", async () => {
+    const org = await setupOrg("Markupco", 7017, 70_017, "shop", () =>
+      textAnswer('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="search_files">'),
+    );
+    const mention = await deliver("issue_comment", issueComment(org, 9, 55_517, "@prunae where is the total?"));
+    const { threadId } = mention.body.dispatch;
+    const thread = await waitFor(() => ok("query", "chat:getThread", { threadId }, org.shard), answered);
+    const answer = thread.messages.at(-1).text;
+    expect(answer).toContain("Please retry");
+    expect(answer).not.toMatch(/DSML|search_files/);
+    const posted = await waitFor(async () => org.github.of("POST", /\/issues\/9\/comments$/), (items) => items.length > 0);
+    expect(posted[0]!.body.body).toBe(`@dev ${answer}`);
+  });
+
   it("answers dashboard messages in the same thread model (chat:sendMessage)", async () => {
     const org = await setupOrg("Dashco", 7002, 70_002, "shop", (call) =>
       call.kind === "chat1" ? textAnswer("Totals are computed in `src/cart/total.ts:3`.") : textAnswer("unexpected"),
@@ -683,6 +697,18 @@ describe("thread evidence", () => {
     expect(hasReadableEvidence(windows)).toBe(true);
   });
 
+  it("retains a cited range even when earlier changes exceed the evidence budget", () => {
+    const text = Array.from({ length: 900 }, (_, i) => `const value${i} = 1234567;`).join("\n");
+    const changes = Array.from({ length: 400 }, (_, i) => i + 1);
+    const [window] = buildEvidenceWindows(
+      [{ path: "large.ts", text, roles: ["finding", "mentioned", "fix"], anchors: [867, 883, 884, 885, ...changes] }],
+      { maxTokens: 200 },
+    );
+    expect(window!.truncated).toBe(true);
+    expect(window!.text).toContain("867 |");
+    expect(window!.ranges.some((r) => r.startLine <= 883 && r.endLine >= 885)).toBe(true);
+  });
+
   it("never resolves on empty or missing reads", () => {
     const windows = buildEvidenceWindows([
       { path: "src/cart/total.ts", text: "", anchors: [4], roles: ["finding"] },
@@ -701,6 +727,7 @@ describe("thread evidence", () => {
       guarded: false,
     });
     expect(parseVerdict([], "garbage").verdict).toBe("unverifiable");
+    expect(parseVerdict([], '<||DSML|| calls>{"verdict":"fixed"}</||DSML|| calls>').verdict).toBe("unverifiable");
     expect(parseVerdict([{ id: "1", name: "submit_verdict", arguments: '{"verdict":"Still open","explanation":"x"}' }], "").verdict).toBe("still_open");
   });
 });
