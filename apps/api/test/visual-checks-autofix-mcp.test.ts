@@ -674,6 +674,23 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
   const SHA_BAD = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
   const SHA_GOOD = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
 
+  it("stops before evaluating dependencies when the base policy cannot be validated", async () => {
+    const org = await setupOrg({
+      login: "InvalidGate", installationId: 8202, githubRepoId: 82_002, repo: "app",
+      files: { [BASE_SHA]: { ".prunae.yaml": "checks: invalid" } },
+      heads: { 54: SHA_BAD },
+    });
+    const osv = fakeOsv();
+    org.runtime({ osvFetch: osv.fetch });
+    const r2DiffKey = "tests/epic8/gate/invalid-policy.diff";
+    await env.EMBER_FILES.put(r2DiffKey, manifestDiff("4.17.20", "4.17.21", "const answer = 42;"));
+    const reviewId = await seedReview(org, { prNumber: 54, headSha: SHA_BAD, r2DiffKey });
+    expect(await run("checks:runPremerge", { reviewId, verdict: "approve" }, org.shard))
+      .toEqual({ status: "failed", error: "Unable to validate base configuration" });
+    expect(osv.queries).toHaveLength(0);
+    expect(await ok("query", "checks:listByReview", { reviewId }, org.shard)).toEqual([]);
+  });
+
   it("blocks a vulnerable dependency + a failed blocking check, passes the fixed PR, and reports prunae/checks", async () => {
     let consoleAllowed = false;
     const org = await setupOrg({
