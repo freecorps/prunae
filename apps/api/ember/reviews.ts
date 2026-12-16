@@ -793,14 +793,11 @@ export const resolveRechecked = internalMutation({
       ctx.db.patch(id, { status: "resolved", verification: "fixed", resolvedAt: ctx.now });
       closed.add(id);
     }
-    const comments = new Set<number>();
-    for (const f of open) {
-      if (f.githubCommentId !== undefined && closed.has(f._id)) comments.add(f.githubCommentId);
-    }
-    for (const f of open) {
-      if (f.githubCommentId !== undefined && !closed.has(f._id)) comments.delete(f.githubCommentId);
-    }
-    return [...comments];
+    // Grouped findings share one comment. Its thread closes only when none of them stays open.
+    const stillOpen = new Set(open.filter(f => !closed.has(f._id)).map(f => f.githubCommentId));
+    const comments = open.flatMap(f =>
+      f.githubCommentId !== undefined && closed.has(f._id) && !stillOpen.has(f.githubCommentId) ? [f.githubCommentId] : []);
+    return [...new Set(comments)];
   },
 });
 
