@@ -391,6 +391,7 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
   // 1. Instructions & learned rules.
   const policySha = input.policySha ?? input.baseSha ?? headSha;
   const policyTree = policySha === headSha ? tree : await cache.getTree(policySha).catch(() => null);
+  if (policySha !== headSha && (!policyTree || policyTree.truncated)) warnings.push("base instruction tree unavailable or truncated");
   const instructions = await resolveInstructions(cache, policySha, partPaths, input.learnedRules ?? [], {
     ...(policyTree ? { tree: policyTree } : {}),
     ...(input.repoId !== undefined ? { repoId: input.repoId } : {}),

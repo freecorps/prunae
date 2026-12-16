@@ -125,6 +125,7 @@ export const requestForFinding = mutation({
   shard: { org: fromAuth("org") },
   args: { findingId: v.id("findings"), mode: v.optional(vMode), instruction: v.optional(v.string()) },
   handler: (ctx, { findingId, mode, instruction }) => {
+    if (mode === "branch") throw new EmberError("ValidationError", "Request branch writes from a GitHub comment so Prunae can verify write access.");
     const finding = ctx.db.get(findingId);
     if (!finding) throw new EmberError("NotFound", "Finding not found.");
     const repo = ctx.db.get(finding.repoId);

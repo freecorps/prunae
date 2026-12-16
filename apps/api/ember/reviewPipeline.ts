@@ -1341,7 +1341,10 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
       review.baseSha, review.headSha, review.githubCheckRunId).catch(() => false);
     if (!safe) {
       publication.event = "COMMENT";
-      publication.body += "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+      const notice = "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+      publication.body += notice;
+      publication.fallbackBody += notice;
+      publication.checkRun.summary += notice;
     }
   }
   if ((await loadContext(ctx, reviewId))?.review.status === "canceled") {
