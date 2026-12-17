@@ -56,7 +56,7 @@ export const CONCRETE_FAILURE_PATTERNS: readonly RegExp[] = [
 
 /** A modal or request inside a clause disqualifies its failure statement. */
 const CLAUSE_HEDGE =
-  /\b(?:might|may|could|possibl[ey]|potential(?:ly)?|perhaps|probably|presumably|if not handled|verify|confirm|ensure|consider|make sure|double[- ]check|talvez|pode(?:ria)?|poss[ií]ve(?:l|lmente)|potencia(?:l|lmente)|eventualmente|verifi(?:que|car)|confirm(?:e|ar)|garant(?:a|ir)|consider(?:e|ar))\b/i;
+  /\b(?:might|may|could|possibl[ey]|potential(?:ly)?|perhaps|probably|presumably|verify|confirm|ensure|consider|make sure|double[- ]check|talvez|pode(?:ria)?|poss[ií]ve(?:l|lmente)|potencia(?:l|lmente)|eventualmente|verifi(?:que|car)|confirm(?:e|ar)|garant(?:a|ir)|consider(?:e|ar))\b/i;
 
 export interface HedgingVerdict {
   /** The finding asks or speculates and never states a concrete failure: drop it. */
@@ -87,17 +87,16 @@ export function classifyHedging(title: string, body: string): HedgingVerdict {
   const prose = withoutFix(body);
   const phrases: string[] = [];
   const titleText = title.trim();
-  for (const text of [titleText, prose]) {
-    for (const phrase of HEDGING_PHRASES) {
-      if (phrase.kind === "question") {
-        if (text === titleText && phrase.pattern.test(text) && !phrases.includes(phrase.id)) phrases.push(phrase.id);
-        continue;
-      }
-      if (phrase.pattern.test(text) && !phrases.includes(phrase.id)) phrases.push(phrase.id);
-    }
+  const bodyClauses = clauses(prose);
+  for (const phrase of HEDGING_PHRASES) {
+    // Questions are anchored to a whole sentence: the title, or any sentence of the body.
+    const hit = phrase.kind === "question"
+      ? [titleText, ...bodyClauses].some((t) => phrase.pattern.test(t))
+      : phrase.pattern.test(titleText) || phrase.pattern.test(prose);
+    if (hit) phrases.push(phrase.id);
   }
   if (phrases.length === 0) return { hedged: false, phrases };
-  for (const clause of [...clauses(titleText), ...clauses(prose)]) {
+  for (const clause of [...clauses(titleText), ...bodyClauses]) {
     if (CLAUSE_HEDGE.test(clause)) continue;
     if (CONCRETE_FAILURE_PATTERNS.some((p) => p.test(clause))) return { hedged: false, phrases, concrete: clause.slice(0, 200) };
   }

@@ -240,6 +240,12 @@ describe("classifyHedging", () => {
     expect(hedged("Budget deadline ignores queue delay", "`deadline` is computed from `limit` alone, so time spent queued is not subtracted.")).toBe(false);
   });
 
+  it("reads a question in the body, and a condition is not a hedge", () => {
+    expect(hedged("Lock handling in flush", "Is this lock released on every path?")).toBe(true);
+    expect(classifyHedging("Lock handling in flush", "Is this lock released on every path?").phrases).toContain("question");
+    expect(hedged("Ensure the lock is released", "The lock in `flush` leaks if not handled by the caller.")).toBe(false);
+  });
+
   it("treats a hedged failure clause as speculation", () => {
     expect(hedged("Might throw on empty input", "This may throw if the list is empty.")).toBe(true);
   });
@@ -406,7 +412,8 @@ describe("rejected-finding memory", () => {
   });
 
   it("tokenizes titles into stemmed significant words", () => {
-    expect(fingerprintTokens("Missing `await` on saveOrder() at line 40")).toEqual(["await", "missing", "order", "save"].map((t) => (t === "missing" ? "miss" : t)).sort());
+    expect(fingerprintTokens("Missing `await` on saveOrder() at line 40")).toEqual(["await", "miss", "order", "save"]);
+    expect(fingerprintTokens("Status of the class analysis checks")).toEqual(["analysis", "check", "class", "status"]);
     expect(tokenJaccard(["a", "b"], ["a", "b"])).toBe(1);
     expect(tokenJaccard([], [])).toBe(0);
   });
@@ -448,6 +455,11 @@ describe("rejected-finding memory", () => {
     const security = findingFingerprint({ path: "src/billing/refund.ts", symbol: "refund", category: "security", title });
     expect(matchRejected(security, [{ ...rejected({ title, prNumber: 3 }), category: "security" }], 12)).toBeNull();
     expect(matchRejected(security, [{ ...rejected({ title }), category: "security" }], 12)?.scope).toBe("same_pr");
+    // Any security or data-loss flavour, not only the canonical names.
+    for (const category of ["auth-bypass", "xss", "sql-injection", "secret-leak", "data-corruption"]) {
+      const draftOf = findingFingerprint({ path: "src/billing/refund.ts", symbol: "refund", category, title });
+      expect(matchRejected(draftOf, [{ ...rejected({ title, prNumber: 3 }), category: draftOf.category }], 12), category).toBeNull();
+    }
   });
 
   it("honors the memory mode", () => {

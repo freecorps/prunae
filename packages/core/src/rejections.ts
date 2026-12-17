@@ -20,8 +20,8 @@ import { detectLanguage, extractSymbols, type SourceSymbol } from "./symbols.ts"
 export const SAME_PR_SIMILARITY = 0.5;
 /** Title-token Jaccard needed to match a rejection from another pull request of the repository. */
 export const CROSS_PR_SIMILARITY = 0.8;
-/** Categories a rejection in another PR never suppresses. */
-export const NEVER_SUPPRESSED_ACROSS_PRS: readonly string[] = ["security", "data-loss"];
+/** Categories a rejection in another PR never suppresses (security and data loss, under any of their names). */
+export const NEVER_SUPPRESSED_ACROSS_PRS = /secur|vulnerab|auth|inject|xss|ssrf|csrf|secret|credential|privacy|data-?loss|corrupt|integrity/i;
 
 export interface FindingFingerprint {
   path: string;
@@ -90,6 +90,8 @@ export function normalizeFingerprintCategory(category: string): string {
 function stem(word: string): string {
   if (word.length <= 4) return word;
   for (const suffix of ["ing", "ed", "s"]) {
+    // Only plural-looking `s`: status, class, analysis and focus keep theirs.
+    if (suffix === "s" && /(?:ss|us|is)$/.test(word)) continue;
     if (word.endsWith(suffix) && word.length - suffix.length >= 3) return word.slice(0, -suffix.length);
   }
   return word;
@@ -157,7 +159,7 @@ export function matchRejected(
   for (const r of rejected) {
     if (r.path !== draft.path || r.category !== draft.category) continue;
     const samePr = r.prNumber === prNumber;
-    if (!samePr && (mode !== "repo" || NEVER_SUPPRESSED_ACROSS_PRS.includes(draft.category))) continue;
+    if (!samePr && (mode !== "repo" || NEVER_SUPPRESSED_ACROSS_PRS.test(draft.category))) continue;
     const symbolsAgree = samePr ? r.symbol === "" || draft.symbol === "" || r.symbol === draft.symbol : r.symbol === draft.symbol;
     if (!symbolsAgree) continue;
     const similarity = tokenJaccard(draft.tokens, r.tokens);

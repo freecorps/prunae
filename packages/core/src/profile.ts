@@ -726,7 +726,7 @@ export function formatProfileLine(profile: ReviewProfile): string {
   if (!v.incremental) parts.push("incremental off");
   if (v["gates.quote"] !== "required") parts.push(`quote gate ${v["gates.quote"]}`);
   if (!v["gates.hedging"]) parts.push("hedging gate off");
-  if (v["gates.rejected_memory"] !== "repo") parts.push(`rejected memory ${v["gates.rejected_memory"].replace("_", " ")}`);
+  if (v["gates.rejected_memory"] !== "repo") parts.push(`rejected memory ${v["gates.rejected_memory"].replace(/_/g, " ")}`);
   if (v["paths.ignore"].length > 0) parts.push(`${v["paths.ignore"].length} ignored glob${v["paths.ignore"].length === 1 ? "" : "s"}`);
   return parts.join(" · ");
 }
