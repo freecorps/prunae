@@ -115,6 +115,12 @@ replay takes the same path as the live run. Each call still has its transport de
 production, where parts run in parallel on their own stage clocks. `--real-clock` restores wall-clock budgets
 (the staged runner then shares one budget across a fixture's parts sequentially).
 
+**Evidence gates.** The replay runs the evidence gates between the drafts and critique, as production does, with the
+default settings and no rejected-finding memory. They read the archived head subset, so a draft on a file outside it is
+kept `unanchored` instead of being checked. Each output's notes hold the `evidence gates: …` line and one
+`gate=<reason> {path, line, category, title}` entry per dropped draft. To find gate false negatives, look for dropped
+drafts that sit near a mustFind label.
+
 ## Scoring
 
 A posted finding and a label are a **candidate pair** when they are on the same path and within ±8 lines (ranges;
