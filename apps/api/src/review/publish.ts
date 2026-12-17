@@ -82,6 +82,11 @@ export interface PublicationInput {
   incremental?: { fromSha: string; toSha: string };
   /** Findings still open from earlier rounds: never re-posted, listed in the summary and counted in the verdict. */
   priorOpen?: readonly PriorOpenFinding[];
+  /**
+   * Serious drafts self-critique never graded. Listed under "Needs a human look" (never inline, never counted as
+   * posted findings); their presence makes the review incomplete, so it can never approve.
+   */
+  needsHumanLook?: readonly SummaryFinding[];
   diagnostics?: readonly string[];
   /** Default 15. */
   maxInlineComments?: number;
@@ -251,8 +256,9 @@ export function planPublication(input: PublicationInput): Publication {
   });
 
   const posted = anchored.flatMap((entry) => groupMembers(entry.group));
+  const needsHumanLook = (input.needsHumanLook ?? []).map((f) => ({ ...f, title: redactText(f.title), ...(f.body !== undefined ? { body: redactText(f.body) } : {}) }));
   const verdict = computeVerdict({
-    incomplete: input.incomplete === true,
+    incomplete: input.incomplete === true || needsHumanLook.length > 0,
     findings: posted,
     filesSkipped: input.filesSkipped,
     ...(carried.length > 0 ? { carriedForward: carried.map((g) => g.primary) } : {}),
@@ -268,6 +274,7 @@ export function planPublication(input: PublicationInput): Publication {
     ...(input.blastRadius !== undefined && input.blastRadius !== "" ? { blastRadius: input.blastRadius } : {}),
     ...(input.incremental !== undefined ? { incremental: input.incremental } : {}),
     ...(carried.length > 0 ? { carriedForward: carried.map((g) => summaryFinding(g)) } : {}),
+    ...(needsHumanLook.length > 0 ? { needsHumanLook } : {}),
     diagnostics: [
       ...(input.diagnostics ?? []).map(redactText),
       ...(duplicates.length > 0 ? [`${duplicates.length} duplicate draft(s) merged into stronger findings`] : []),
@@ -335,9 +342,11 @@ export function planPublication(input: PublicationInput): Publication {
     for (const f of groupMembers(entry.group)) updates.push({ findingId: f.id, status: "dismissed", groupKey: `nit:${entry.group.key}` });
   }
 
+  // An incomplete review (withheld or ungraded drafts, unread files) never approves, whatever the verdict math says.
+  const event = reviewEventFor(verdict.verdict);
   return {
     verdict,
-    event: reviewEventFor(verdict.verdict),
+    event: event === "APPROVE" && (input.incomplete === true || needsHumanLook.length > 0) ? "COMMENT" : event,
     body,
     comments,
     fallbackBody,
@@ -387,6 +396,15 @@ export function matchCommentIds(
   return planned.map((c) => queues.get(c.path)?.shift());
 }
 
+/** `3 length, 2 no tool call` (largest first). */
+export function formatCounts(counts: Readonly<Record<string, number>>): string {
+  return Object.entries(counts)
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+    .map(([code, n]) => `${n} ${code.replace(/_/g, " ")}`)
+    .join(", ");
+}
+
 /** Short operational notes for the summary's collapsed diagnostics. */
 export function diagnosticNotes(
   diagnostics: ReviewDiagnostics | null,
@@ -395,13 +413,20 @@ export function diagnosticNotes(
   const notes: string[] = [];
   if (diagnostics) {
     const p = diagnostics.parts;
+    const f = diagnostics.fallbacks;
+    const why = (counts: Readonly<Record<string, number>> | undefined) =>
+      counts && Object.keys(counts).length > 0 ? ` (${formatCounts(counts)})` : "";
     notes.push(
       `parts: ${p.total} reviewed in parallel` +
-        (p.degraded > 0 ? `, ${p.degraded} degraded to a fast pass` : "") +
-        (p.failed > 0 ? `, ${p.failed} failed` : "") +
+        (p.degraded > 0 ? `, ${p.degraded} degraded${why(f?.partsDegraded)}` : "") +
+        (p.failed > 0 ? `, ${p.failed} failed${why(f?.partsFailed)}` : "") +
         (diagnostics.lookups.calls > 0 ? `; ${diagnostics.lookups.calls} code lookup(s)` : ""),
     );
+    for (const pass of f?.sidePassesDegraded ?? []) {
+      notes.push(`${pass.stage.replace("_", " ")} degraded (${pass.code.replace(/_/g, " ")})`);
+    }
     for (const left of diagnostics.stageLeftOut) notes.push(`${left.stage.replace("_", " ")} left out: ${excerpt(left.reason, 160)}`);
+    if (f?.recovered && Object.keys(f.recovered).length > 0) notes.push(`structured output recovered: ${formatCounts(f.recovered)}`);
     if (diagnostics.incremental) {
       notes.push(`incremental review: ${diagnostics.incremental.fromSha.slice(0, 7)}...${diagnostics.incremental.toSha.slice(0, 7)}`);
     }
@@ -411,7 +436,9 @@ export function diagnosticNotes(
           ? "the last reviewed commit is no longer an ancestor of the head (force-push or rebase)"
           : diagnostics.incrementalFallback === "compare_unavailable"
             ? "the commit comparison is not available"
-            : "the commit comparison failed";
+            : diagnostics.incrementalFallback === "prior_incomplete"
+              ? `the previous round was incomplete${diagnostics.incrementalFallbackDetail ? ` (${diagnostics.incrementalFallbackDetail})` : ""}`
+              : "the commit comparison failed";
       notes.push(`full PR diff reviewed: ${why}`);
     }
     if (diagnostics.secretsDetected !== undefined && diagnostics.secretsDetected > 0) {

@@ -705,6 +705,35 @@ describe("incremental follow-up reviews", () => {
     expect((await r2Json(r3.review.r2TraceKey)).diagnostics.incrementalFallback).toBe("force_push");
   });
 
+  it("reviews the full PR diff after a round with a degraded part, and says why", async () => {
+    const shard = "org:incremental-after-degraded";
+    const repo: FakeRepo = {
+      head: H1,
+      prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 + ROUTES_DIFF + DELTA_TAX },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE + DELTA_TAX } },
+    };
+    // Round 1's only part submits unusable output, so it degrades to the fast call.
+    const { github, llm } = await setup(shard, repo, () => (repo.head === H1 ? submit([{ title: "missing path" }]) : submit([])));
+
+    const first = await push(shard, H1, "opened");
+    expect((await waitForReview(shard, first.reviewId)).review).toMatchObject({ status: "completed" });
+    expect(llm.calls.filter((c) => c.kind === "degraded")).toHaveLength(1);
+
+    repo.head = H2;
+    const second = await push(shard, H2, "synchronize");
+    expect(second).toMatchObject({ status: "enqueued", priorReviewId: first.reviewId });
+    const r2 = await waitForReview(shard, second.reviewId);
+    expect(r2.review).toMatchObject({ status: "completed", diffMode: "full", priorHeadSha: H1 });
+    // The delta was never fetched: the whole PR was reviewed again.
+    expect(github.compareCalls(`${H1}...${H2}`)).toHaveLength(0);
+    expect(github.prDiffFetches()).toHaveLength(2);
+
+    const trace = await r2Json(r2.review.r2TraceKey);
+    expect(trace.diagnostics.incrementalFallback).toBe("prior_incomplete");
+    expect(trace.diagnostics.incrementalFallbackDetail).toBe("1 degraded part(s)");
+    expect(github.reviewsFor(H2)[0]!.body).toContain("full PR diff reviewed: the previous round was incomplete (1 degraded part(s))");
+  });
+
   it("reports one missing-head notice for two rechecks and keeps both findings open", async () => {
     const shard = "org:recheck-unavailable";
     const path = "src/billing/unavailable.ts";

@@ -5,6 +5,8 @@
  */
 
 export const STAGE_WAIT_GRACE_MS = 10 * 60_000;
+/** A repair call converts text it is handed; it never needs long. */
+export const REPAIR_CALL_CAP_MS = 60_000;
 
 export interface BudgetSettings {
   /** Default 300. */
@@ -141,10 +143,22 @@ export class BudgetTracker {
     return this.plan.maxThinkingTurnMs !== undefined ? Math.min(ms, this.plan.maxThinkingTurnMs) : ms;
   }
 
-  /** Side passes use the same per-call cap as thinking turns, without reserving time for a fallback. */
+  /**
+   * Side passes use the same per-call cap as thinking turns and, like parts, keep the fallback's reserve so a failed
+   * thinking pass can still run its fast non-thinking pass. `null`: go straight to that fast pass.
+   */
   sidePassMs(): number | null {
-    const ms = this.partsRemainingMs();
-    return ms >= this.plan.minThinkingMs ? Math.min(ms, this.plan.maxThinkingTurnMs ?? ms) : null;
+    return this.thinkingTurnMs();
+  }
+
+  /**
+   * Deadline for one repair call (a cheap non-thinking conversion of an unreadable answer): at most a minute, and
+   * when `keepReserve` the fallback's reserve stays untouched. `null` when less than five seconds would remain.
+   */
+  repairCallMs(keepReserve: boolean): number | null {
+    const left = keepReserve ? this.partsRemainingMs() - this.plan.degradedCallMs : Math.min(this.critiqueRemainingMs(), Math.max(this.partsRemainingMs(), this.plan.degradedCallMs));
+    const ms = Math.min(left, REPAIR_CALL_CAP_MS);
+    return ms >= 5_000 ? ms : null;
   }
 
   /**

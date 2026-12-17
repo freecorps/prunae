@@ -265,6 +265,11 @@ export interface ReviewSummaryInput {
   incremental?: { fromSha: string; toSha: string };
   /** Findings posted in earlier rounds that are still open; listed, never re-posted. */
   carriedForward?: readonly SummaryFinding[];
+  /**
+   * Serious drafts self-critique could not grade: not confirmed, so never inline comments, but too important to
+   * withhold silently. Listed under "Needs a human look".
+   */
+  needsHumanLook?: readonly SummaryFinding[];
   /** Operational notes (stages left out, verification that ran out of time…), shown collapsed. */
   diagnostics?: readonly string[];
   /** Cap on summary-only findings listed. Default 30. */
@@ -319,6 +324,11 @@ export function formatReviewSummary(input: ReviewSummaryInput): string {
   const max = Math.max(1, input.maxListed ?? 30);
   if (input.carriedForward && input.carriedForward.length > 0) {
     sections.push(findingList("Carried-forward open findings from earlier rounds", input.carriedForward, max));
+  }
+  if (input.needsHumanLook && input.needsHumanLook.length > 0) {
+    const list = findingList("Needs a human look", input.needsHumanLook, max);
+    const [title = "", ...rest] = list.split("\n\n");
+    sections.push([title, "Verification did not finish for these drafts, so they are unconfirmed and not posted as comments. Please check them by hand.", ...rest].join("\n\n"));
   }
   if (input.unanchored && input.unanchored.length > 0) sections.push(findingList("Outside the diff", input.unanchored, max));
   if (input.overflow && input.overflow.length > 0) sections.push(findingList("More findings", input.overflow, max));

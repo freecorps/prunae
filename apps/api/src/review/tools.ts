@@ -6,6 +6,8 @@
  * findings.
  */
 import { SEVERITIES, type Severity } from "@freecorps/prunae-core";
+import { repairJson } from "../llm/jsonRepair.ts";
+import { jsonObjectsIn, toolPayloads, type ParseResult, type ToolPayload } from "../llm/structured.ts";
 import type { LlmToolCall, LlmToolDefinition } from "../llm/types.ts";
 import type { DraftFinding, FindingSource } from "./types.ts";
 
@@ -47,7 +49,11 @@ export const SUBMIT_REVIEW_TOOL: LlmToolDefinition = {
     type: "object",
     properties: {
       findings: { type: "array", items: FINDING_SCHEMA },
-      summary: { type: "string", description: "Two or three sentences on what this change does and its risk." },
+      summary: {
+        type: "string",
+        description:
+          "Two or three neutral sentences on what this change does and which areas carry risk. Never describe a defect here: every defect belongs in `findings`, and this text is published even when a finding is dropped.",
+      },
     },
     required: ["findings"],
   },
@@ -141,6 +147,8 @@ export function parseLooseJson(raw: string): unknown {
   attempts.push(trimmed);
   const fenced = /^```[a-zA-Z]*\s*\n?([\s\S]*?)\n?```$/.exec(trimmed);
   if (fenced?.[1] !== undefined) attempts.push(fenced[1].trim());
+  // Balanced objects first: prose after the JSON may itself contain braces.
+  attempts.push(...jsonObjectsIn(trimmed));
   const first = trimmed.indexOf("{");
   const last = trimmed.lastIndexOf("}");
   if (first !== -1 && last > first) attempts.push(trimmed.slice(first, last + 1));
@@ -153,6 +161,9 @@ export function parseLooseJson(raw: string): unknown {
       // next repair
     }
   }
+  // Unescaped quotes or newlines in strings, or a tail cut off by the output cap.
+  const repaired = repairJson(trimmed);
+  if (repaired) return JSON.parse(repaired.text) as unknown;
   throw new SyntaxError("not valid JSON");
 }
 
@@ -338,26 +349,43 @@ export function parseSubmitReview(raw: unknown, options: ParseSubmissionOptions)
 }
 
 /**
+ * Parses every `submit_review` payload of one answer and merges the usable ones. Malformed (non-JSON) payloads are
+ * flagged so the caller can ask for a repair instead of degrading.
+ */
+export function parseSubmissionPayloads(payloads: readonly ToolPayload[], options: ParseSubmissionOptions): ParseResult<ParsedSubmission> {
+  const parsed = payloads.map((p) => parseSubmitReview(p.raw, options));
+  const good = parsed.filter((p): p is ParsedSubmission => p.ok);
+  if (good.length === 0) {
+    const errors = parsed.map((p) => (p.ok ? "" : p.error));
+    return {
+      ok: false,
+      error: errors[0] || "submit_review call was empty",
+      malformed: errors.length > 0 && errors.every((e) => /not valid JSON|not an object|is a string that is not JSON/.test(e)),
+    };
+  }
+  const merged: ParsedSubmission = { ok: true, findings: good.flatMap((p) => p.findings), warnings: good.flatMap((p) => p.warnings) };
+  const source = payloads[0]?.source;
+  if (source !== undefined && source !== "tool_call") merged.warnings.unshift(`submission recovered from ${source.replace("_", " ")}`);
+  if (payloads.some((p) => p.repaired === "truncated")) {
+    merged.warnings.unshift("submit_review arguments were cut off by the output cap; the incomplete last entry was dropped");
+  } else if (payloads.some((p) => p.repaired === "syntax")) {
+    merged.warnings.unshift("submit_review arguments were invalid JSON (unescaped quotes or newlines) and were repaired");
+  }
+  const summary = good.map((p) => p.summary).find((s) => s !== undefined);
+  if (summary !== undefined) merged.summary = summary;
+  return { ok: true, value: merged };
+}
+
+/**
  * Reads the submission out of a completed call: every `submit_review` tool call (merged), else a JSON object in the
  * text body. `null` when the call submitted nothing at all.
  */
 export function extractSubmission(
-  call: { toolCalls: readonly LlmToolCall[]; text: string },
+  call: { toolCalls: readonly LlmToolCall[]; text: string; reasoning?: string },
   options: ParseSubmissionOptions,
 ): SubmissionResult | null {
-  const submits = call.toolCalls.filter((c) => c.name === SUBMIT_REVIEW);
-  if (submits.length > 0) {
-    const parsed = submits.map((c) => parseSubmitReview(c.arguments, options));
-    const good = parsed.filter((p): p is ParsedSubmission => p.ok);
-    if (good.length === 0) return parsed[0] ?? { ok: false, error: "submit_review call was empty" };
-    const merged: ParsedSubmission = { ok: true, findings: good.flatMap((p) => p.findings), warnings: good.flatMap((p) => p.warnings) };
-    const summary = good.map((p) => p.summary).find((s) => s !== undefined);
-    if (summary !== undefined) merged.summary = summary;
-    return merged;
-  }
-  if (call.text.includes("findings")) {
-    const parsed = parseSubmitReview(call.text, options);
-    if (parsed.ok) return { ...parsed, warnings: ["findings were read from the message text, not a tool call", ...parsed.warnings] };
-  }
-  return null;
+  const payloads = toolPayloads({ toolCalls: call.toolCalls, text: call.text, reasoning: call.reasoning ?? "" }, SUBMIT_REVIEW, "findings");
+  if (payloads.length === 0) return null;
+  const parsed = parseSubmissionPayloads(payloads, options);
+  return parsed.ok ? parsed.value : { ok: false, error: parsed.error };
 }

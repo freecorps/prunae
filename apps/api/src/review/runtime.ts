@@ -80,7 +80,12 @@ export interface ReviewRuntime {
   maxOutputTokens?: number;
   /** Sleep used between refusal retries. */
   sleep?: (ms: number) => Promise<void>;
-  /** Drafts graded per self-critique call (default 6). */
+  /**
+   * Opt in to thinking on open-ended review turns for models whose profile turns it off there
+   * (`openEndedThinking: false`, e.g. DeepSeek).
+   */
+  openEndedThinking?: boolean;
+  /** Drafts graded per self-critique call (default: the critique model's profile, else 6). */
   critiqueBatchSize?: number;
   /** Confidence floors of the self-critique filter. */
   critiquePolicy?: Partial<CritiquePolicy>;

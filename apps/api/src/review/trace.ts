@@ -123,12 +123,32 @@ export interface ReviewDiagnostics {
   incremental?: { fromSha: string; toSha: string };
   /** Follow-up round that had to fall back to the full PR diff. */
   incrementalFallback?: IncrementalFallback;
+  /** What made the previous round incomplete (`prior_incomplete`). */
+  incrementalFallbackDetail?: string;
+  /** Why stages fell back, aggregated per stage, so production failures are explainable. */
+  fallbacks?: StageFallbacks;
   /** Deterministic secret-scanner hits drafted before any LLM call. */
   secretsDetected?: number;
 }
 
 /**
- * Why a follow-up round reviewed the full PR diff: the last reviewed head is no longer an ancestor of the new head
- * (force-push / rebase, or the old commit is gone), or the comparison itself failed.
+ * Fallback reason codes per stage: `length` (output cap reached, usually by reasoning), `no_tool_call`, `parse_error`,
+ * `inconclusive`, `timeout`, `transient`, `budget`, … counted per part.
  */
-export type IncrementalFallback = "force_push" | "compare_failed" | "compare_unavailable";
+export interface StageFallbacks {
+  /** First fallback reason of every degraded part. */
+  partsDegraded: Record<string, number>;
+  /** Final failure reason of every failed part. */
+  partsFailed: Record<string, number>;
+  /** Side passes that completed degraded: the first pass failed and the fast pass answered, or the answer was cut off. */
+  sidePassesDegraded: { stage: "system_pass" | "security_pass"; code: string; reason: string }[];
+  /** Submissions read from something other than a proper tool call (`markup`, `text_json`, `repair`, …). */
+  recovered: Record<string, number>;
+}
+
+/**
+ * Why a follow-up round reviewed the full PR diff: the last reviewed head is no longer an ancestor of the new head
+ * (force-push / rebase, or the old commit is gone), the comparison itself failed, or the previous round was incomplete
+ * (degraded or failed parts, critique batches without grades, withheld drafts), so its files never got a full read.
+ */
+export type IncrementalFallback = "force_push" | "compare_failed" | "compare_unavailable" | "prior_incomplete";
