@@ -1,0 +1,157 @@
+# Offline freecorps eval
+
+A repeatable, offline measure of the staged review pipeline on **real freecorps pull requests**, scored against what
+the maintainer actually did with peer review bots' findings. Run it before and after every reviewer change (prompts,
+critique policy, models, budgets) and compare the two runs.
+
+It lives in `apps/api/eval/` and runs under Bun/Node. It is never imported by the Worker (`apps/api/tsconfig.json`
+does not include it, and nothing under `ember/` or `src/` imports it), and `packages/core` stays untouched.
+
+```text
+apps/api/eval/
+  cli.ts                      bun run eval <build|stats|run|score|compare|list>
+  labels/<repo>.json          curated labels: reviewed commit + paraphrased mustFind / mustNotPost issues
+  fixtures/<repo>-<pr>.json.gz  frozen fixtures built from the labels (committed)
+  results/<runId>/            one run: run.json, labels.json, outputs/, score.json, report.md   (gitignored)
+  .cache/                     LLM responses, judge verdicts and GitHub responses by request hash (gitignored)
+```
+
+## Dataset
+
+60 fixtures over 60 PRs: brigade 12, ember 12, freecorpsNFE 14, mail 9, prunae 13 (every prunae PR #29–#42).
+235 **mustFind** labels and 126 **mustNotPost** labels.
+
+| repo | fixtures | mustFind | mustNotPost |
+| --- | --- | --- | --- |
+| brigade | 12 | 42 | 9 |
+| ember | 12 | 57 | 41 |
+| freecorpsNFE | 14 | 33 | 53 |
+| mail | 9 | 43 | 1 |
+| prunae | 13 | 60 | 22 |
+
+- **mustFind**: an issue a peer bot (mira = `freecorps-review[bot]`, gitar, cursor, coderabbit, or Prunae itself on
+  the prunae repo) raised and the maintainer **fixed**. Categories: logic, ui-state, error-handling, concurrency,
+  test-gap, docs, security.
+- **mustNotPost**: an issue a bot raised and the maintainer **rejected**, with the reason category (`intended`,
+  `misread`, `missing-context`, `already-handled`, `speculative`, `low-value`). Posting it is a measured false positive.
+- Findings nobody decided (IGNORED) are not labels and are not scored.
+- Each label stores path, line range, a short neutral one-line **paraphrase written for this dataset**, the category,
+  and the source comment ids. Bot comment text is never stored.
+- When several bots flagged the same defect, the label keeps one paraphrase and lists every source comment.
+
+Each fixture is one PR at **one reviewed commit**: the commit carrying the most labelled findings (earliest on ties).
+Labels posted on other commits of the same PR are left out, because the code they point at may not exist at the
+fixture's commit. The fixture's `bundle` is a Quality Lab `BacktestFixtureBundle` (diff + head file subset +
+`groundTruth` = mustFind), so `stagedArmRunner` replays it unchanged and the Quality Lab can load it too.
+
+### Rebuilding
+
+```sh
+bun run eval build                 # all label files → apps/api/eval/fixtures
+bun run eval build --only mail#61  # one PR (repo#pr or a whole repo name)
+bun run eval stats
+```
+
+The builder uses the authenticated `gh` CLI (read-only) and caches every response in `eval/.cache/github`, so a
+rebuild is offline and byte-identical (gzip with a zero mtime). For each labelled PR it:
+
+1. Resolves the diff base. A `baseSha` in the label file wins. Otherwise, when the reviewed commit is still in the PR
+   history, the merge base of the PR base and that commit. When the commit was force-pushed away (rebased stacks such
+   as `mail`), it walks the reviewed commit's history while commit subjects match the PR's final commits and takes the
+   parent of the oldest match, which keeps a rebased parent branch out of the diff.
+2. Fetches `base...reviewedSha` and drops the sections the pipeline skips anyway (lockfiles, generated, vendored,
+   binary). PRs whose reviewable diff exceeds 160 KiB are skipped unless the label file sets `maxDiffKiB`
+   (prunae#41 and ember#420 do).
+3. Archives head files: labelled changed files first, then the other changed files, one hop of their relative imports,
+   and sibling tests (max 40 files, 64 KiB each, 480 KiB total), through `sanitizeFixture` (redaction, sensitive files
+   dropped).
+
+To add a PR, append it to `labels/<repo>.json` (`validateLabelFile` explains any mistake) and run `build`.
+
+## Running
+
+Configure the endpoint with environment variables only. The key is sent only in the request header; it is never
+written to results, caches or logs.
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `PRUNAE_EVAL_API_KEY` | — | endpoint key (not needed with `--stub` or `--cache-only`) |
+| `PRUNAE_EVAL_PROVIDER` | `opendesign`, or `openai-compatible` when a base URL is set | preset (`opendesign`, `openai`, `anthropic`, `openai-compatible`, …) |
+| `PRUNAE_EVAL_BASE_URL` | preset URL | e.g. `https://amr-link.open-design.ai/v1` |
+| `PRUNAE_EVAL_MODEL` | `deepseek-v4.1-flash` | model for every pipeline stage |
+| `PRUNAE_EVAL_REVIEW_REASONING` | `none` | review turns and side passes (`none`/`low`/`medium`/`high`) |
+| `PRUNAE_EVAL_VERIFY_REASONING` | `high` | self-critique (verification) |
+| `PRUNAE_EVAL_JUDGE_MODEL` | the model | same-defect judge (always non-thinking) |
+| `PRUNAE_EVAL_PLAN` / `PRUNAE_EVAL_MAX_IN_FLIGHT` | — / 8 | caps concurrent requests |
+
+Review defaults to non-thinking because DeepSeek V4.1 Flash in thinking mode tends to reason until the output cap on
+open-ended review calls and never call `submit_review`; verification keeps thinking.
+
+```sh
+export PRUNAE_EVAL_API_KEY=...              # never commit it
+export PRUNAE_EVAL_MODEL=deepseek-v4.1-flash-eco
+
+bun run eval run --limit 5                  # a cheap smoke run
+bun run eval run --label baseline           # all 60 fixtures
+bun run eval run --repeat 3 --label var     # variance: each repeat has its own cache namespace
+bun run eval run --only prunae,ember#418    # repo names or repo#pr
+bun run eval run --review-reasoning none --verify-reasoning high --model deepseek-v4.1-flash
+bun run eval run --stub                     # offline oracle: proves the plumbing, scores mean nothing
+```
+
+Other flags: `--concurrency N` fixtures at once (default 4), `--tolerance N`, `--judge llm|proximity`,
+`--cache-only` (fail on any cache miss, no key needed), `--no-cache`, `--real-clock`, `--max-calls N` and
+`--max-usd X` per fixture (defaults 60 and $2).
+
+**Caching and reproducibility.** Every LLM call is cached on disk under a hash of the endpoint identity, the repeat
+salt and the request fields that shape the answer (not transport timeouts). Re-running the same code over the same
+fixtures replays from the cache for free, and the replay reports the original tokens, cost and latency. Any prompt or
+pipeline change produces new requests and therefore live calls.
+
+**Clock.** By default the review runtime's clock is frozen during a run, so stage budgets never expire and a cached
+replay takes the same path as the live run. Each call still has its transport deadline. This approximates
+production, where parts run in parallel on their own stage clocks. `--real-clock` restores wall-clock budgets
+(the staged runner then shares one budget across a fixture's parts sequentially).
+
+## Scoring
+
+A posted finding and a label are a **candidate pair** when they are on the same path and within ±8 lines (ranges;
+`--tolerance`). Candidates are visited nearest first (mustFind before mustNotPost on ties). Each is confirmed by a
+cheap non-thinking judge call ("do these two describe the same underlying defect? yes/no"), and a confirmed pair uses
+up both sides. Judge verdicts are cached like every other call. `--judge proximity` skips the judge.
+
+`report.md` and `score.json` give, per repeat:
+
+- mustFind **recall**: overall (failed fixtures count as misses), on labels inside the diff, on completed fixtures
+  only, per repository and per category;
+- **mustNotPost posted**: rejected issues Prunae posted anyway, per repository and per rejection reason;
+- **extras**: posted findings that match no label. This is a precision proxy, not a false-positive count: no bot may
+  have raised them, or nobody decided them;
+- comments per PR, cost (tokens, USD and plan credits with the usage ledger's math), model time per PR (p50/p90/max),
+  part paths (`one_turn`, `two_turn`, `degraded`, `failed`), calls by stage, errored calls, calls that hit the output
+  cap, tool calls with invalid JSON arguments, failed fixtures by stage;
+- with `--repeat`, mean/stdev/min/max of the headline metrics, and per-label hit counts.
+
+Re-score a run without replaying (for instance with another tolerance), and compare two runs:
+
+```sh
+bun run eval score <runId> --tolerance 12
+bun run eval compare <runA> <runB>      # headline deltas, per-repo recall, labels that flipped
+bun run eval list
+```
+
+## Caveats
+
+- **Recall is relative.** Labels come from what other bots raised and the maintainer then fixed. Recall measures how
+  much of the union of peer-bot findings that mattered Prunae also finds. A real defect no bot raised is invisible
+  here, and lands in "extras".
+- **Extras are not false positives.** Treat a rise in extras as a prompt to read them, not as a regression by itself.
+- mustNotPost labels are what the maintainer rejected for a peer bot. Prunae posting the same claim is very likely
+  noise, but the labels are not exhaustive.
+- mail has almost no mustNotPost labels (the maintainer rarely replied there), and freecorpsNFE is rejection-heavy.
+  Read per-repository numbers next to the overall ones.
+- Labels were assigned to the commit the bots reviewed. Where the maintainer fixed an issue silently (prunae #29–#38),
+  the FIXED label comes from reading the follow-up diff.
+- The fixture holds a subset of head files. Lookups outside that subset answer "missing", which can make the pipeline
+  less certain than in production.
+- Model outputs vary between runs even at temperature 0; use `--repeat` before trusting small deltas.

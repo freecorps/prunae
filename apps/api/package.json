@@ -7,10 +7,11 @@
   "description": "Prunae backend on Ember (Cloudflare Workers, SQLite Durable Objects, R2, Workflows, Workpool, Agent).",
   "scripts": {
     "codegen": "ember codegen",
-    "typecheck": "ember codegen && tsc -p tsconfig.json --noEmit",
-    "test": "ember codegen && tsc -p tsconfig.json --noEmit && vitest run",
+    "typecheck": "ember codegen && tsc -p tsconfig.json --noEmit && tsc -p eval/tsconfig.json --noEmit",
+    "test": "ember codegen && tsc -p tsconfig.json --noEmit && tsc -p eval/tsconfig.json --noEmit && vitest run && vitest run --config eval/vitest.config.ts",
     "dev": "ember dev",
-    "deploy": "ember deploy --wait"
+    "deploy": "ember deploy --wait",
+    "eval": "bun eval/cli.ts"
   },
   "dependencies": {
     "@freecorps/ember-agent": "^0.11.0",

@@ -11,3 +11,7 @@ _generated/
 .ember/
 .tmp/
 .DS_Store
+
+# Offline eval outputs
+apps/api/eval/results/
+apps/api/eval/.cache/

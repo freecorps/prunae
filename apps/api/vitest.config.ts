@@ -1,5 +1,5 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import { workerdSourceResolve } from "../../vitest.shared.mjs";
 
 export default defineConfig({
@@ -19,5 +19,6 @@ export default defineConfig({
       },
     }),
   ],
-  test: { testTimeout: 20_000, hookTimeout: 20_000, fileParallelism: false },
+  // eval/ runs under Node (its own config: eval/vitest.config.ts), never in workerd.
+  test: { testTimeout: 20_000, hookTimeout: 20_000, fileParallelism: false, exclude: [...configDefaults.exclude, "eval/**"] },
 });
