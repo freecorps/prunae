@@ -131,10 +131,10 @@ const GRADE_STYLE: Record<CritiqueGrade, string> = {
   dismissed: "text-muted-foreground line-through",
 };
 
-/** Self-critique grade: `proven` (verified against code), `likely`, `unverified`. */
+/** Verifier grade: `proven` (confirmed against code), `likely`, `unverified` (undetermined), `dismissed` (refuted). */
 export function GradeBadge({ grade }: { grade: CritiqueGrade }) {
   return (
-    <Chip className={cn("h-5 px-1.5 font-mono text-[11px] font-normal", GRADE_STYLE[grade])} title="Critique grade">
+    <Chip className={cn("h-5 px-1.5 font-mono text-[11px] font-normal", GRADE_STYLE[grade])} title="Verifier grade">
       {grade}
     </Chip>
   );

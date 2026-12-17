@@ -172,7 +172,7 @@ describe("reviews view", () => {
     expect(within(detail()).getByRole("region", { name: "High findings" })).toBeTruthy();
     expect(within(detail()).getByRole("region", { name: "Medium findings" })).toBeTruthy();
     expect(within(detail()).queryByRole("region", { name: "Info findings" })).toBeNull();
-    expect(detail().textContent).toContain("1 draft dropped in self-critique");
+    expect(detail().textContent).toContain("1 draft dropped by the verifier");
 
     const trigger = within(critical).getByRole("button", { name: /Journal cursor is read before the eviction fence/ });
     expect(trigger.textContent).toContain("packages/workflows/src/journal.ts:212–219");

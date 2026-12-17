@@ -4,6 +4,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { components, fromAuth, internalMutation, internalQuery, mutation, query, type DatabaseReader, type MutationCtx } from "./_generated/server";
 import { ensureInstalledRepository } from "./repos";
+import { SEVERITIES } from "@freecorps/prunae-core";
+import { vFindingVerifier } from "../src/review/verifierRow.ts";
 
 const workflow = new WorkflowManager(components.workflows);
 
@@ -807,26 +809,33 @@ export const resolveRechecked = internalMutation({
 });
 
 /**
- * Self-critique results: the grade of every graded draft, and `dismissed` for drafts the policy drops. Only drafts are
- * touched, so a re-run step never resurrects or re-grades a posted finding.
+ * Verification results: the grade, computed severity and verifier answer of every verified draft, and `dismissed` for
+ * drafts the verification policy does not post. Only drafts are touched, so a re-run step never resurrects or
+ * re-grades a posted finding. Severity only ever goes down here (the policy computes it; see `decideVerification`).
  */
 export const recordCritique = internalMutation({
   args: {
     reviewId: v.id("reviews"),
-    results: v.array(v.object({ findingId: v.id("findings"), critiqueGrade: v.optional(vCritiqueGrade), keep: v.boolean() })),
+    results: v.array(
+      v.object({
+        findingId: v.id("findings"),
+        critiqueGrade: v.optional(vCritiqueGrade),
+        keep: v.boolean(),
+        severity: v.optional(vSeverity),
+        verifier: v.optional(vFindingVerifier),
+      }),
+    ),
   },
   handler: (ctx, { reviewId, results }) => {
     let dismissed = 0;
     for (const r of results) {
       const finding = ctx.db.get(r.findingId);
       if (!finding || finding.reviewId !== reviewId || finding.status !== "draft") continue;
-      // Only proven defects can request changes. Even a high-confidence "likely" grade
-      // still depends on an unseen assumption, so publish it at most as medium.
-      const capSeverity = r.keep && r.critiqueGrade !== "proven" &&
-        (finding.severity === "high" || finding.severity === "critical");
+      const lower = r.severity !== undefined && SEVERITIES.indexOf(r.severity) > SEVERITIES.indexOf(finding.severity);
       ctx.db.patch(r.findingId, {
         ...(r.critiqueGrade !== undefined ? { critiqueGrade: r.critiqueGrade } : {}),
-        ...(capSeverity ? { severity: "medium" as const } : {}),
+        ...(lower ? { severity: r.severity } : {}),
+        ...(r.verifier !== undefined ? { verifier: r.verifier } : {}),
         ...(r.keep ? {} : { status: "dismissed" as const }),
       });
       if (!r.keep) dismissed += 1;

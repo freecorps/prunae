@@ -107,7 +107,7 @@ function text(model: string, content: string): Response {
   ]);
 }
 
-function submit(model: string, findings: unknown[], grades = false): Response {
+function toolAnswer(model: string, name: string, args: unknown): Response {
   return sse([
     {
       id: "s1",
@@ -115,16 +115,16 @@ function submit(model: string, findings: unknown[], grades = false): Response {
       choices: [
         {
           index: 0,
-          delta: {
-            role: "assistant",
-            tool_calls: [{ index: 0, id: "call_0", type: "function", function: { name: grades ? "submit_grades" : "submit_review", arguments: JSON.stringify(grades ? { grades: findings } : { findings, summary: "done" }) } }],
-          },
+          delta: { role: "assistant", tool_calls: [{ index: 0, id: "call_0", type: "function", function: { name, arguments: JSON.stringify(args) } }] },
         },
       ],
     },
     { id: "s1", model, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: USAGE },
   ]);
 }
+
+const submit = (model: string, findings: unknown[]): Response => toolAnswer(model, "submit_review", { findings, summary: "done" });
+const verdict = (model: string, args: Record<string, unknown>): Response => toolAnswer(model, "submit_verdict", args);
 
 interface LlmCall {
   model: string;
@@ -545,8 +545,10 @@ describe("paired A/B backtests", () => {
 
   it("pairs the same model in single and staged modes, scoring only publishable findings after critique", async () => {
     const shard = newShard("staged");
-    const llm = fakeLlm(c => c.tools.includes("submit_grades")
-      ? submit(c.model, [{ id: "F2", grade: "proven", reason: "Line 5" }, { id: "F1", grade: "dismissed", reason: "Style" }], true)
+    const llm = fakeLlm(c => c.tools.includes("submit_verdict")
+      ? verdict(c.model, c.user.includes(rounding.title)
+        ? { verdict: "confirmed", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: ["src/billing/invoice.ts:5"], reason: "Line 5" }
+        : { verdict: "refuted", reachable: false, introduced_by_pr: true, actionable: false, deciding_lines: ["src/billing/invoice.ts:2"], reason: "Style" })
       : submit(c.model, [rounding, styleNoise]));
     setReviewRuntime({ llmFetch: llm.fetch });
     await setupOrg(shard);
@@ -560,7 +562,8 @@ describe("paired A/B backtests", () => {
       (r: any) => r?.status === "completed" || r?.status === "failed",
     );
     expect(done.error).toBeUndefined();
-    expect(llm.calls).toHaveLength(3);
+    // Arm A: one call. Arm B: the part, then one fresh verification per draft.
+    expect(llm.calls).toHaveLength(4);
     expect(llm.calls.every(c => !c.user.includes("Hidden label"))).toBe(true);
     expect(done.scoreA.falsePositives).toBe(1);
     expect(done.scoreB).toMatchObject({ truePositives: 1, falsePositives: 0 });

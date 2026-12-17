@@ -4,7 +4,7 @@ import { guardOutbound, UNREADABLE_ANSWER } from "../src/github/outbound.ts";
 import type { LlmRequest } from "../src/llm/index.ts";
 import { parseUnifiedDiff } from "@freecorps/prunae-core";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../src/review/budget.ts";
-import { runCritique, type CritiqueItem } from "../src/review/critique.ts";
+import { runVerification, type VerifyItem } from "../src/review/critique.ts";
 import { diagnosticNotes, planPublication } from "../src/review/publish.ts";
 import { runReviewPart, runSidePass, type CompleteFn, type LlmCallMeta, type PartRunInput } from "../src/review/runner.ts";
 import { neutralSummary, priorRoundGaps, stageFallbacks } from "../src/review/summary.ts";
@@ -171,40 +171,30 @@ describe("side passes fall back to a fast pass instead of being left out", () =>
   });
 });
 
-describe("self-critique splits failed batches into single-draft retries", () => {
-  const items: CritiqueItem[] = ["a", "b", "c"].map((id) => ({
+describe("verification never reads a failed answer as a verdict", () => {
+  const items: VerifyItem[] = ["a", "b", "c"].map((id) => ({
     draft: { id, path: "src/total.ts", line: 4, severity: "high", category: "correctness", confidence: 0.8, title: `Finding ${id}`, body: "The total skips tax." },
-    material: { hunk: "", surrounding: "", lookups: "" },
+    material: { hunk: "", surrounding: "" },
   }));
-  const gradeAll = (request: LlmRequest) => {
-    const user = String(request.messages.find((m) => m.role === "user")?.content ?? "");
-    const ids = [...user.matchAll(/<finding id="(F\d+)">/g)].map((m) => m[1]);
-    return tool("submit_grades", { grades: ids.map((id) => ({ id, grade: "proven", reason: "line 4 shows it" })) });
-  };
+  const confirm = () =>
+    tool("submit_verdict", { verdict: "confirmed", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: ["src/total.ts:4"], reason: "line 4 shows it" });
 
-  it("grades every draft of an unparseable batch one at a time and reports why", async () => {
-    const llm = scripted((meta, request) =>
-      meta.label === "critique/batch-0" || meta.label === "critique/batch-0/repair" ? reply({ text: "Hmm." }) : gradeAll(request),
-    );
-    const outcome = await runCritique(pr, items, { complete: llm.complete, budget: budget(), model: "m", batchSize: 6 });
-    expect(llm.labels().filter((l) => l.includes("/retry-"))).toHaveLength(3);
-    expect(outcome.ungradedIds).toEqual([]);
-    expect(Object.keys(outcome.grades).sort()).toEqual(["a", "b", "c"]);
-    expect(outcome.notices).toEqual([
-      "self-critique: 1 of 1 batch(es) failed or answered unparseably (1 no tool call)",
-      "self-critique: 3 draft(s) retried one at a time, 3 graded",
-    ]);
+  it("verifies every draft in its own call, and an unreadable answer gets one repair", async () => {
+    const llm = scripted((meta) => (meta.label === "verify/0/turn1" || meta.label === "verify/0/turn1/repair" ? reply({ text: "Hmm." }) : confirm()));
+    const outcome = await runVerification(pr, items, { complete: llm.complete, budget: budget(), model: "m", rounds: 0 });
+    expect(llm.labels().sort()).toEqual(["verify/0/retry", "verify/0/turn1", "verify/0/turn1/repair", "verify/1/turn1", "verify/2/turn1"]);
+    expect(outcome.failedIds).toEqual([]);
+    expect(outcome.results.map((r) => r.verdict?.verdict)).toEqual(["confirmed", "confirmed", "confirmed"]);
+    expect(outcome.notices).toEqual(["verifier: 3 finding(s) checked one at a time (3 confirmed)", "verifier: 1 retried without thinking, 1 answered"]);
   });
 
-  it("retries a batch that thought until the cap without thinking", async () => {
-    const llm = scripted((meta, request) => (meta.label === "critique/batch-0" ? thoughtUntilCap() : gradeAll(request)));
-    const outcome = await runCritique(pr, items, { complete: llm.complete, budget: budget(), model: "m", batchSize: 6 });
-    expect(outcome.batches[0]).toMatchObject({ status: "unparseable", code: "length" });
-    // No repair of reasoning alone, and the single-draft retries do not think.
-    expect(llm.labels()).not.toContain("critique/batch-0/repair");
-    const retries = llm.seen.filter((s) => s.label.includes("/retry-"));
-    expect(retries.map((r) => r.request.reasoningMode)).toEqual(["none", "none", "none"]);
-    expect(outcome.ungradedIds).toEqual([]);
+  it("retries an investigation that thought until the cap without thinking", async () => {
+    const llm = scripted((meta) => (meta.label === "verify/0/turn1" ? thoughtUntilCap() : confirm()));
+    const outcome = await runVerification(pr, items.slice(0, 1), { complete: llm.complete, budget: budget(), model: "m", rounds: 0 });
+    // No repair of reasoning alone, and the retry does not think.
+    expect(llm.labels()).toEqual(["verify/0/turn1", "verify/0/retry"]);
+    expect(llm.call("verify/0/retry")?.reasoningMode).toBe("none");
+    expect(outcome.results[0]).toMatchObject({ status: "verified", retried: true });
   });
 });
 

@@ -50,11 +50,9 @@ export interface ModelProfile {
   /**
    * `false` for models that, thinking on an open-ended review prompt (a part, the system or security pass), reason
    * until the output cap and never answer. Those turns then run without thinking unless the operator opts in.
-   * Closed questions (self-critique, verification, checks) keep their configured reasoning.
+   * Closed questions (per-finding verification, checks) keep their configured reasoning.
    */
   openEndedThinking?: boolean;
-  /** Drafts per self-critique call when the deployment sets none (smaller batches converge more reliably). */
-  critiqueBatchSize?: number;
 }
 
 export interface ModelRule extends ModelProfile {
@@ -101,8 +99,6 @@ export const OPENDESIGN_PLANS: Readonly<Record<OpenDesignPlan, PlanInfo>> = {
  * only makes a failing call slower.
  */
 export const DEEPSEEK_THINKING_RESERVE_TOKENS = 8_192;
-/** DeepSeek grades one draft per critique call: single-claim checks converge, multi-draft batches often do not. */
-export const DEEPSEEK_CRITIQUE_BATCH_SIZE = 1;
 export const DEEPSEEK_MAX_OUTPUT_TOKENS = 65_536;
 
 const OPENAI_STYLE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high"];
@@ -214,7 +210,6 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
         thinkingReserveTokens: DEEPSEEK_THINKING_RESERVE_TOKENS,
         maxOutputTokens: DEEPSEEK_MAX_OUTPUT_TOKENS,
         openEndedThinking: false,
-        critiqueBatchSize: DEEPSEEK_CRITIQUE_BATCH_SIZE,
       },
     ],
     plans: OPENDESIGN_PLANS,
@@ -301,7 +296,6 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
         thinkingReserveTokens: DEEPSEEK_THINKING_RESERVE_TOKENS,
         maxOutputTokens: DEEPSEEK_MAX_OUTPUT_TOKENS,
         openEndedThinking: false,
-        critiqueBatchSize: DEEPSEEK_CRITIQUE_BATCH_SIZE,
       },
     ],
   },
@@ -358,7 +352,6 @@ export interface ResolvedModelProfile {
   thinkingReserveTokens?: number;
   maxOutputTokens?: number;
   openEndedThinking?: boolean;
-  critiqueBatchSize?: number;
 }
 
 export function effectiveProtocol(endpoint: Pick<LlmEndpointConfig, "provider" | "protocol">): LlmProtocol {
@@ -385,7 +378,6 @@ export function resolveModelProfile(
   let thinkingReserveTokens: number | undefined;
   let maxOutputTokens: number | undefined;
   let openEndedThinking: boolean | undefined;
-  let critiqueBatchSize: number | undefined;
   for (const rule of rules) {
     if (!matchModel(rule.match, model) && !matchModel(rule.match, bare)) continue;
     creditMultiplier ??= rule.creditMultiplier;
@@ -395,7 +387,6 @@ export function resolveModelProfile(
     thinkingReserveTokens ??= rule.thinkingReserveTokens;
     maxOutputTokens ??= rule.maxOutputTokens;
     openEndedThinking ??= rule.openEndedThinking;
-    critiqueBatchSize ??= rule.critiqueBatchSize;
   }
   if (protocol === "anthropic-messages") anthropicThinking ??= { disable: "disabled", enable: "adaptive" };
 
@@ -408,7 +399,6 @@ export function resolveModelProfile(
   if (thinkingReserveTokens !== undefined) profile.thinkingReserveTokens = thinkingReserveTokens;
   if (maxOutputTokens !== undefined) profile.maxOutputTokens = maxOutputTokens;
   if (openEndedThinking !== undefined) profile.openEndedThinking = openEndedThinking;
-  if (critiqueBatchSize !== undefined) profile.critiqueBatchSize = critiqueBatchSize;
   return profile;
 }
 

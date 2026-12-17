@@ -20,6 +20,7 @@
  * Pure: no I/O, no runtime-specific imports.
  */
 import { SEVERITIES } from "./types.ts";
+import { VERIFY_INLINE_MODES } from "./verification.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Vocabulary
@@ -143,7 +144,7 @@ export const REVIEW_SETTINGS = [
   {
     key: "models.verify.model",
     label: "Verify model",
-    description: "Model of the self-critique that grades every draft. Empty: the review model.",
+    description: "Model of the verifier that checks every draft finding. Empty: the review model.",
     group: "models",
     kind: { type: "text", maxLength: 200, token: true },
     cost: true,
@@ -152,7 +153,7 @@ export const REVIEW_SETTINGS = [
   {
     key: "models.verify.reasoning",
     label: "Verify reasoning",
-    description: "Thinking effort of self-critique batches. auto: the model preset's choice for verification.",
+    description: "Thinking effort of the per-finding verifier. auto: the model preset's choice for verification.",
     group: "models",
     kind: { type: "enum", options: REASONING_SETTINGS },
     default: "auto",
@@ -204,22 +205,30 @@ export const REVIEW_SETTINGS = [
     presets: { quiet: "off", thorough: "inline" },
   },
   {
+    key: "verify.rounds",
+    label: "Verifier lookup rounds",
+    description: "Rounds of code lookups the verifier may run per finding before it must decide (0: decide from the excerpt).",
+    group: "verify",
+    kind: { type: "integer", min: 0, max: 4 },
+    default: 2,
+  },
+  {
+    key: "verify.inline",
+    label: "Inline findings",
+    description: "confirmed_only posts findings the verifier confirmed; confirmed_and_likely also posts likely ones (at most medium).",
+    group: "verify",
+    kind: { type: "enum", options: VERIFY_INLINE_MODES },
+    default: "confirmed_only",
+    presets: { thorough: "confirmed_and_likely" },
+  },
+  {
     key: "verify.min_confidence",
-    label: "Min confidence",
-    description: "Confidence a draft graded likely needs to be kept.",
+    label: "Likely min confidence",
+    description: "Reviewer confidence a likely finding needs to be posted (verify.inline: confirmed_and_likely).",
     group: "verify",
     kind: { type: "ratio" },
     default: 0.5,
     presets: { quiet: 0.6, thorough: 0.4 },
-  },
-  {
-    key: "verify.unverified_min_confidence",
-    label: "Unverified min confidence",
-    description: "Confidence a draft the critic could not verify needs to be kept.",
-    group: "verify",
-    kind: { type: "ratio" },
-    default: 0.85,
-    presets: { quiet: 0.9, thorough: 0.75 },
   },
   {
     key: "gates.quote",
@@ -318,6 +327,15 @@ export type ProfileLayer = { [K in SettingKey]?: SettingValue<K> };
 const FIELDS: readonly SettingField[] = REVIEW_SETTINGS;
 const BY_KEY = new Map<string, SettingField>(FIELDS.map((f) => [f.key, f]));
 const BY_PATH = new Map<string, SettingField>(FIELDS.flatMap((f) => [[f.key, f] as const, ...(f.aliases ?? []).map((a) => [a, f] as const)]));
+
+/**
+ * Settings that no longer exist, with what replaced them. Stored layers drop them silently; `.prunae.yaml` reports
+ * them once as a warning (never as an unknown setting).
+ */
+export const RETIRED_SETTINGS: Readonly<Record<string, string>> = {
+  "verify.unverified_min_confidence":
+    "retired: findings the verifier could not confirm are never posted inline (serious ones are listed for a human); see verify.inline",
+};
 
 export function settingField(key: string): SettingField | undefined {
   return BY_KEY.get(key);
@@ -426,6 +444,7 @@ export function sanitizeLayer(raw: unknown, label: string): LayerResult {
   if (!isPlainObject(raw)) return { layer: {}, warnings: [`${label}: settings must be a mapping`] };
   for (const [key, value] of Object.entries(raw)) {
     const field = BY_KEY.get(key);
+    if (!field && key in RETIRED_SETTINGS) continue;
     if (!field) {
       warnings.push(`${label}: unknown setting "${key}"`);
       continue;
@@ -459,6 +478,11 @@ export function fileLayerFromYaml(review: unknown): LayerResult {
         continue;
       }
       const field = BY_PATH.get(path);
+      const retired = RETIRED_SETTINGS[path];
+      if (!field && retired !== undefined) {
+        warnings.push(`${FILE_LABEL}.${path}: ${retired}; ignored`);
+        continue;
+      }
       if (!field) {
         warnings.push(`${FILE_LABEL}.${path}: unknown setting; ignored`);
         continue;
@@ -727,6 +751,8 @@ export function formatProfileLine(profile: ReviewProfile): string {
   if (v["gates.quote"] !== "required") parts.push(`quote gate ${v["gates.quote"]}`);
   if (!v["gates.hedging"]) parts.push("hedging gate off");
   if (v["gates.rejected_memory"] !== "repo") parts.push(`rejected memory ${v["gates.rejected_memory"].replace(/_/g, " ")}`);
+  if (v["verify.inline"] !== "confirmed_only") parts.push("likely findings inline");
+  if (v["verify.rounds"] !== 2) parts.push(`${v["verify.rounds"]} verifier lookup round${v["verify.rounds"] === 1 ? "" : "s"}`);
   if (v["paths.ignore"].length > 0) parts.push(`${v["paths.ignore"].length} ignored glob${v["paths.ignore"].length === 1 ? "" : "s"}`);
   return parts.join(" · ");
 }

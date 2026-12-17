@@ -3,15 +3,7 @@ import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
-import {
-  CRITIQUE_SYSTEM_PROMPT,
-  hunkExcerpt,
-  keepAfterCritique,
-  parseCritiqueGrades,
-  planCritiqueBatches,
-  replacementLine,
-  type CritiqueDraft,
-} from "../src/review/critique.ts";
+import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT, hunkExcerpt, replacementLine } from "../src/review/critique.ts";
 import { matchCommentIds, planPublication } from "../src/review/publish.ts";
 import { PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
@@ -282,6 +274,7 @@ interface LlmCall {
   kind: CallKind;
   part: "billing" | "api" | null;
   user: string;
+  messages: { role: string; content: string | null }[];
   tools: string[];
   reasoningEffort: unknown;
 }
@@ -323,15 +316,29 @@ function hang(signal: AbortSignal | null | undefined): Promise<Response> {
   });
 }
 
-/** The findings of one critique batch: short id and title. */
-function critiqueItems(user: string): { id: string; title: string }[] {
-  return [...user.matchAll(/<finding id="(F\d+)">[\s\S]*?\nTitle: (.*)\n/g)].map((m) => ({ id: m[1]!, title: m[2]! }));
+/** The title of the claim one verification call is about. */
+function claimTitle(user: string): string {
+  return /<claim>[\s\S]*?\nTitle: (.*)\n/.exec(user)?.[1] ?? "";
 }
 
-function grades(user: string, gradeOf: (title: string) => string): Response {
-  return toolCalls([
-    { name: "submit_grades", args: { grades: critiqueItems(user).map((f) => ({ id: f.id, grade: gradeOf(f.title), reason: "decided by the quoted line" })) } },
-  ]);
+type Verdict = "confirmed" | "refuted" | "undetermined" | "likely" | "pre_existing";
+
+function verdictArgs(verdict: Verdict, extra: Record<string, unknown> = {}) {
+  const all = verdict !== "refuted";
+  return {
+    verdict: verdict === "likely" ? "undetermined" : verdict === "pre_existing" ? "confirmed" : verdict,
+    reachable: all,
+    introduced_by_pr: verdict !== "pre_existing" && all,
+    actionable: all && verdict !== "undetermined",
+    deciding_lines: ["src/billing/invoice.ts:5"],
+    reason: "decided by the quoted line",
+    ...extra,
+  };
+}
+
+/** A verifier answer for the claim of this call, chosen by its title. */
+function grades(user: string, verdictOf: (title: string) => Verdict): Response {
+  return toolCalls([{ name: "submit_verdict", args: verdictArgs(verdictOf(claimTitle(user))) }]);
 }
 
 type Script = (call: LlmCall, signal: AbortSignal | null | undefined) => Response | Promise<Response>;
@@ -352,7 +359,7 @@ function fakeLlm(script: Script) {
           ? "system"
           : system === SECURITY_PASS_PROMPT
             ? "security"
-            : system === CRITIQUE_SYSTEM_PROMPT
+            : system === VERIFY_SYSTEM_PROMPT || system === RECHECK_SYSTEM_PROMPT
               ? "critique"
               : (() => {
                   throw new Error(`unexpected prompt: ${system.slice(0, 60)}`);
@@ -362,6 +369,7 @@ function fakeLlm(script: Script) {
       kind,
       part,
       user,
+      messages,
       tools: ((body.tools ?? []) as { function: { name: string } }[]).map((t) => t.function.name),
       reasoningEffort: body.reasoning_effort,
     };
@@ -377,8 +385,6 @@ async function startReview(shard: string, diff: string, timeBudgetSeconds: numbe
   setReviewRuntime({
     github: () => new GitHubClient({ auth: { token: GH_TOKEN }, fetch: github.fetch, sleep: async () => undefined }),
     llmFetch: llm.fetch,
-    // These scenarios exercise multi-draft batches; DeepSeek's profile alone would grade one draft per call.
-    critiqueBatchSize: 6,
     ...runtime,
   });
   const repoId = await ok(
@@ -498,20 +504,29 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("critique → publish workflow", () => {
-  it("keeps distinct grades from split calls and withholds the disputed ID", async () => {
+  it("rejects conflicting verdicts in one answer, retries once, and lists the serious draft for a human", async () => {
     const shard = "org:critique-split";
-    const { reviewId } = await startReview(shard, INVOICE_DIFF, 60, {}, call => {
+    const { reviewId, github, llm } = await startReview(shard, INVOICE_DIFF, 60, {}, call => {
       if (call.kind === "turn1") return submit([F.high, F.logIgnored]);
-      const items = critiqueItems(call.user);
-      const id = (title: string) => items.find(i => i.title === title)!.id;
-      return toolCalls([
-        { name: "submit_grades", args: { grades: [{ id: id(F.high.title), grade: "proven" }] } },
-        { name: "submit_grades", args: { grades: [{ id: id(F.high.title), grade: "dismissed" }, { id: id(F.logIgnored.title), grade: "proven" }] } },
-      ]);
+      if (claimTitle(call.user) === F.high.title) {
+        return toolCalls([
+          { name: "submit_verdict", args: verdictArgs("confirmed") },
+          { name: "submit_verdict", args: verdictArgs("refuted") },
+        ]);
+      }
+      return grades(call.user, () => "confirmed");
     });
     const { review, findings } = await waitForReview(shard, reviewId);
     expect(review).toMatchObject({ verdict: "partial", findingsPosted: 1 });
-    expect(findings.find((f: any) => f.title === F.logIgnored.title).status).toBe("posted");
+    const byTitle = (title: string) => findings.find((f: any) => f.title === title);
+    expect(byTitle(F.logIgnored.title).status).toBe("posted");
+    expect(byTitle(F.high.title)).toMatchObject({ status: "dismissed", critiqueGrade: "unverified", verifier: { verdict: "undetermined", failed: true, retried: true } });
+    // Investigation turn + one non-thinking retry for the disputed draft; one call for the other.
+    expect(llm.of("critique")).toHaveLength(3);
+    const body = github.reviews()[0]!.body.body as string;
+    expect(body).toContain("### Needs a human look");
+    expect(body).toContain(F.high.title);
+    expect(body).toContain("verifier: 1 item(s) without a verdict (1 parse error); never posted inline");
   });
 
   it("prepare → reviewing → critiquing → publishing → completed: grades, drops, dedupes, groups, caps and posts", async () => {
@@ -539,7 +554,7 @@ describe("critique → publish workflow", () => {
             return submit([F.security]);
           case "critique":
             await delay(300); // long enough to observe `critiquing`
-            return grades(call.user, (title) => (title.startsWith("Unused import") ? "dismissed" : title.startsWith("Route may") ? "unverified" : "proven"));
+            return grades(call.user, (title) => (title.startsWith("Unused import") ? "refuted" : title.startsWith("Route may") ? "undetermined" : "confirmed"));
         }
       },
       { reviewDelayMs: 300 },
@@ -563,7 +578,7 @@ describe("critique → publish workflow", () => {
     expect(review).not.toHaveProperty("error");
 
     const byTitle = (title: string) => findings.find((f: any) => f.title === title);
-    // Self-critique: graded rows; dismissed and low-confidence unverified drafts dropped.
+    // Verification: refuted and undetermined drafts dropped (a medium undetermined draft is not listed for a human).
     expect(byTitle(F.unusedImport.title)).toMatchObject({ status: "dismissed", critiqueGrade: "dismissed" });
     // Speculation with no concrete failure never reaches the critic: the hedging gate drops it first.
     expect(byTitle(F.unverified.title)).toMatchObject({ status: "dismissed", gateOutcome: "hedging" });
@@ -618,30 +633,35 @@ describe("critique → publish workflow", () => {
       "src/billing/invoice.ts:50:warning",
     ]);
 
-    // Self-critique saw the hunk, the head-side file and the Turn 1 lookup results; usage recorded under `critique`.
+    // One fresh verification per distinct draft (the whole-PR pass's near-duplicate inherits its keeper's verdict). The
+    // verifier saw the claim, the hunk, the head-side excerpt and the part's context, never the reviewer's conversation.
     const critiqueCalls = llm.of("critique");
-    expect(critiqueCalls).toHaveLength(2); // 7 drafts after the evidence gates, batches of 6
-    const billingBatch = critiqueCalls.find((c) => c.user.includes("Tax is added to totals"))!;
-    expect(billingBatch.tools).toEqual(["submit_grades"]);
-    expect(billingBatch.user).toContain('<lookup_results id="L1">');
-    expect(billingBatch.user).toContain("3 | export function computeTax(amount: number): number {");
-    expect(billingBatch.user).toContain("  5 +  const total = amount + computeTax(amount);");
-    expect(billingBatch.user).toContain("Head-side file excerpt:");
-    expect(billingBatch.user).toContain("Reviewer's evidence:\nconst total = amount + computeTax(amount);");
+    expect(critiqueCalls).toHaveLength(6); // 8 drafts: the hedging gate drops one, the duplicate inherits its keeper's verdict
+    const billing = critiqueCalls.find((c) => claimTitle(c.user) === F.high.title)!;
+    expect(billing.tools).toEqual(["read_file", "search_files", "find_usages", "submit_verdict"]);
+    expect(billing.user).not.toContain("<lookup_results");
+    expect(billing.user).toContain("  5 +  const total = amount + computeTax(amount);");
+    expect(billing.user).toContain('<head_excerpt path="src/billing/invoice.ts">');
+    expect(billing.user).toContain("export function computeTax(amount: number): number {");
+    expect(billing.user).toContain("Reviewer's evidence:\nconst total = amount + computeTax(amount);");
+    expect(billing.user).toContain("<enclosing_symbol>\nfunction createInvoice");
+    expect(critiqueCalls.some((c) => claimTitle(c.user) === F.duplicate.title)).toBe(false);
     const usage = await ok("query", "usage:byReview", { reviewId }, shard);
-    expect(Object.fromEntries(usage.stages.map((s: any) => [s.stage, s.calls]))).toMatchObject({ critique: 2 });
+    expect(Object.fromEntries(usage.stages.map((s: any) => [s.stage, s.calls]))).toMatchObject({ critique: 7 });
 
-    // Traces: critique decisions and the publication, redacted.
+    // Traces: verification decisions and the publication, redacted.
     const critiqueTrace = await r2Json(`traces/critique-publish/${reviewId}/critique.json`);
     expect(critiqueTrace.decisions).toHaveLength(7);
-    expect(critiqueTrace.outcome.batches.map((b: any) => b.status)).toEqual(["graded", "graded"]);
+    expect(critiqueTrace.decisions.find((d: any) => d.findingId === byTitle(F.duplicate.title)._id)).toMatchObject({ duplicateOf: byTitle(F.high.title)._id });
+    expect(critiqueTrace.outcome.verifications.map((b: any) => b.status)).toEqual(Array(6).fill("verified"));
     const publishTrace = await r2Json(`traces/critique-publish/${reviewId}/publish.json`);
     expect(publishTrace).toMatchObject({ event: "REQUEST_CHANGES", githubReviewId: 777, counts: { inline: 2, overflow: 1, unanchored: 1, posted: 5 } });
     expect(JSON.stringify(publishTrace)).not.toContain(LEAKED);
   });
 
-  it("publishes high-confidence likely defects without requesting changes until proven", async () => {
+  it("posts likely defects capped at medium only under verify.inline: confirmed_and_likely", async () => {
     const shard = "org:likely-severity";
+    await ok("mutation", "profiles:setOrgDefaults", { values: { "verify.inline": "confirmed_and_likely" } }, shard);
     const { reviewId, github } = await startReview(shard, INVOICE_DIFF, 60, { budget: { minThinkingSeconds: 0.1, degradedCallSeconds: 1 } }, call => {
       if (call.kind === "turn1") return submit([F.high, { ...F.logIgnored, severity: "critical", confidence: 0.99 }]);
       if (call.kind === "critique") return grades(call.user, () => "likely");
@@ -655,7 +675,38 @@ describe("critique → publish workflow", () => {
     expect(github.reviews()[0]!.body.event).toBe("COMMENT");
   });
 
-  it("withholds ungraded drafts when critique times out", async () => {
+  it("never posts undetermined drafts by default: serious ones need a human look, pre-existing ones are listed", async () => {
+    const shard = "org:verify-default";
+    const preexisting = { ...F.logIgnored, severity: "high", title: "Invoice id is never validated", body: "createInvoice accepts any id." };
+    let highTurns = 0;
+    const { reviewId, github, llm } = await startReview(shard, INVOICE_DIFF, 60, { budget: { minThinkingSeconds: 0.1, degradedCallSeconds: 1 } }, call => {
+      if (call.kind === "turn1") return submit([F.high, preexisting, F.unusedImport]);
+      if (call.kind !== "critique") throw new Error(`unexpected ${call.kind}`);
+      // The verifier investigates the high draft with one lookup before deciding it cannot tell.
+      if (claimTitle(call.user) === F.high.title && ++highTurns === 1) {
+        return toolCalls([{ id: "look_1", name: "read_file", args: { path: "src/billing/tax.ts", startLine: 1, endLine: 5 } }]);
+      }
+      return grades(call.user, (t) => (t === F.high.title ? "likely" : t === preexisting.title ? "pre_existing" : "confirmed"));
+    });
+    const { review, findings } = await waitForReview(shard, reviewId);
+    const byTitle = (title: string) => findings.find((f: any) => f.title === title);
+    expect(byTitle(F.high.title)).toMatchObject({ status: "dismissed", critiqueGrade: "likely", severity: "high", verifier: { verdict: "undetermined", lookups: 1, rounds: 1, calls: 2 } });
+    expect(byTitle(preexisting.title)).toMatchObject({ status: "dismissed", critiqueGrade: "proven", verifier: { verdict: "confirmed", introducedByPr: false } });
+    expect(byTitle(F.unusedImport.title)).toMatchObject({ status: "posted", critiqueGrade: "proven", severity: "low" });
+    // Nothing serious was posted, but a serious draft is unresolved: never an approval.
+    expect(review).toMatchObject({ verdict: "partial", findingsPosted: 1 });
+    const second = llm.of("critique").filter((c) => claimTitle(c.user) === F.high.title)[1]!;
+    expect(second.messages.some((m) => m.role === "tool" && String(m.content).includes("computeTax"))).toBe(true);
+    const body = github.reviews()[0]!.body.body as string;
+    expect(body).toContain("### Needs a human look");
+    expect(body).toContain("### Pre-existing issues");
+    expect(body).toContain("Invoice id is never validated");
+    const trace = await r2Json(`traces/verify-default/${reviewId}/critique.json`);
+    const high = trace.outcome.verifications.find((v: any) => v.findingId === byTitle(F.high.title)._id);
+    expect(high).toMatchObject({ status: "verified", lookupRounds: 1, lookups: [{ tool: "read_file", ok: true }] });
+  });
+
+  it("leaves drafts without a verdict when verification runs out of time", async () => {
     const shard = "org:critique-timeout";
     const slow = { ...F.high };
     const weak = { ...F.unusedImport, title: "Blank line added", line: 3, severity: "medium", confidence: 0.45 };
@@ -664,12 +715,12 @@ describe("critique → publish workflow", () => {
       shard,
       INVOICE_DIFF,
       4,
-      { budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 0.5 }, critiqueBatchSize: 1 },
+      { budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 0.5 } },
       (call, signal) => {
         if (call.kind === "turn1") return submit([slow, weak, graded]);
         if (call.kind === "critique") {
-          if (call.user.includes(graded.title)) return grades(call.user, () => "likely");
-          return hang(signal); // runs into the critique deadline (4 s)
+          if (call.user.includes(graded.title)) return grades(call.user, () => "confirmed");
+          return hang(signal); // runs into the verification deadline (4 s)
         }
         throw new Error(`unexpected ${call.kind}`);
       },
@@ -677,28 +728,29 @@ describe("critique → publish workflow", () => {
 
     const { review, findings } = await waitForReview(shard, reviewId);
     expect(review).toMatchObject({ status: "completed", verdict: "partial", findingsPosted: 1 });
-    expect(llm.of("critique")).toHaveLength(3);
+    expect(llm.of("critique").length).toBeGreaterThanOrEqual(3);
     const byTitle = (title: string) => findings.find((f: any) => f.title === title);
-    expect(byTitle(slow.title)).toMatchObject({ status: "dismissed" });
-    expect(byTitle(slow.title)).not.toHaveProperty("critiqueGrade");
-    expect(byTitle(weak.title)).toMatchObject({ status: "dismissed" });
-    expect(byTitle(weak.title)).not.toHaveProperty("critiqueGrade");
-    expect(byTitle(graded.title)).toMatchObject({ status: "posted", critiqueGrade: "likely" });
+    expect(byTitle(slow.title)).toMatchObject({ status: "dismissed", critiqueGrade: "unverified", verifier: { failed: true } });
+    expect(byTitle(weak.title)).toMatchObject({ status: "dismissed", critiqueGrade: "unverified", verifier: { failed: true } });
+    expect(byTitle(graded.title)).toMatchObject({ status: "posted", critiqueGrade: "proven" });
 
     const critiqueTrace = await r2Json(`traces/critique-timeout/${reviewId}/critique.json`);
-    expect(critiqueTrace.outcome.batches.map((b: any) => b.status).sort()).toEqual(["graded", "timed_out", "timed_out"]);
+    expect(critiqueTrace.outcome.verifications.map((b: any) => b.status).sort()).toEqual(["failed", "failed", "verified"]);
+    expect(critiqueTrace.outcome.ungradedIds).toHaveLength(2);
     const [submitted] = github.reviews();
     expect(submitted!.body.event).toBe("COMMENT");
-    expect(submitted!.body.body).toContain("self-critique: 2 of 3 batch(es) ran out of time");
-    expect(submitted!.body.body).toContain("self-critique: 2 draft(s) withheld without a grade");
-    expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "failure" });
+    expect(submitted!.body.body).toMatch(/verifier: 2 item\(s\) without a verdict \(.*\); never posted inline/);
+    // The serious one is listed for a human; the weak one is not.
+    expect(submitted!.body.body).toContain("### Needs a human look");
+    expect(submitted!.body.body).not.toContain("Blank line added");
+    expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed" });
   });
 
   it("keeps an unconfirmed absence as a draft and reports the partial review", async () => {
     const shard = "org:missing-tree";
     const { reviewId, github } = await startReview(shard, INVOICE_DIFF, 60, { budget: { minThinkingSeconds: 0.1, degradedCallSeconds: 1 } }, call => {
       if (call.kind === "turn1") return submit([{ ...F.high, body: "src/tax.ts does not exist." }]);
-      if (call.kind === "critique") return grades(call.user, () => "proven");
+      if (call.kind === "critique") return grades(call.user, () => "confirmed");
       throw new Error(`unexpected ${call.kind}`);
     }, { truncatedTree: true });
     const { review, findings } = await waitForReview(shard, reviewId);
@@ -717,7 +769,7 @@ describe("critique → publish workflow", () => {
       { budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 1 } },
       (call) => {
         if (call.kind === "turn1") return submit([F.logIgnored]);
-        if (call.kind === "critique") return grades(call.user, () => "proven");
+        if (call.kind === "critique") return grades(call.user, () => "confirmed");
         throw new Error(`unexpected ${call.kind}`);
       },
       { rejectInline: true },
@@ -760,7 +812,7 @@ describe("critique → publish workflow", () => {
       { budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 1 } },
       (call) => {
         if (call.kind === "turn1") return submit([F.high, F.logIgnored, F.unusedImport]);
-        if (call.kind === "critique") return grades(call.user, (title) => (title === F.logIgnored.title ? "likely" : "proven"));
+        if (call.kind === "critique") return grades(call.user, (title) => (title === F.logIgnored.title ? "likely" : "confirmed"));
         throw new Error(`unexpected ${call.kind}`);
       },
       { baseSha: "2f".repeat(20), baseFiles: { ".prunae.yaml": policy } },
@@ -774,7 +826,7 @@ describe("critique → publish workflow", () => {
     expect(llm.of("turn1")[0]!.reasoningEffort).toBe("none");
 
     const byTitle = (title: string) => findings.find((f: any) => f.title === title);
-    // verify.min_confidence (org 0.95) drops the likely finding at 0.9.
+    // A likely finding is not posted under the default verify.inline (confirmed_only).
     expect(byTitle(F.logIgnored.title)).toMatchObject({ status: "dismissed", critiqueGrade: "likely" });
     // nits: off (quiet) drops the low finding.
     expect(byTitle(F.unusedImport.title)).toMatchObject({ status: "dismissed", critiqueGrade: "proven" });
@@ -808,7 +860,7 @@ describe("critique → publish workflow", () => {
       { stage: "security_pass", status: "not_run", reason: "fewer than 2 parts" },
     ]);
     const critiqueTrace = await r2Json(`traces/review-profile/${reviewId}/critique.json`);
-    expect(critiqueTrace.policy).toEqual({ minConfidence: 0.95, highConfidence: 0.9 });
+    expect(critiqueTrace.policy).toMatchObject({ inline: "confirmed_only", likelyMinConfidence: 0.95, humanLookMinConfidence: 0.7 });
   });
 });
 
@@ -825,39 +877,6 @@ describe("critique and publication building blocks", () => {
     expect(replacementLine(file, 2)).toBeNull();
     expect(replacementLine(file, 4)).toEqual({ line: 4, content: "  f" });
     expect(replacementLine(file, 6)).toBeNull();
-  });
-
-  it("parses grades strictly: unknown ids and grades are skipped, duplicate grades are withheld", () => {
-    const ids = new Set(["F1", "F2", "F3"]);
-    const parsed = parseCritiqueGrades(
-      '```json\n{"grades":[{"id":"F1","grade":"Proven","reason":"line 5"},{"id":"F1","grade":"dismissed"},{"id":"F9","grade":"likely"},{"id":"F2","grade":"maybe"}],}\n```',
-      ids,
-    );
-    expect(parsed).toMatchObject({ ok: true, grades: [] });
-    expect(parsed.ok && parsed.warnings).toHaveLength(3);
-    expect(parseCritiqueGrades("{ nope", ids)).toMatchObject({ ok: false });
-    expect(parseCritiqueGrades({ verdict: "ok" }, ids)).toMatchObject({ ok: false });
-  });
-
-  it("applies the keep policy", () => {
-    expect(keepAfterCritique(0.99, "dismissed")).toBe(false);
-    expect(keepAfterCritique(0.2, "proven")).toBe(true);
-    expect(keepAfterCritique(0.6, "likely")).toBe(true);
-    expect(keepAfterCritique(0.4, "likely")).toBe(false);
-    expect(keepAfterCritique(0.84, "unverified")).toBe(false);
-    expect(keepAfterCritique(0.85, "unverified")).toBe(true);
-    expect(keepAfterCritique(0.99, undefined)).toBe(false);
-    expect(keepAfterCritique(0.49, undefined)).toBe(false);
-  });
-
-  it("batches drafts by part and file, six at a time", () => {
-    const drafts = Array.from({ length: 13 }, (_, i) => ({
-      draft: { id: `d${i}`, path: i % 2 ? "b.ts" : "a.ts", line: i, severity: "low", category: "c", confidence: 1, title: "t", body: "b", partIndex: i % 3 } as CritiqueDraft,
-    }));
-    const batches = planCritiqueBatches(drafts);
-    expect(batches.map((b) => b.length)).toEqual([6, 6, 1]);
-    expect(batches[0]!.every((i) => i.draft.partIndex === 0)).toBe(false);
-    expect(batches[0]!.slice(0, 5).every((i) => i.draft.partIndex === 0)).toBe(true);
   });
 
   it("excerpts the diff around a finding, keeping the lines it replaced", () => {

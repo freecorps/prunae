@@ -1,5 +1,5 @@
 /**
- * Publication plan: turns the findings that survived self-critique into one GitHub review and one check-run update.
+ * Publication plan: turns the findings that survived verification into one GitHub review and one check-run update.
  *
  * ```text
  * survivors ─► splitRepeats (already posted, still open in an earlier round of the PR → not re-posted, carried forward)
@@ -66,7 +66,7 @@ export interface PriorOpenFinding extends GroupableFinding {
 
 export interface PublicationInput {
   incomplete?: boolean;
-  /** Findings that survived self-critique (duplicates and repeats included: the plan folds them). */
+  /** Findings that survived verification (duplicates and repeats included: the plan folds them). */
   findings: readonly PublishFinding[];
   /** Every file of the PR diff (unfiltered), for line mapping. */
   files: readonly DiffFile[];
@@ -84,10 +84,12 @@ export interface PublicationInput {
   /** Findings still open from earlier rounds: never re-posted, listed in the summary and counted in the verdict. */
   priorOpen?: readonly PriorOpenFinding[];
   /**
-   * Serious drafts self-critique never graded. Listed under "Needs a human look" (never inline, never counted as
+   * Serious drafts the verifier could not confirm or refute. Listed under "Needs a human look" (never inline, never counted as
    * posted findings); their presence makes the review incomplete, so it can never approve.
    */
   needsHumanLook?: readonly SummaryFinding[];
+  /** Defects the verifier confirmed in code this PR did not introduce: listed, never inline, not in the verdict. */
+  preExisting?: readonly SummaryFinding[];
   diagnostics?: readonly string[];
   /** Default 15. */
   maxInlineComments?: number;
@@ -257,7 +259,9 @@ export function planPublication(input: PublicationInput): Publication {
   });
 
   const posted = anchored.flatMap((entry) => groupMembers(entry.group));
-  const needsHumanLook = (input.needsHumanLook ?? []).map((f) => ({ ...f, title: redactText(f.title), ...(f.body !== undefined ? { body: redactText(f.body) } : {}) }));
+  const redacted = (f: SummaryFinding): SummaryFinding => ({ ...f, title: redactText(f.title), ...(f.body !== undefined ? { body: redactText(f.body) } : {}) });
+  const needsHumanLook = (input.needsHumanLook ?? []).map(redacted);
+  const preExisting = (input.preExisting ?? []).map(redacted);
   const verdict = computeVerdict({
     incomplete: input.incomplete === true || needsHumanLook.length > 0,
     findings: posted,
@@ -276,6 +280,7 @@ export function planPublication(input: PublicationInput): Publication {
     ...(input.incremental !== undefined ? { incremental: input.incremental } : {}),
     ...(carried.length > 0 ? { carriedForward: carried.map((g) => summaryFinding(g)) } : {}),
     ...(needsHumanLook.length > 0 ? { needsHumanLook } : {}),
+    ...(preExisting.length > 0 ? { preExisting } : {}),
     diagnostics: [
       ...(input.diagnostics ?? []).map(redactText),
       ...(duplicates.length > 0 ? [`${duplicates.length} duplicate draft(s) merged into stronger findings`] : []),
@@ -409,7 +414,7 @@ export function formatCounts(counts: Readonly<Record<string, number>>): string {
 /** Short operational notes for the summary's collapsed diagnostics. */
 export function diagnosticNotes(
   diagnostics: ReviewDiagnostics | null,
-  extra: { critiqueNotices?: readonly string[]; duplicates?: number; critique?: { graded: number; dismissed: number; filtered: number } } = {},
+  extra: { critiqueNotices?: readonly string[]; duplicates?: number; critique?: { graded: number; dismissed: number; filtered: number; confirmed?: number } } = {},
 ): string[] {
   const notes: string[] = [];
   if (diagnostics) {
@@ -449,7 +454,12 @@ export function diagnosticNotes(
     for (const n of diagnostics.gates?.notices ?? []) notes.push(n);
   }
   if (extra.critique) {
-    notes.push(`self-critique: ${extra.critique.graded} draft(s) graded, ${extra.critique.dismissed} dismissed, ${extra.critique.filtered} below the confidence bar`);
+    const c = extra.critique;
+    notes.push(
+      `verifier: ${c.graded} draft(s) checked` +
+        (c.confirmed !== undefined ? `, ${c.confirmed} confirmed` : "") +
+        `, ${c.dismissed} refuted or dropped, ${c.filtered} not confirmed`,
+    );
   }
   for (const n of extra.critiqueNotices ?? []) notes.push(n);
   if (extra.duplicates !== undefined && extra.duplicates > 0) notes.push(`${extra.duplicates} duplicate draft(s) merged`);

@@ -1,7 +1,7 @@
 /**
  * Keeps the review body coherent with what is posted.
  *
- * A part's `summary` is free text from the model and is published even when self-critique drops the findings it
+ * A part's `summary` is free text from the model and is published even when the verifier drops the findings it
  * talks about. Only neutral sentences survive into the walkthrough: what the change does and where its risk lies.
  * A sentence that asserts a defect is dropped, because every defect Prunae stands behind is posted as a finding
  * (inline or in the summary list) and nothing else may describe one.
@@ -41,7 +41,10 @@ export function neutralSummary(text: string): string {
 export interface PriorRoundRecord {
   /** `trace.json` (null when missing). */
   trace: { diagnostics?: { findingsDrafted?: number; parts?: { degraded?: number; failed?: number } } } | null;
-  /** `critique.json` (null when the round had nothing to grade). */
+  /**
+   * `critique.json` (null when the round had nothing to grade). Version 1 (batch critique) records `batches`; version 2
+   * (per-finding verifier) records only `ungradedIds`: the drafts no verifier call answered.
+   */
   critique: { outcome?: { batches?: { status?: string; findingIds?: string[]; retryOf?: number }[]; ungradedIds?: string[] } } | null;
   /** `publish.json` (null when missing). */
   publish: { verdict?: { verdict?: string } } | null;
@@ -49,7 +52,8 @@ export interface PriorRoundRecord {
 
 /**
  * Why the previous round cannot be the baseline of an incremental review: its verdict was partial, parts degraded or
- * failed, critique batches failed without a later grade, or drafts were withheld. Empty when it was complete.
+ * failed, critique batches (version 1) failed without a later grade, or drafts were withheld without a verifier answer.
+ * Empty when it was complete.
  */
 export function priorRoundGaps(record: PriorRoundRecord): string[] {
   const gaps: string[] = [];

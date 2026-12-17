@@ -1,4 +1,5 @@
 import { vBacktestConfig } from "../src/quality/config.ts";
+import { vFindingVerifier } from "../src/review/verifierRow.ts";
 import { defineSchema, defineShard, defineTable, v } from "@freecorps/ember-server";
 
 const vSeverity = v.union(
@@ -291,6 +292,8 @@ export default defineSchema({
       suggestion: v.optional(v.string()),
       groupKey: v.optional(v.string()),
       critiqueGrade: v.optional(vCritiqueGrade),
+      /** The per-finding verifier's answer. Absent on rows from before it, and on deterministic findings. */
+      verifier: v.optional(vFindingVerifier),
       status: vFindingStatus,
       githubCommentId: v.optional(v.number()),
       r2EvidenceKey: v.optional(v.string()),

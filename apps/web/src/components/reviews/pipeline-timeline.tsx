@@ -34,7 +34,7 @@ function stageCaption(id: StageId, detail: ReviewDetail): string {
     }
     case "critique": {
       const graded = findings.filter((f) => f.critiqueGrade !== undefined).length;
-      return graded > 0 ? `${graded} graded` : "self-critique";
+      return graded > 0 ? `${graded} verified` : "verifier";
     }
     case "publish":
       return review.findingsPosted > 0 ? `${review.findingsPosted} posted` : "review + check run";
@@ -326,7 +326,7 @@ function PartIcon({ part }: { part: ReviewPartRow }) {
 
 /**
  * A part's two-call trail as AI Elements' chain of thought: Turn 1 (lookups offered as tools) → the deterministic
- * parallel lookups → Turn 2 (submit only) → the review-wide self-critique. Open by default while the part runs.
+ * parallel lookups → Turn 2 (submit only) → the per-finding verifier. Open by default while the part runs.
  */
 function PartTrail({
   part,
@@ -400,8 +400,12 @@ function PartTrail({
           icon={ShieldCheck}
           status={critiqued ? "complete" : "pending"}
           className="text-[12px] motion-reduce:animate-none"
-          label="Self-critique"
-          description={critiqued ? "Drafts graded proven / likely against the code" : "Runs once every part is in"}
+          label="Verifier"
+          description={
+            critiqued
+              ? "Each draft investigated and confirmed, refuted or left undetermined"
+              : "Runs once every part is in"
+          }
         />
       </ChainOfThoughtContent>
     </ChainOfThought>
