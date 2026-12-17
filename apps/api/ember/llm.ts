@@ -33,7 +33,7 @@ import { components, fromAuth, internalAction, internalMutation, query, type Mut
 import { laneCapacity, maskSecretRef } from "./endpoints";
 import { streamLlm, type LlmRequest } from "../src/llm/client.ts";
 import { isLlmError, LlmError, type LlmErrorCategory } from "../src/llm/errors.ts";
-import { creditMultiplier, modelPricing, type LlmEndpointConfig } from "../src/llm/presets.ts";
+import { REFERENCE_PRICING, creditMultiplier, modelPricing, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { LlmFinishReason, LlmToolCall, ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { getReviewRuntime } from "../src/review/runtime.ts";
 
@@ -298,15 +298,7 @@ export function resolveApiKey(env: Readonly<Record<string, unknown>>, secretRef:
   return value.trim();
 }
 
-/**
- * Reference rate card used when a call carries no `pricing`: a neutral baseline, not a provider quote. Calibrate per
- * endpoint with `costScale`, or pass the model's real prices with the call.
- */
-export const REFERENCE_PRICING: ModelPricing = {
-  inputUsdPerMillion: 1,
-  cachedInputUsdPerMillion: 0.1,
-  outputUsdPerMillion: 4,
-};
+export { REFERENCE_PRICING };
 
 /** USD and plan-credit estimate of one call: `estimateUsage` with the model's credit multiplier, times `costScale`. */
 export function estimateCallCost(

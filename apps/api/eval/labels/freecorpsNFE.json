@@ -1,0 +1,1324 @@
+{
+  "repo": "freecorps/freecorpsNFE",
+  "prs": [
+    {
+      "pr": 804,
+      "reviewedSha": "d4e16da5cd3055f63b95a3d808e3cb7efa6ccf87",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "scripts/lib/terms-notice.mjs",
+          "line": 29,
+          "description": "Failure message for a malformed start answer omits the privacy policy part",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828791
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/terms/privacy-policy.test.tsx",
+          "line": 76,
+          "description": "Date guard in the test does not reject malformed or inverted dates",
+          "category": "test-gap",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828766
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/privacyPolicy.ts",
+          "line": 17,
+          "endLine": 18,
+          "description": "Tie-break on equal start dates may rank the older effective date first",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828675
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/privacyPolicyArchive.ts",
+          "line": 32,
+          "description": "First version repeats the same text in two notice fields",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828827
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/termsOfUseNotice.test.ts",
+          "line": 239,
+          "description": "Terms tests depend on the default policy fixture already being in effect",
+          "category": "test-gap",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828743
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/termsOfUseNotice.ts",
+          "line": 143,
+          "description": "Start schedules one batch per due version inside a single mutation",
+          "category": "logic",
+          "reason": "low-value",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828811
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/termsOfUseNotice.ts",
+          "line": 222,
+          "description": "Dedupe by organization and version ignores the notice subject",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828702
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/termsOfUseNotice.ts",
+          "line": 387,
+          "description": "Terms-of-use shape may lack the since field",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828717
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/termsOfUseNotice.ts",
+          "line": 489,
+          "description": "Status default names a version whose notice is no longer due",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828733
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/termsOfUseNotice.ts",
+          "line": 588,
+          "description": "Resume loop may call take(0) once the budget is exhausted",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4914828619
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 806,
+      "reviewedSha": "fa7baa9995508fdf6327d797cf2909429d0bb34b",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "packages/sdk/index.test.ts",
+          "line": 538,
+          "endLine": 541,
+          "description": "Test expects a header with schema and description to pass the check",
+          "category": "test-gap",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915315127
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "scripts/lib/external-contract.mjs",
+          "line": 222,
+          "endLine": 223,
+          "description": "Parameters array is listed as a named map and keeps annotations",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915315141
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "scripts/lib/external-contract.mjs",
+          "line": 254,
+          "description": "Documentation header check rejects headers that have schema and description",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915314942
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "scripts/lib/external-contract.mjs",
+          "line": 265,
+          "description": "Response comparison still includes annotations",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915315151
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "scripts/lib/external-contract.mjs",
+          "line": 284,
+          "description": "Responses map bypasses annotation stripping",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915315178
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 808,
+      "reviewedSha": "1ab5eb9647f33e8f234ae5d4a2aff7b63a7158fd",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "docs/plataforma/WEBHOOKS.md",
+          "line": 445,
+          "description": "Paragraph reflow left an overly long line in the webhooks doc",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915778715
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/v1.0/SDK.md",
+          "line": 146,
+          "endLine": 148,
+          "description": "SDK doc claims the published version already sends the idempotency key on create",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915778698
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhookRest.ts",
+          "line": 145,
+          "endLine": 155,
+          "description": "REST delete may bypass the cold-custody refusal",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915778656
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhooks.ts",
+          "line": 110,
+          "endLine": 115,
+          "description": "Idempotent repeat returns a deactivated destination",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915778678
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhooks.ts",
+          "line": 122,
+          "endLine": 128,
+          "description": "Kept-endpoints query may truncate before active rows",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915778634
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhooks.ts",
+          "line": 172,
+          "endLine": 179,
+          "description": "Listing may truncate before active destinations",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915778670
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhooks.ts",
+          "line": 334,
+          "endLine": 335,
+          "description": "Repeated deletion ignores the expected version",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4915778687
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 827,
+      "reviewedSha": "befed38b3375b241bbf9d599fab72632848373b4",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "platform/convex/lib/municipalAdhesion.ts",
+          "line": 50,
+          "endLine": 51,
+          "description": "Freshness check does not require the flag that the caller later asserts",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904234
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/issuanceProbe.ts",
+          "line": 411,
+          "endLine": 426,
+          "description": "Probe fails when recording the adhesion read fails",
+          "category": "error-handling",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904204
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/municipalAdhesion.ts",
+          "line": 73,
+          "description": "MEI taxpayers may bypass the adhesion gate",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904115
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/municipalAdhesion.ts",
+          "line": 76,
+          "endLine": 80,
+          "description": "New refusal reason may not be handled by consumers",
+          "category": "logic",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904224
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/municipalAdhesion.ts",
+          "line": 99,
+          "endLine": 104,
+          "description": "Reads may be scheduled twice when no row exists yet",
+          "category": "concurrency",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904185
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/municipalAdhesion.ts",
+          "line": 168,
+          "endLine": 169,
+          "description": "Document replace drops a field",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904247
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/retentionClasses.ts",
+          "line": 162,
+          "description": "Cache retention class may let the sweep delete a fresh read",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904258
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/municipalAdhesion.ts",
+          "line": 67,
+          "endLine": 75,
+          "description": "A crashed read leaves the row pending and blocks retries",
+          "category": "error-handling",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904198
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/municipalAdhesionRead.ts",
+          "line": 76,
+          "endLine": 77,
+          "description": "Generic failure code hides the real read error",
+          "category": "error-handling",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904217
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/nfseProfiles.ts",
+          "line": 50,
+          "endLine": 57,
+          "description": "Saving schedules the same environment read twice",
+          "category": "concurrency",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4916904166
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 838,
+      "reviewedSha": "9d7f6b9f84c703e55238130867916c16e9b3c94d",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "platform/convex/operatorSummary.ts",
+          "line": 541,
+          "endLine": 542,
+          "description": "Truthiness check on the organization id instead of an undefined check",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4921185418
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "platform/convex/operatorSummary.ts",
+          "line": 593,
+          "endLine": 599,
+          "description": "plan && {...} can produce undefined where the validator expects null or an object",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4921185432
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "platform/convex/operatorSummary.ts",
+          "line": 626,
+          "description": "Using || null turns a legitimate zero sync time into null",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4921185427
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "platform/convex/operatorSummaryBilling.test.ts",
+          "line": 55,
+          "endLine": 56,
+          "description": "Privacy assertion checks ids that the fixture never creates",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4921185399
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/operatorSummary.ts",
+          "line": 568,
+          "description": "Each state query reads up to the event cap, four times the returned limit",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4921185409
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 846,
+      "reviewedSha": "6ffc53f0298962bfd8924bd40c5dd1ee430849c9",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": ".agents/README.md",
+          "line": 117,
+          "endLine": 119,
+          "description": "Catalog total in the README was not updated after adding a skill",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4930194061
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": ".agents/skills/EXTERNAS.md",
+          "line": 11,
+          "endLine": 14,
+          "description": "Catalog count in the credits doc was not updated after adding a skill",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4930194081
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": ".agents/skills/full-send/SKILL.md",
+          "line": 46,
+          "description": "A preselected mode in the skill has no matching rule in the other skill",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4930172500
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": ".agents/skills/orchestrate/SKILL.md",
+          "line": 22,
+          "description": "Pairing trigger differs between two related skills",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4930172307
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 852,
+      "reviewedSha": "79aed911bcc199ca214f46f994c7952414ab54e9",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "scripts/lib/worktree/session.mjs",
+          "line": 87,
+          "description": "Windows frontend path and settle change have no regression test",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4935580793
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "scripts/lib/worktree/session.mjs",
+          "line": 485,
+          "endLine": 486,
+          "description": "settle fails on an indeterminate lock, not only on a live session",
+          "category": "concurrency",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4935606137
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "scripts/worktree/worktree-readiness.test.ts",
+          "line": 398,
+          "endLine": 403,
+          "description": "Failed-setup test throws before it ever exercises the setup",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4935606146
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "scripts/lib/worktree/session.mjs",
+          "line": 94,
+          "endLine": 96,
+          "description": "Hardcoded vite entry path may not exist on Windows",
+          "category": "logic",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4935606150
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "scripts/lib/worktree/session.mjs",
+          "line": 313,
+          "endLine": 316,
+          "description": "dev does not re-read the setup result it triggered",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4935606104
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "scripts/lib/worktree/session.mjs",
+          "line": 495,
+          "description": "settle of an interrupted dev session does not free ports",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4935606125
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 855,
+      "reviewedSha": "bc1141b6c5163445aa40606d881a4e801338ac07",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/docs/content/docs/por-que.mdx",
+          "line": 66,
+          "endLine": 68,
+          "description": "Guide cites an acceptance matrix that does not cover the scenarios",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4937088555
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/docs/content/docs/testar-falhas-no-sandbox.mdx",
+          "line": 36,
+          "description": "Quoted error message is not what the simulator returns",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4937088232
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/docs/content/docs/testar-falhas-no-sandbox.mdx",
+          "line": 42,
+          "endLine": 47,
+          "description": "Cancellation example title is misleading",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4937088392
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 856,
+      "reviewedSha": "fbd849188a0bd0937eca8b31170c01a648ba9025",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/imports/imports.tsx",
+          "line": 804,
+          "endLine": 809,
+          "description": "Upload aborted by cancel is classified as a failure",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4937545004
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/sdk/src/flows.ts",
+          "line": 457,
+          "endLine": 461,
+          "description": "Sibling wait is not cancelled when the pair fails",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4937545044
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/documentRest.ts",
+          "line": 68,
+          "description": "Refusals from the read are mistaken for a gap",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4937545059
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/documentCore.ts",
+          "line": 291,
+          "endLine": 292,
+          "description": "Redundant document id check",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4937545069
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 859,
+      "reviewedSha": "96e53f9aa79ebf7f6f1cd7f705f42dba86c62cce",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/stripe/stripe-config.tsx",
+          "line": 76,
+          "endLine": 78,
+          "description": "Hidden exceptions are silently revoked when market or policy changes",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4939734590
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/stripeEvent.ts",
+          "line": 107,
+          "endLine": 117,
+          "description": "Exception key ignores the customer on checkout sessions",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4939734581
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/stripe.ts",
+          "line": 221,
+          "endLine": 229,
+          "description": "Clearing all exceptions writes one audit row per exception",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4939734595
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/stripe.ts",
+          "line": 1123,
+          "endLine": 1126,
+          "description": "Grant is applied without re-checking the charge's customer",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4939734586
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 860,
+      "reviewedSha": "405c096851c216722dc81200052ecc3ab41a93bd",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/billing/hire.tsx",
+          "line": 132,
+          "endLine": 138,
+          "description": "Refresh effect guarded by a ref may refresh with a stale card",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945310404
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/lib/field.tsx",
+          "line": 8,
+          "endLine": 9,
+          "description": "Falsy check skips focus when the request counter is 0",
+          "category": "ui-state",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945310339
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/lib/prewarm.test.ts",
+          "line": 11,
+          "description": "Prewarm test coverage for the name-based dependency",
+          "category": "test-gap",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945310427
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/lib/prewarm.ts",
+          "line": 23,
+          "endLine": 25,
+          "description": "Function name may not uniquely identify the prewarmed query",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945310396
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/lib/product-environment.tsx",
+          "line": 104,
+          "endLine": 112,
+          "description": "Memo dependency may not be referentially stable",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945310408
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/organizations/accept-invitation.tsx",
+          "line": 68,
+          "endLine": 70,
+          "description": "Effect now re-runs when the opened value changes",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945310385
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/organizations/app-shell.tsx",
+          "line": 673,
+          "endLine": 677,
+          "description": "Memo depends on an object that may not be referentially stable",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945310415
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/ui/dialog.tsx",
+          "line": 23,
+          "endLine": 25,
+          "description": "useEffectEvent may not be exported by the installed React",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945310376
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 861,
+      "reviewedSha": "f93acf85438728b72b599b1564ed9d9a2826d8ec",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "platform/convex/webhookDelivery.ts",
+          "line": 67,
+          "endLine": 69,
+          "description": "Slot is released while the queued job may still be running, exceeding the cap",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945445667
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "platform/convex/webhooks.ts",
+          "line": 506,
+          "description": "Retry releases the slot then re-dispatches, which can exceed the concurrency cap",
+          "category": "concurrency",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945445655
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhookDelivery.ts",
+          "line": 49,
+          "endLine": 50,
+          "description": "Running delivery is counted twice against the endpoint slot limit",
+          "category": "concurrency",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945445605
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhookDelivery.ts",
+          "line": 68,
+          "endLine": 69,
+          "description": "Promoted waiting delivery may not be due yet",
+          "category": "logic",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945445627
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhookDelivery.ts",
+          "line": 85,
+          "description": "Waiting delivery can be stranded without a watchdog",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945445690
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhookDelivery.ts",
+          "line": 110,
+          "description": "Deferred claim leaves the delivery without a re-dispatch",
+          "category": "concurrency",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945445700
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/webhookDelivery.ts",
+          "line": 305,
+          "description": "Recovery skips waiting deliveries permanently",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4945445676
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 863,
+      "reviewedSha": "c14650dde70cce77459cbfd51558fb689dd9a664",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/site/landing/landing.css",
+          "line": 227,
+          "endLine": 241,
+          "description": "Header pill visual height grows from 36px to 44px on touch devices",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4948793872
+            },
+            {
+              "bot": "gitar",
+              "commentId": 4948797592
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/site/landing/landing.css",
+          "line": 229,
+          "endLine": 236,
+          "description": "min-height on inline links breaks prose line height",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4948793847
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/ui/tokens.css",
+          "line": 196,
+          "endLine": 200,
+          "description": "Coarse-pointer override of the small control height contradicts the small size token",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4948793821
+            },
+            {
+              "bot": "gitar",
+              "commentId": 4948797944
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 869,
+      "reviewedSha": "8917e46cb7dfc83341644310622f5457a85a1358",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/stripe/stripe-config.tsx",
+          "line": 447,
+          "endLine": 451,
+          "description": "Reactivation confirmation checkbox is uncontrolled and never enforced on submit",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4951637150
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/stripe/stripe-events.tsx",
+          "line": 37,
+          "description": "Changed label and tone for the issued state may break other consumers",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4951637233
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/stripe/stripe-setup.tsx",
+          "line": 10,
+          "description": "Setup guide imports a label helper from the config module, creating a circular dependency",
+          "category": "config",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4951637219
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/stripe/stripe-setup.tsx",
+          "line": 62,
+          "description": "Setup guide shows a placeholder company name when the grant is missing",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4951637258
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/stripe/stripe-setup.tsx",
+          "line": 209,
+          "endLine": 213,
+          "description": "Production secret confirmation relies only on the implicit required attribute",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4951637188
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/stripe/stripe-shared.tsx",
+          "line": 107,
+          "endLine": 121,
+          "description": "Minute-precision comparison can hide a fresh event after rotating the secret",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4951579237
+            },
+            {
+              "bot": "mira",
+              "commentId": 4951637197
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/stripe/stripe.test.tsx",
+          "line": 174,
+          "description": "Reactivation test passes without the confirmation actually being enforced",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4951637175
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/stripe/stripe.test.tsx",
+          "line": 857,
+          "description": "New sandbox test uses brittle global text count assertions",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4951637246
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/plataforma/STRIPE.md",
+          "line": 69,
+          "description": "Doc claims the reactivation confirmation is enforced when it is not",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4951637162
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/stripe/stripe-shared.tsx",
+          "line": 86,
+          "endLine": 89,
+          "description": "A timestamp field may not be required on the connection type",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4951637209
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

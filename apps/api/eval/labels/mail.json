@@ -1,0 +1,644 @@
+{
+  "repo": "freecorps/mail",
+  "prs": [
+    {
+      "pr": 35,
+      "reviewedSha": "be99406cd2744f2c22d356becc686cf0e04bf443",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/web/package.json",
+          "line": 27,
+          "description": "Unrelated cn npm package was added as a dependency and is unused",
+          "category": "config",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533445210
+            },
+            {
+              "bot": "mira",
+              "commentId": 4533483791
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/model/today.ts",
+          "line": 45,
+          "description": "Overdue 'more' flag misses stale threads when a page mixes recent and stale rows",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4533483797
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 36,
+      "reviewedSha": "08a36c5ce6c50df02ffb54816ea24d83b8e6bd0a",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/features/CommandPalette.tsx",
+          "line": 134,
+          "description": "Palette selection is forced to the first hit and never released after search",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533612741
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/features/CommandPalette.tsx",
+          "line": 147,
+          "description": "Palette empty and searching states never show because another item is always mounted",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533612752
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/model/threads.ts",
+          "line": 144,
+          "description": "Optimistic updates skip the new sidebar view lists",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533612714
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 37,
+      "reviewedSha": "d6607eca121029b92061e8bce2335b7bfdf63e7d",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/scripts/seed-dev.ts",
+          "line": 181,
+          "description": "Seed gate uses truthiness, so setting the flag to 0 still seeds worst cases",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4533704686
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/components/native/undo-banner.android.tsx",
+          "line": 31,
+          "description": "Android undo snackbar ignores the store's undo duration",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533711753
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/components/swipe-row.tsx",
+          "line": 65,
+          "description": "Open-swipe flag can stay true and block taps on every row",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533711732
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/prefs.ts",
+          "line": 51,
+          "endLine": 60,
+          "description": "Async prefs load can overwrite a change made before it resolves",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4533704660
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/ThreadsScreen.tsx",
+          "line": 106,
+          "description": "Undo of archive misses rows that already dropped out of the list query",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533711743
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 39,
+      "reviewedSha": "cd40aed4959ece3497193ac1a14540ea2b6e2393",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/features/Inbox.tsx",
+          "line": 281,
+          "description": "Selection keeps ids of threads that left the list, so Escape is swallowed",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533918064
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/features/ThreadList.tsx",
+          "line": 124,
+          "description": "Cursor-follow effect re-runs on any list change and scrolls back to the cursor",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533918051
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/features/ThreadList.tsx",
+          "line": 136,
+          "description": "Infinite scroll page guard is not reset when the list changes, so loading can stall",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533918055
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/features/ThreadList.tsx",
+          "line": 425,
+          "description": "Timestamp overlaps hover actions while the assign menu is open",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533918070
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/model/actions.ts",
+          "line": 59,
+          "description": "Archive undo records a fallback status instead of the real previous status",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4533918045
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 41,
+      "reviewedSha": "ff41aebe31dc144848217a59f78a9eb2a77f4cd0",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/features/ThreadView.tsx",
+          "line": 193,
+          "description": "Unfolding older messages while a reply is pending re-sticks the scroller and jumps",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4534480888
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/email-html/src/quote.ts",
+          "line": 72,
+          "description": "Attribution move-back triggers on any body ending in 'wrote:' without a proper start",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4534469291
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/email-html/src/quote.ts",
+          "line": 79,
+          "description": "Attribution tag search is case sensitive and misses uppercase markup",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4534469310
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/email-html/src/quote.ts",
+          "line": 144,
+          "description": "Snippet separator patterns cover fewer languages than the main separator list",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4534469303
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 43,
+      "reviewedSha": "e57bac8c149eba1a59753cfd11db3ee7f2437afe",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/app/_layout.tsx",
+          "line": 63,
+          "description": "Flushing the outbox on background leaves a stale undo banner",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4534274815
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/components/quick-reply.tsx",
+          "line": 84,
+          "description": "Restored note draft stays in reply mode because the effect misses async inputs",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4534350524
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/components/quick-reply.tsx",
+          "line": 143,
+          "description": "Emptied reply-all draft is still saved because prefilled cc counts as content",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4534274812
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/components/token-field.tsx",
+          "line": 88,
+          "description": "Backspace ignores a tapped token unless it is the last one",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4534350530
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/ComposeScreen.tsx",
+          "line": 159,
+          "description": "Reply-all Cc is empty when mailboxes load after the composer opens",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4534350520
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/ComposeScreen.tsx",
+          "line": 296,
+          "description": "Send ignores recipient text that was not yet committed as a token",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4534274796
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/SignatureScreen.tsx",
+          "line": 91,
+          "description": "Signature edits are lost when leaving before the debounce fires",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4534274804
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/ThreadScreen.tsx",
+          "line": 389,
+          "description": "Pending message uses the mailbox name where an email address is expected",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4534350504
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 53,
+      "reviewedSha": "2bebe3b783604b283e88cc4c05ead6e241ec0f64",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/components/native/icon-button.android.tsx",
+          "line": 12,
+          "endLine": 13,
+          "description": "Android toolbar icon button ignores the accent color variant",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4540341768
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/ThreadsScreen.tsx",
+          "line": 232,
+          "endLine": 234,
+          "description": "Keyboard navigation moves the detail selection while in multi-select mode",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4540341810
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/mobile/app.config.ts",
+          "line": 44,
+          "description": "Portrait orientation keeps iPad from multitasking",
+          "category": "config",
+          "reason": "missing-context",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4540341803
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 55,
+      "reviewedSha": "0718d603d9b55f090737b27c0d9710b075381b84",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/scripts/seed-dev.ts",
+          "line": 178,
+          "description": "Boundary tag length comment is off by one",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4540991217
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/scripts/seed-dev.ts",
+          "line": 283,
+          "description": "Negative bulk seed count crashes the seeding helper",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4540991233
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/keys.tsx",
+          "line": 70,
+          "description": "getSnapshot reads the clock, making the external store snapshot impure",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4540991205
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/ThreadsScreen.tsx",
+          "line": 47,
+          "description": "Blank display name produces a blank mailbox title instead of falling back to the address",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4540991243
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/ThreadsScreen.tsx",
+          "line": 59,
+          "description": "Tag deep link shows the generic view title before the tag index loads",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4540991189
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 61,
+      "reviewedSha": "c519f4977b4d0870828ffaaf1c33f82f269051a9",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/inbox.ts",
+          "line": 1391,
+          "description": "Spam report marks the thread as spam before validating the domain block",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4551332763
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/model/list-actions.ts",
+          "line": 160,
+          "description": "Spam filter drops threads from Sent lists that do not filter by status",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4551332805
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/model/senders.ts",
+          "line": 41,
+          "description": "Address pattern accepts IP-address domains that the bare-domain branch rejects",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4551332862
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/SenderRuleScreen.tsx",
+          "line": 43,
+          "endLine": 44,
+          "description": "Rule action pick is optimistic with no rollback when the mutation fails",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4551177932
+            },
+            {
+              "bot": "mira",
+              "commentId": 4551332817
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/ThreadScreen.tsx",
+          "line": 637,
+          "description": "Spam banner labels rule-based spam as the rate limit",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4551177907
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/screens/ThreadsScreen.tsx",
+          "line": 173,
+          "description": "List 'not spam' keeps the sender block while the detail screen removes it",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4551332836
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/features/CommandPalette.tsx",
+          "line": 208,
+          "description": "Hiding the block action for spam threads removes the only palette path to block",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4551332846
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/features/SendersSettings.tsx",
+          "line": 42,
+          "description": "Initial mailbox selection is computed once before async data arrives",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4551332787
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/model/actions.ts",
+          "line": 140,
+          "description": "Spam undo keeps an empty undo action when no prior status is known",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4551177880
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

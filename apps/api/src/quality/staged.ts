@@ -31,7 +31,10 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
   };
   const [owner = "", repo = ""] = fixture.repoFullName.split("/");
   const pr = { owner, repo, number: fixture.prNumber, title: fixture.title, author: "backtest", description: "", headSha: fixture.headSha, baseSha: fixture.baseSha ?? "" };
-  const budget = new BudgetTracker(planReviewBudget(Date.now(), resolveBudgetSettings()));
+  // Same overrides as the live pipeline: tests and the offline eval pin the clock and stage budget through the review runtime.
+  const runtime = getReviewRuntime();
+  const now = runtime.now ?? Date.now;
+  const budget = new BudgetTracker(planReviewBudget(now(), resolveBudgetSettings(runtime.budget)), now);
   const deps = { complete, budget, models: { review: config.model, degraded: config.model }, reasoningEffort: config.reasoning };
   const items: CritiqueItem[] = [];
   const collect = (outcome: PartOutcome | SidePassOutcome) => {
@@ -80,7 +83,8 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
       collect(pass);
     }
   }
-  const critique = await runCritique(pr, items, { complete, budget, model: config.model, reasoningEffort: config.reasoning, concurrency: 1 });
+  // `critiqueReasoning` covers only the critique (verification) stage; parts and side passes keep `reasoning`.
+  const critique = await runCritique(pr, items, { complete, budget, model: config.model, reasoningEffort: config.critiqueReasoning ?? config.reasoning, concurrency: 1 });
   if (critique.ungradedIds.length) throw new Error("Incomplete replay at critique");
   const findings: PublishFinding[] = [];
   for (const { draft } of items) {

@@ -1,0 +1,1433 @@
+{
+  "repo": "freecorps/ember",
+  "prs": [
+    {
+      "pr": 411,
+      "reviewedSha": "b2526ea05226c04f3b19307e9e8bc82b4bdb0b9b",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "docs/design/auth-sharding.md",
+          "line": 346,
+          "description": "Routing table in the design doc still sends both SIWE endpoints to the wallet key",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876289
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/directory.ts",
+          "line": 276,
+          "description": "Holder query reads every row of the owner instead of looking up the key",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876312
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/test/node/directory-protocol.test.ts",
+          "line": 136,
+          "description": "Test helper returns the owner id under a field named id, which is misleading",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876323
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/test/node/shard-copy-join.test.ts",
+          "line": 106,
+          "endLine": 107,
+          "description": "Test helper installs hold and deadline hooks on the cluster and never restores them",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876307
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/test/node/shard-deleted-user.test.ts",
+          "line": 208,
+          "description": "Served-delete test does not assert the flush reached every referencing shard",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876304
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/test/node/shard-rerun-sites.test.ts",
+          "line": 302,
+          "description": "Tuple matcher with an asymmetric matcher can hide assertion failures",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876319
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/directory.ts",
+          "line": 131,
+          "description": "Shared-key held clause may admit a row under another holder's binding",
+          "category": "security",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876300
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/reservations.ts",
+          "line": 264,
+          "description": "Served-write flush appears to drop the user-deleted targets",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876283
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/router.ts",
+          "line": 1646,
+          "description": "Null joined user may wrongly mark members as dead",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876285
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/test/node/shard-copy-join.test.ts",
+          "line": 316,
+          "endLine": 319,
+          "description": "Race test never releases the held delete delivery",
+          "category": "test-gap",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4903876315
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 415,
+      "reviewedSha": "5b0438b25c8a516648245d6b17e211a26a7bf3d0",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/admin.ts",
+          "line": 95,
+          "endLine": 109,
+          "description": "Tier totals sum only the shards that answered and understate when one is missing",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4904306740
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/queues.ts",
+          "line": 144,
+          "endLine": 145,
+          "description": "New export was inserted between an existing function and its doc comment",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320359
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/worker.ts",
+          "line": 1462,
+          "endLine": 1463,
+          "description": "Non-null assertion on the user table lookup can throw in the status handler",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320305
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/worker.ts",
+          "line": 1596,
+          "description": "Shard check uses an undefined comparison where the rest of the file checks for a number",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320339
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/src/admin-api.ts",
+          "line": 1862,
+          "endLine": 1874,
+          "description": "Deadline promise rejection is unhandled when the status call settles first",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320323
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/src/admin-api.ts",
+          "line": 1865,
+          "endLine": 1868,
+          "description": "App shard with no inbox is silently counted as zero stuck instead of unknown",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320335
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/test/auth-inbox.test.ts",
+          "line": 112,
+          "description": "Status test uses a loose object match that tolerates wrong shapes",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320355
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/spikes/local-bench/auth-shards-rows.ts",
+          "line": 31,
+          "description": "Bench script bundles an entry file that supposedly does not exist",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320300
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/admin.ts",
+          "line": 15,
+          "description": "Shard iteration calls the deadline factory once per shard",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320363
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/admin.ts",
+          "line": 44,
+          "endLine": 47,
+          "description": "Windowed rate drops the previous window count after an idle gap",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320333
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/admin.ts",
+          "line": 108,
+          "description": "Status merge combines one shard's version with every shard's flags",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320344
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/runtime/src/auth-outbox.ts",
+          "line": 550,
+          "endLine": 554,
+          "description": "Loop performs one extra index seek past the target cap",
+          "category": "logic",
+          "reason": "low-value",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904320348
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 416,
+      "reviewedSha": "01c108f54ba5213563e8a1a58aa1fbd5ff60fcbc",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/router.ts",
+          "line": 1421,
+          "description": "Served deleteUser re-enters the wrapped adapter and recurses through the router",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904424706
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/test/node/shard-anon-link.test.ts",
+          "line": 131,
+          "description": "Wrapper test only checks that the accessor exists, not that it is used",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904424702
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/options.ts",
+          "line": 510,
+          "endLine": 511,
+          "description": "Adapter wrapper may be lost when the auth context is rebuilt",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904424692
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/router.ts",
+          "line": 1406,
+          "description": "deleteUser option may not be declared or forwarded on remote ops",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904424710
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/router.ts",
+          "line": 1407,
+          "description": "deleteUser path may hit the no-open-transaction assertion",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4904424697
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 418,
+      "reviewedSha": "78fc1968c7d01654641c36734031d6f7fd6da167",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/dashboard/src/app/pages/users.tsx",
+          "line": 78,
+          "description": "Reported shard count is wrong when a single picked shard fails on a partial page",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015922
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/design/contracts.md",
+          "line": 868,
+          "description": "Contract doc and recorded code disagree for the depth refusal",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015970
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/admin.ts",
+          "line": 195,
+          "description": "Non-null assertion on the position array can put undefined into the cursor",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015926
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/admin.ts",
+          "line": 201,
+          "description": "End-of-list detection cannot distinguish an exhausted shard from one with more rows",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015940
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/router.ts",
+          "line": 1311,
+          "description": "Scatter with no limit is refused even at offset zero",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015931
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/src/admin-api.ts",
+          "line": 1675,
+          "description": "limit query parameter is not clamped to the documented 1-200 range",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015909
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/src/admin-api.ts",
+          "line": 1675,
+          "description": "shard parameter is forwarded without validation, so NaN or negative values reach the router",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015942
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/src/config.ts",
+          "line": 160,
+          "description": "Hook made total optional for every caller although most always have it",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015964
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/design/auth-sharding.md",
+          "line": 3141,
+          "description": "Doc should confirm the listing rule reaches every scatter part",
+          "category": "docs",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015974
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/admin.ts",
+          "line": 106,
+          "description": "Query matching is literal at N>1 but a LIKE pattern at N=1",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4905015928
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 420,
+      "reviewedSha": "39d0752698a793814bb0dc4466af1a137d64f2fc",
+      "maxDiffKiB": 240,
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/lazy.ts",
+          "line": 184,
+          "description": "Location hint comparison treats a missing hint and an undefined hint differently",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532403
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/settings.ts",
+          "line": 321,
+          "description": "Static settings spread relies on non-null assertions that the guard does not prove",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532415
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/boot.ts",
+          "line": 32,
+          "description": "Boot check returns early for non-shard objects and never refuses them over a multi-shard record",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532378
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/boot.ts",
+          "line": 41,
+          "description": "Missing place key on first multi-shard boot halts, so the status line cannot answer",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532393
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/boot.ts",
+          "line": 42,
+          "description": "A different place key is refused but the boot keeps going into migration",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532400
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/flag.ts",
+          "line": 142,
+          "endLine": 143,
+          "description": "Multi-shard test flag is not refused when the config says one shard",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532386
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/test/node/shards-option.test.ts",
+          "line": 86,
+          "description": "Fingerprint test uses a substring check that can never fail",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532425
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/test/shards-option.test.ts",
+          "line": 99,
+          "endLine": 105,
+          "description": "Test title promises hint-mismatch coverage that the test never exercises",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532410
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/wrangler.test.jsonc",
+          "line": 53,
+          "description": "Place key var is added globally in the test config instead of scoped to the sharded option",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532433
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/define.ts",
+          "line": 226,
+          "description": "Plugin allowlist may refuse plugins the repository itself uses",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532429
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/define.ts",
+          "line": 229,
+          "description": "A null generateId may slip past the multi-shard refusal",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532370
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/boot.ts",
+          "line": 34,
+          "description": "Schema row may also exist on a shard that already booted multi-shard",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532375
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/worker.ts",
+          "line": 679,
+          "endLine": 685,
+          "description": "Static wrapper may break private methods",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532361
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/worker.ts",
+          "line": 1106,
+          "description": "Single-shard boot may evaluate the place key eagerly with a null layout",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4906532344
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 427,
+      "reviewedSha": "6563d996e651b9e2595efb94763cf5931e1e4c81",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/remote.ts",
+          "line": 65,
+          "description": "Non-JSON 200 response from the origin surfaces as a 500 instead of 503",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4910626210
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/src/worker.ts",
+          "line": 552,
+          "description": "Promise.all fallback leaves rejections of the other items unhandled",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4910626281
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/src/worker.ts",
+          "line": 943,
+          "description": "Failure for an auth-resolved function is reported with an empty shard",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4910626338
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/src/worker.ts",
+          "line": 1236,
+          "description": "Catch-all failure handler can itself throw on a malformed URL",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4910626294
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/runtime/test/http-failure-status.test.ts",
+          "line": 127,
+          "description": "Fallback test does not assert the reported failure",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4910626351
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/runtime/src/shard.ts",
+          "line": 6268,
+          "description": "Shard error reporter may not exist with the called signature",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4910626264
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/runtime/src/worker.ts",
+          "line": 453,
+          "description": "Call sites may leak query strings into failure labels",
+          "category": "error-handling",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4910626251
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/runtime/src/worker.ts",
+          "line": 1016,
+          "description": "HTTP route now answers 503 for a token that cannot be checked",
+          "category": "error-handling",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4910626307
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/runtime/test/http-failure-status.test.ts",
+          "line": 68,
+          "description": "Test mutates shared config that concurrent tests could observe",
+          "category": "test-gap",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4910626365
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 432,
+      "reviewedSha": "45492d17016a5f87c2c453e46a6064042ce62d8b",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.md",
+          "line": 76,
+          "endLine": 85,
+          "description": "Reproduce steps reference a script path that exists only on one machine",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918650423
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.md",
+          "line": 202,
+          "endLine": 203,
+          "description": "Stated calibration gap does not match the table",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4918630883
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.md",
+          "line": 234,
+          "description": "Listed savings add up to a different total than the sentence claims",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918649559
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.ts",
+          "line": 227,
+          "endLine": 235,
+          "description": "CPU time parser ignores the hours field of the ps time output",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918648640
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.ts",
+          "line": 313,
+          "endLine": 317,
+          "description": "Inspector WebSocket is not closed when a check throws",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918650858
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.ts",
+          "line": 340,
+          "endLine": 349,
+          "description": "VLQ decoder accepts invalid base64 digits silently",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918652125
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.ts",
+          "line": 382,
+          "endLine": 384,
+          "description": "Source lookup can index past the end of the sources array",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918652508
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.ts",
+          "line": 578,
+          "description": "Helper is exported although only used locally",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918653351
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.md",
+          "line": 165,
+          "endLine": 166,
+          "description": "Invocation share of the predicted mix cost looks off by a large factor",
+          "category": "docs",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918650035
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.ts",
+          "line": 176,
+          "endLine": 181,
+          "description": "CDP call helper resolves with a rejected promise instead of rejecting",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918648144
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.ts",
+          "line": 197,
+          "endLine": 198,
+          "description": "Some rounds get a NaN tick and borrow another op's tick",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918652957
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/spikes/local-bench/auth-shards-cpu.ts",
+          "line": 434,
+          "endLine": 435,
+          "description": "Per-op cost uses a tick pooled across all ops",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918651717
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/spikes/local-bench/evidence/auth-shards-cpu-min.txt",
+          "line": 25,
+          "description": "Logged range for one row cannot be reconciled with the two passes",
+          "category": "docs",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4918651340
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 433,
+      "reviewedSha": "55d8df620f014946286b209eebe360a47192f6e6",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "docs/spikes/remote/evidence/auth-r8-n1-cal.json",
+          "line": 499,
+          "endLine": 504,
+          "description": "Evidence file records the settle timeout as fatal",
+          "category": "docs",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4919106336
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/spikes/remote/scripts/auth-r8.ts",
+          "line": 1196,
+          "description": "Null per-user value makes the rows-per-user helper fall back to zero",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4919106326
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/spikes/remote/scripts/auth-r8.ts",
+          "line": 1619,
+          "description": "Timeout branch could record a rows value of -1",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4919106282
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 450,
+      "reviewedSha": "340f1ff5caf3e28ff3b870f57935d801c573a36c",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "packages/cli/src/keys.ts",
+          "line": 271,
+          "description": "Older-secret list is computed from the stale list read at the start instead of the fresh one",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933239721
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/cli/src/keys.ts",
+          "line": 272,
+          "endLine": 274,
+          "description": "Prune warning claims data loss even when nothing will be deleted",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4933191061
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/cli/src/keys.ts",
+          "line": 281,
+          "endLine": 294,
+          "description": "Server errors or timeouts on secret writes are reported as a refusal",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4933190794
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/cli/src/keys.ts",
+          "line": 290,
+          "description": "Message presents the secret count as if it also covered vars",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933239782
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/cli/src/keys.ts",
+          "line": 364,
+          "description": "A failed prune DELETE aborts without telling the operator what state remains",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933239747
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 451,
+      "reviewedSha": "1aa46d499483747681f24dd10616741344aa0e06",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/adapter.ts",
+          "line": 33,
+          "description": "Trigger refusal is mapped to 422 on create but not on update",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4933197881
+            },
+            {
+              "bot": "mira",
+              "commentId": 4933252189
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/ddl.ts",
+          "line": 373,
+          "description": "Provider delete trigger also removes unrelated accounts that share the provider id",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4933197606
+            },
+            {
+              "bot": "mira",
+              "commentId": 4933252200
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 453,
+      "reviewedSha": "e4fba35a4f9f270da7d32b4fee791ca8a9cf6c94",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/password.ts",
+          "line": 88,
+          "endLine": 89,
+          "description": "Gradual-deploy fallback depends on matching an error message string",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4933822401
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/shards/route.ts",
+          "line": 540,
+          "endLine": 554,
+          "description": "Precheck logic is duplicated between two routing functions",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4933822162
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/src/worker.ts",
+          "line": 2256,
+          "endLine": 2259,
+          "description": "Memory fallback runs the full auth handler when the probe plugin is missing",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933812998
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/test/node/rate-limit-check.test.ts",
+          "line": 99,
+          "endLine": 108,
+          "description": "IPv6 test named after the subnet option never sets it",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4933822671
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/auth/test/node/rate-limit-check.test.ts",
+          "line": 213,
+          "endLine": 216,
+          "description": "Secondary-storage test case passes the wrong consume function",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933813038
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/lazy.ts",
+          "line": 488,
+          "description": "Lazy worker path skips the early check gate",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4933821899
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/password.ts",
+          "line": 193,
+          "description": "Missing lookup key still hashes the candidate password",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933812978
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/rate-limit-check.ts",
+          "line": 149,
+          "endLine": 151,
+          "description": "Early disabled-path 404 differs from the auth library response",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933812916
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/rate-limit-check.ts",
+          "line": 202,
+          "description": "Secondary-storage retryAfter disagrees with the increment TTL",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933812964
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/shards/route.ts",
+          "line": 543,
+          "description": "Precheck flag may be stale after a redirect re-send",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933813015
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/auth/src/worker.ts",
+          "line": 2757,
+          "description": "Early rate-limit RPC runs even when rate limiting is not configured",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4933812926
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 455,
+      "reviewedSha": "62836112a13e7ff0197b6c0ed971a338d872f8a1",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "packages/runtime/src/shard.ts",
+          "line": 7304,
+          "description": "Publisher is scheduled inside the batch transaction",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4934251476
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/runtime/test/replicated-migrate.test.ts",
+          "line": 710,
+          "description": "Missing test for the split commit where deletes are refused",
+          "category": "test-gap",
+          "reason": "low-value",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4934251538
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/server/src/importer.ts",
+          "line": 232,
+          "description": "Change detection does a second full read of the batch",
+          "category": "logic",
+          "reason": "low-value",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4934251518
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/server/src/importer.ts",
+          "line": 237,
+          "description": "Stable-encoding equality check may drop real changes",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4934251492
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

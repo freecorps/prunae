@@ -1,0 +1,1273 @@
+{
+  "repo": "freecorps/prunae",
+  "prs": [
+    {
+      "pr": 29,
+      "reviewedSha": "58d0d755794be16e3f34c1ba6740d5e1d2a6614c",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/App.tsx",
+          "line": 70,
+          "description": "Sign-in flag is never reset, so signing out lands on the sign-in form instead of the landing page",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4947506123
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/App.tsx",
+          "line": 108,
+          "endLine": 110,
+          "description": "Lazy landing route has no error boundary, so a failed chunk load blanks the page",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4947528352
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/views/landing-view.tsx",
+          "line": 98,
+          "endLine": 105,
+          "description": "Clipboard write rejection is unhandled in the copy command handler",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4947506634
+            },
+            {
+              "bot": "prunae",
+              "commentId": 4947528301
+            },
+            {
+              "bot": "mira",
+              "commentId": 4947557725
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 30,
+      "reviewedSha": "944a9c092eec623a326383e641aa6daa05e4302f",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/autofix.ts",
+          "line": 133,
+          "description": "Mutation still accepts a mode argument but always inserts suggestion mode",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949305394
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/checks.ts",
+          "line": 195,
+          "description": "Missing policy source makes every check run report a warning or fail",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949305358
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1337,
+          "endLine": 1346,
+          "description": "Approval-withheld note is added to the main body but not to the fallback body",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4949285083
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/visual.ts",
+          "line": 185,
+          "description": "No-review branch returns an ad-hoc literal instead of the full config shape",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949305464
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/context/contextPack.ts",
+          "line": 393,
+          "description": "Base policy tree fetch failure is swallowed silently",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949305453
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/test/github-client.test.ts",
+          "line": 932,
+          "description": "Approval test passes only through the check-id bypass, not the intended path",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949305500
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/reviews.ts",
+          "line": 774,
+          "endLine": 775,
+          "description": "Severity downgrade also applies to likely and unverified grades",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949305373
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/github/client.ts",
+          "line": 1005,
+          "endLine": 1006,
+          "description": "Non-required failing checks still allow approval",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949305331
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/review/critique.ts",
+          "line": 268,
+          "endLine": 269,
+          "description": "Duplicate-grade removal may leave the id in the seen set",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949305408
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 31,
+      "reviewedSha": "2a4cbc3d12d5f2dcc988781f63ca6809f9e13723",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 513,
+          "description": "Manifest fetch failure is swallowed without a warning",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949350570
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1285,
+          "endLine": 1289,
+          "description": "Pending state file is not written for partial incremental reviews",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949350470
+            },
+            {
+              "bot": "gitar",
+              "commentId": 4949383015
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1285,
+          "description": "Files missing from coverage are reported as retryable failures",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949350591
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1694,
+          "endLine": 1699,
+          "description": "Closing the check run throws when GitHub is unavailable",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949350485
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/schema.ts",
+          "line": 228,
+          "description": "New schema field was inserted between a doc comment and the field it documents",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949350556
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/test/manifest.ts",
+          "line": 3,
+          "description": "Test manifest hardcodes modified status for every file, hiding renames and deletions",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949350540
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/reviews.ts",
+          "line": 293,
+          "endLine": 295,
+          "description": "Resume lookup filters on the new head so resume never applies",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949350395
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 33,
+      "reviewedSha": "9f4b07d7e1f4eea8d56c32fdc2960d3ca5c618ff",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/chat.ts",
+          "line": 533,
+          "description": "Dispute-resolved path returns early and never stores the verification verdict",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4949368099
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/chat.ts",
+          "line": 863,
+          "description": "Dispute path renders a misleading no-commits-pushed fix diff",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949388100
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 603,
+          "endLine": 604,
+          "description": "Rule attribution compares block titles against rule text, so it never matches",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949388174
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/threads/evidence.ts",
+          "line": 46,
+          "description": "Negated dismissal phrases are still classified as dismissals",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949388127
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/threads/evidence.ts",
+          "line": 523,
+          "endLine": 528,
+          "description": "References to deleted paths skip citation verification",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949388186
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/test/chat-threads.test.ts",
+          "line": 774,
+          "endLine": 781,
+          "description": "Dispute negative paths have no test coverage",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4949368719
+            },
+            {
+              "bot": "mira",
+              "commentId": 4949388166
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/chat.ts",
+          "line": 973,
+          "endLine": 975,
+          "description": "Counterexample check accepts citations outside the readable windows",
+          "category": "logic",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949388112
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 34,
+      "reviewedSha": "fe435f823877f152f73ccb59480f1d9ddbfd8328",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 865,
+          "endLine": 867,
+          "description": "Clean-part cache may store degraded or warning outcomes",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949392870
+            },
+            {
+              "bot": "mira",
+              "commentId": 4949438541
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1199,
+          "description": "Ungraded absence claims get a misleading overrode decision reason",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4949685014
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviews.ts",
+          "line": 307,
+          "description": "Incremental baseline no longer requires the same base SHA, so a rebased review can serve as baseline",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949392924
+            },
+            {
+              "bot": "mira",
+              "commentId": 4949438506
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/review/focus.ts",
+          "line": 10,
+          "description": "Concurrency focus question fires on unrelated words like status or state",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949392942
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/review/focus.ts",
+          "line": 19,
+          "description": "Path extraction regex rejects valid dot segments and misses unusual extensions",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949392932
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 35,
+      "reviewedSha": "80478d8868355b24aae57039b6db772b27b54e14",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/quality.ts",
+          "line": 1159,
+          "endLine": 1160,
+          "description": "Live score mixes paired-only accuracy with spend over all attempts",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949517144
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/schema.ts",
+          "line": 59,
+          "description": "Backtest config validator is duplicated in two modules",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949517161
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/quality/staged.ts",
+          "line": 49,
+          "endLine": 60,
+          "description": "Context cap slices the joined JSON and cuts the last file mid-string without a marker",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4949493890
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/quality.ts",
+          "line": 423,
+          "endLine": 427,
+          "description": "Skipped-pair spend tally counts errored runs that the per-fixture score excludes",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949517096
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/quality/staged.ts",
+          "line": 65,
+          "description": "Side passes get deps without a lookups callback",
+          "category": "logic",
+          "reason": "missing-context",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949476080
+            },
+            {
+              "bot": "mira",
+              "commentId": 4949517052
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 36,
+      "reviewedSha": "9b41d487d205d38393d1881b325d4d81b6ccec1d",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/threads/evidence.ts",
+          "line": 45,
+          "description": "Any reply ending in a question mark suppresses dismissal detection",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949535951
+            },
+            {
+              "bot": "mira",
+              "commentId": 4949562893
+            },
+            {
+              "bot": "gitar",
+              "commentId": 4949563323
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/verdict.ts",
+          "line": 182,
+          "description": "Suggested-fix split requires a blank line before the marker",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949562990
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/verdict.ts",
+          "line": 185,
+          "description": "First-sentence extraction splits after abbreviations or decimals",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949535938
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/test/grouping-verdict.test.ts",
+          "line": 144,
+          "endLine": 147,
+          "description": "Partial-review case in the test is not actually asserted",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949562914
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 37,
+      "reviewedSha": "94a23cbe0a20d1d48451e2e35b2e4af676a13e69",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/quality.ts",
+          "line": 701,
+          "description": "Concurrent correction archiving can leave an orphaned fixture object in storage",
+          "category": "concurrency",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4949593206
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/test/quality-lab.test.ts",
+          "line": 427,
+          "endLine": 441,
+          "description": "New push and PR-body correction paths have no test coverage",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4949593551
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 38,
+      "reviewedSha": "294eb416207b00b97e5860d28e8b97cc33a92940",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1134,
+          "description": "Recheck anchors to the first added line of the hunk rather than the replacement line",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949629734
+            },
+            {
+              "bot": "gitar",
+              "commentId": 4949635034
+            },
+            {
+              "bot": "mira",
+              "commentId": 4949659038
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1202,
+          "endLine": 1203,
+          "description": "Recheck is silently skipped when the head excerpt cannot be read",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949659063
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1225,
+          "description": "Reason is read after an optional check that does not narrow the grade",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949659015
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1230,
+          "description": "Second client lookup duplicates the installation lookup already done",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949659049
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviews.ts",
+          "line": 789,
+          "endLine": 791,
+          "description": "Still-open query runs after the patches, so the shared-thread guard never fires",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949658992
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/quality/staged.ts",
+          "line": 57,
+          "description": "Context budget is measured in UTF-16 code units, not bytes",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4949659086
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/review/critique.ts",
+          "line": 477,
+          "description": "Batch with two grade submissions is rejected wholesale, discarding every grade",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4949635283
+            },
+            {
+              "bot": "mira",
+              "commentId": 4949659027
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1226,
+          "endLine": 1227,
+          "description": "Exact string compare of diff content against head text is whitespace fragile",
+          "category": "logic",
+          "reason": "missing-context",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949629752
+            },
+            {
+              "bot": "mira",
+              "commentId": 4949659096
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/reviewPipeline.ts",
+          "line": 1234,
+          "endLine": 1241,
+          "description": "Thread resolution ignores threads that group several findings",
+          "category": "logic",
+          "reason": "missing-context",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4949629760
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 39,
+      "reviewedSha": "616cd0a4940fc383ca989c72b299bd39bd35e3c0",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/views/repositories-view.tsx",
+          "line": 259,
+          "description": "Budget select has no optimistic value and visibly reverts while saving",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4952484626
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/repos.ts",
+          "line": 24,
+          "description": "Disabled repositories can no longer update their settings",
+          "category": "logic",
+          "reason": "missing-context",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4952484558
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/repos.ts",
+          "line": 24,
+          "description": "Settings mutation patches a repository without an org ownership check",
+          "category": "logic",
+          "reason": "missing-context",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4952484592
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/review/budget.ts",
+          "line": 114,
+          "endLine": 118,
+          "description": "Stage shift leaves the time budget inconsistent with the deadlines",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4952484637
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/review/budget.ts",
+          "line": 147,
+          "description": "Side pass cap ignores that side passes have no fallback reserve",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4952484655
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/review/budget.ts",
+          "line": 156,
+          "description": "Degraded fallback cap exceeds the reserve",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4952484607
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 40,
+      "reviewedSha": "b98c144bd8ae2d706f2b7ae0a4abbc891b7fd7bb",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/llm/sse.ts",
+          "line": 300,
+          "endLine": 314,
+          "description": "Live deltas stop permanently once DSML markup is seen in the stream",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4954126257
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/llm/textToolCalls.ts",
+          "line": 36,
+          "description": "Tool parameter values are JSON-parsed, coercing string parameters to booleans or numbers",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4954141757
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/llm/textToolCalls.ts",
+          "line": 65,
+          "description": "Leftover wrapper tag survives when the closing tag is missing",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4954141724
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 41,
+      "reviewedSha": "ac0403c8a385763a668cd29dfe5f7ae9c4729cfa",
+      "maxDiffKiB": 400,
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/test/overview-pulse.test.ts",
+          "line": 187,
+          "endLine": 188,
+          "description": "Org-isolation test asserts against a shard that was never populated",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288023
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/chat/thread-list.tsx",
+          "line": 14,
+          "description": "Excerpt keeps unpaired backticks that break inline code rendering",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288056
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/layout/app-shell.tsx",
+          "line": 184,
+          "endLine": 193,
+          "description": "Desktop sidebar and mobile sheet share a layout id and animate between each other",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288116
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/layout/app-shell.tsx",
+          "line": 242,
+          "endLine": 245,
+          "description": "Palette deep link writes a hash with a query that the view reader strips, so it can no-op",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288029
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/onboarding/onboarding-wizard.tsx",
+          "line": 153,
+          "endLine": 159,
+          "description": "Skip marks the skipped onboarding step as passed",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955287991
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/onboarding/onboarding-wizard.tsx",
+          "line": 215,
+          "endLine": 218,
+          "description": "Restart leaves all onboarding steps marked as passed",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955287981
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/overview/overview-cards.tsx",
+          "line": 74,
+          "endLine": 75,
+          "description": "Attention header count adds one for pending rules instead of their number",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288100
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/overview/overview-cards.tsx",
+          "line": 237,
+          "endLine": 240,
+          "description": "Spend number has a minimum but no maximum fraction digit setting",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288066
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/overview/sparkline.tsx",
+          "line": 86,
+          "description": "Sparkline dot position assumes a fixed viewBox width",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288033
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/reviews/pipeline-timeline.tsx",
+          "line": 176,
+          "description": "Part row open state is read once and does not follow the running status",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955287999
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/reviews/pipeline-timeline.tsx",
+          "line": 327,
+          "description": "Controlled chain-of-thought is given open without an onOpenChange handler",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288095
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/reviews/review-badges.tsx",
+          "line": 226,
+          "description": "Status glyph repeats the visible label for screen readers",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288133
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/overview.ts",
+          "line": 28,
+          "description": "Overview query issues one findings query per review and one ledger query per endpoint",
+          "category": "logic",
+          "reason": "missing-context",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4955253279
+            },
+            {
+              "bot": "mira",
+              "commentId": 4955288015
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/chat/use-media-query.ts",
+          "line": 4,
+          "description": "Media query hook defaults to desktop when matchMedia is missing",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288006
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/layout/app-shell.tsx",
+          "line": 288,
+          "endLine": 299,
+          "description": "Nav badges depend on data providers that may not wrap the shell",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288044
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/layout/app-shell.tsx",
+          "line": 400,
+          "endLine": 407,
+          "description": "Shortcut hint overlaps the badge on hover",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288124
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/layout/app-shell.tsx",
+          "line": 450,
+          "description": "Group aria-label fallback is misleading",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288140
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/overview/overview-cards.tsx",
+          "line": 184,
+          "endLine": 186,
+          "description": "Live card elapsed time depends on a now value that never ticks",
+          "category": "logic",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288053
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/overview/overview-cards.tsx",
+          "line": 250,
+          "endLine": 258,
+          "description": "Spend delta has no semantic color",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288108
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/overview/overview-cards.tsx",
+          "line": 268,
+          "description": "Spend bar tooltip date is offset by one day",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955288049
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/ui/calendar.tsx",
+          "line": 2,
+          "description": "Import of cn from a bare module specifier is flagged as broken",
+          "category": "logic",
+          "reason": "missing-context",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955287951
+            },
+            {
+              "bot": "mira",
+              "commentId": 4955287963
+            },
+            {
+              "bot": "mira",
+              "commentId": 4955287973
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 42,
+      "reviewedSha": "f92c1fd4dee192d8261e3987daeaea4e5118f696",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/web/test/reviews-view.test.tsx",
+          "line": 19,
+          "endLine": 22,
+          "description": "Test clicks the select trigger and immediately the option without waiting for it to open",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4955534681
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -26,7 +26,8 @@ components freshly using Ember and FreeCorps conventions.
   services.
 - **No subprocesses or native binaries.** Everything in `apps/api` and `packages/core` must run in Cloudflare `workerd`
   (WebCrypto, `fetch`, Web Streams, pure JS/TS). Never rely on `child_process`, local `git` CLI, or native `tree-sitter`
-  C bindings.
+  C bindings. The one exception is the offline eval under `apps/api/eval/` (Bun/Node tooling, never bundled into the
+  Worker; see `docs/EVAL.md`), which may shell out to `gh` and `git`.
 - **Large payloads go to R2 (never DO SQLite).** Store raw diffs, repository file snapshots, full LLM request/response
   traces, and large evidence bundles in R2 (`EMBER_FILES` / Ember files). Durable Object rows hold metadata, keys,
   findings, and indexed columns only.
