@@ -6,7 +6,7 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import type { ActionCtx } from "./_generated/server";
 import { SnapshotCache } from "../src/context/snapshotCache.ts";
-import { CONFIG_FILE_NAMES, emptyConfig, parsePrunaeConfig, type PrunaeConfig } from "../src/checks/runner.ts";
+import { CONFIG_FILE_NAMES, emptyConfig, parsePrunaeConfig, unreadableConfig, type PrunaeConfig } from "../src/checks/runner.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
 import { getReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
@@ -61,7 +61,7 @@ export async function loadPrunaeConfig(
   repo: Pick<Doc<"repositories">, "owner" | "name">,
   sha: string,
 ): Promise<PrunaeConfig> {
-  if (!bucket || !github) return { ...emptyConfig(), error: "Policy source unavailable" };
+  if (!bucket || !github) return unreadableConfig("Policy source unavailable");
   try {
     const cache = new SnapshotCache({
       bucket,
@@ -82,6 +82,6 @@ export async function loadPrunaeConfig(
     }
     return emptyConfig();
   } catch (error) {
-    return { ...emptyConfig(), error: `.prunae.yaml not read: ${describeError(error)}` };
+    return unreadableConfig(`.prunae.yaml not read: ${describeError(error)}`);
   }
 }

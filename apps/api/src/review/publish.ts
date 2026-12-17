@@ -6,7 +6,8 @@
  *           ─► dedupeFindings (overlapping drafts of parts, whole-PR pass, security pass → strongest one)
  *           ─► groupFindings (one root cause → one primary comment + "Also at")
  *           ─► mapCommentLocation per group (exact / snapped → inline; unmapped → summary)
- *           ─► partitionForPublishing (≤ maxInlineComments inline, the rest listed in the summary)
+ *           ─► nits (`off`: low/info groups dropped) ─► partitionForPublishing (≤ maxInlineComments inline, at or
+ *              above the severity floor, nits only with `nits: inline`; the rest listed in the summary)
  *           ─► computeVerdict over every posted finding (+ filesSkipped, + still-open findings of earlier rounds)
  *           ─► review body, inline comment bodies, check-run summary + annotations — all redacted
  * ```
@@ -33,6 +34,7 @@ import {
   normalizeTitle,
   partitionForPublishing,
   reviewEventFor,
+  severityRank,
   verdictTitle,
   DEFAULT_MAX_INLINE_COMMENTS,
   type DiffFile,
@@ -42,6 +44,7 @@ import {
   type FindingGroup,
   type GroupableFinding,
   type MappedLocation,
+  type NitMode,
   type Severity,
   type SummaryFinding,
   type VerdictResult,
@@ -82,6 +85,10 @@ export interface PublicationInput {
   diagnostics?: readonly string[];
   /** Default 15. */
   maxInlineComments?: number;
+  /** Groups below this severity are listed in the summary instead of inline. Default: none. */
+  minInlineSeverity?: Severity;
+  /** `low` / `info` groups: `off` drops them, `summary` lists them, `inline` treats them like the rest (default). */
+  nits?: NitMode;
   /** Snap tolerance for `mapCommentLocation` (default 3). */
   snapTolerance?: number;
 }
@@ -120,7 +127,7 @@ export interface Publication {
   duplicates: DuplicateLink[];
   /** Drafts not re-posted because an earlier round already posted them (`dismissed`, carried forward instead). */
   repeats: { droppedId: string; priorId: string }[];
-  counts: { inline: number; overflow: number; unanchored: number; groups: number; posted: number; repeats: number; carried: number };
+  counts: { inline: number; overflow: number; unanchored: number; groups: number; posted: number; repeats: number; carried: number; nitsDropped: number };
 }
 
 interface AnchoredGroup {
@@ -231,10 +238,16 @@ export function planPublication(input: PublicationInput): Publication {
   const carried = carriedForward(input.priorOpen ?? [], input.files);
   const { findings: deduped, duplicates } = dedupeFindings(fresh);
   const index = buildDiffLineIndex(input.files);
-  const anchored = groupFindings(deduped).map((g) => anchor(g, index, input.snapTolerance));
+  const isNit = (entry: AnchoredGroup) => entry.group.primary.severity === "low" || entry.group.primary.severity === "info";
+  const grouped = groupFindings(deduped).map((g) => anchor(g, index, input.snapTolerance));
+  const nitsDropped = input.nits === "off" ? grouped.filter(isNit) : [];
+  const anchored = nitsDropped.length > 0 ? grouped.filter((entry) => !isNit(entry)) : grouped;
+  const floor = input.minInlineSeverity;
   const { inline, overflow, unanchored } = partitionForPublishing(anchored, {
     isAnchored: (entry) => entry.location !== null,
     maxInlineComments: input.maxInlineComments ?? DEFAULT_MAX_INLINE_COMMENTS,
+    inlineEligible: (entry) =>
+      (floor === undefined || severityRank(entry.group.primary.severity) >= severityRank(floor)) && !(input.nits === "summary" && isNit(entry)),
   });
 
   const posted = anchored.flatMap((entry) => groupMembers(entry.group));
@@ -259,6 +272,7 @@ export function planPublication(input: PublicationInput): Publication {
       ...(input.diagnostics ?? []).map(redactText),
       ...(duplicates.length > 0 ? [`${duplicates.length} duplicate draft(s) merged into stronger findings`] : []),
       ...(repeats.length > 0 ? [`${repeats.length} finding(s) already posted in an earlier round not re-posted (still open, carried forward)`] : []),
+      ...(nitsDropped.length > 0 ? [`${nitsDropped.length} low/info finding(s) not posted (nits: off)`] : []),
     ],
   };
   const body = redactText(
@@ -317,6 +331,9 @@ export function planPublication(input: PublicationInput): Publication {
   }
   for (const d of duplicates) updates.push({ findingId: d.droppedId, status: "dismissed", groupKey: keyOf.get(d.keptId) ?? `duplicate:${d.keptId}` });
   for (const r of repeats) updates.push({ findingId: r.droppedId, status: "dismissed", groupKey: `repeat:${r.priorId}` });
+  for (const entry of nitsDropped) {
+    for (const f of groupMembers(entry.group)) updates.push({ findingId: f.id, status: "dismissed", groupKey: `nit:${entry.group.key}` });
+  }
 
   return {
     verdict,
@@ -336,6 +353,7 @@ export function planPublication(input: PublicationInput): Publication {
       posted: posted.length,
       repeats: repeats.length,
       carried: carried.length,
+      nitsDropped: nitsDropped.length,
     },
   };
 }

@@ -303,6 +303,49 @@ describe("repositories view", () => {
     expect(budget.textContent).toBe("2 min");
   });
 
+  it("edits a repository's review profile over the org defaults and copies it as .prunae.yaml", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    openView("repositories");
+    const open = await screen.findByRole("button", { name: "Edit review profile for freecorps/prunae" });
+    // The preview repository overrides the level and its instructions.
+    expect(open.textContent).toBe("thorough+2");
+    fireEvent.click(open);
+
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByText("freecorps/prunae")).toBeTruthy();
+    // An override shows what it replaces; inherited values show their source.
+    expect(within(sheet).getByText(/from the balanced preset/)).toBeTruthy();
+    expect(within(sheet).getByLabelText("Review model: deepseek-v4.1-flash (inherited)")).toBeTruthy();
+    expect(within(sheet).getByLabelText("Max inline comments: 30 (inherited)")).toBeTruthy();
+    expect(within(sheet).getAllByText("Dashboard only")).toHaveLength(6);
+    const effective = within(sheet).getByRole("region", { name: "Effective config" });
+    expect(effective.textContent).toContain("deepseek-v4.1-flash");
+    expect(effective.textContent).toContain("**/__snapshots__/**");
+
+    // Reset the level to the org's (balanced), override the inline cap.
+    fireEvent.click(within(sheet).getByRole("button", { name: "Reset Level to inherited" }));
+    await waitFor(() => expect(within(sheet).getByLabelText("Max inline comments: 15 (inherited)")).toBeTruthy());
+    fireEvent.click(within(sheet).getByRole("button", { name: "Override Max inline comments" }));
+    fireEvent.change(within(sheet).getByRole("spinbutton", { name: "Max inline comments" }), {
+      target: { value: "4" },
+    });
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "Copy as .prunae.yaml" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const yaml = writeText.mock.calls[0]![0];
+    expect(yaml).toContain("review:\n  level: balanced\n  comments:\n    max_inline: 4\n");
+    expect(yaml).toContain('    ignore: ["**/__snapshots__/**"]');
+    expect(yaml).not.toContain("models:");
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Review profile saved for freecorps/prunae")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "Edit review profile for freecorps/prunae" }).textContent).toBe(
+      "balanced+2",
+    );
+  });
+
   it("toggles auto-review and jumps to a repository's reviews", async () => {
     openView("repositories");
     expect(await screen.findByRole("heading", { level: 1, name: "Repositories" })).toBeTruthy();

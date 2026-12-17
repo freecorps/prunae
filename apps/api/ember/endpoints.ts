@@ -368,7 +368,7 @@ const vModelRoleAssignment = v.object({
   role: v.union(v.literal("review"), v.literal("critique"), v.literal("chat"), v.literal("mechanical")),
   endpointId: v.optional(v.id("llmEndpoints")),
   model: v.string(),
-  reasoning: v.union(v.literal("high"), v.literal("medium"), v.literal("low"), v.literal("none")),
+  reasoning: v.union(v.literal("auto"), v.literal("high"), v.literal("medium"), v.literal("low"), v.literal("none")),
 });
 
 /** Organization-wide model role assignments (review / critique / chat / mechanical), or `null` when unset. */

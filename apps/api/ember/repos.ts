@@ -1,4 +1,5 @@
 import { v } from "@freecorps/ember-server";
+import { repoLayerFromRow } from "@freecorps/prunae-core";
 import { fromAuth, internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 
 /** Defaults for a repository Prunae learns about from a webhook (overridable from the dashboard). */
@@ -33,8 +34,14 @@ export const updateReviewSettings = mutation({
       validateBudget(timeBudgetSeconds);
     }
     for (const { repoId, timeBudgetSeconds, autoReview } of updates) {
+      const repo = ctx.db.get(repoId);
+      // The budget is a review-profile setting: the repository layer records it as an explicit override.
+      const reviewProfile = timeBudgetSeconds !== undefined && repo
+        ? { ...repoLayerFromRow(repo).layer, "budget.time_seconds": timeBudgetSeconds }
+        : undefined;
       ctx.db.patch(repoId, {
         ...(timeBudgetSeconds !== undefined ? { timeBudgetSeconds } : {}),
+        ...(reviewProfile !== undefined ? { reviewProfile } : {}),
         ...(autoReview !== undefined ? { autoReview } : {}),
         updatedAt: ctx.now,
       });

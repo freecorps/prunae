@@ -641,6 +641,32 @@ describe("incremental follow-up reviews", () => {
     expect(llm.parts()).toHaveLength(3);
   });
 
+  it("reviews the full PR diff on a push when the review profile turns incremental off", async () => {
+    const shard = "org:incremental-off";
+    const repo: FakeRepo = {
+      head: H1,
+      prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 + DELTA_TAX },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE + DELTA_TAX } },
+    };
+    const { repoId, github } = await setup(shard, repo, () => submit([]));
+    await ok("mutation", "profiles:setRepoProfile", { repoId, values: { incremental: false, "models.review.model": MODEL, "budget.time_seconds": 60 } }, shard);
+
+    const first = await push(shard, H1, "opened");
+    expect((await waitForReview(shard, first.reviewId)).review).toMatchObject({ status: "completed", diffMode: "full" });
+    repo.head = H2;
+    const second = await push(shard, H2, "synchronize");
+    expect(second).toMatchObject({ status: "enqueued", priorReviewId: first.reviewId });
+    const r2 = await waitForReview(shard, second.reviewId);
+    expect(r2.review).toMatchObject({ status: "completed", diffMode: "full", priorHeadSha: H1 });
+    // No ancestry check, no delta: the whole PR diff again.
+    expect(github.compareCalls(`${H1}...${H2}`)).toEqual([]);
+    expect(github.prDiffFetches()).toHaveLength(2);
+    expect(r2.parts.flatMap((p: any) => p.files).sort()).toEqual(["src/billing/invoice.ts", "src/billing/tax.ts"]);
+    expect(github.reviewsFor(H2)[0]!.body).toContain("profile: balanced (default) · max 15 inline · floor medium · nits summary · incremental off");
+    const trace = await r2Json(r2.review.r2TraceKey);
+    expect(trace.prepare.profile.sources.incremental).toBe("repo");
+  });
+
   it("a force-push falls back cleanly to the full PR diff", async () => {
     const shard = "org:incremental-force";
     const repo: FakeRepo = {

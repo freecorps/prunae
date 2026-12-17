@@ -10,9 +10,10 @@ import { useReviewsData } from "@/lib/use-reviews-data";
 import { GITHUB_APP_INSTALL_URL, VIEWS } from "@/lib/views";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/common/page-header";
+import { OrgReviewDefaults } from "@/components/profile/review-profile-forms";
 
 /* -------------------------------------------------------------------------------------------------------------------
- * Workspace defaults (kept per org in this browser until the API stores org settings)
+ * Workspace preferences kept per org in this browser (review behaviour lives in the org's review defaults)
  * ----------------------------------------------------------------------------------------------------------------- */
 
 const SETTINGS_STORAGE_PREFIX = "prunae-workspace-settings:";
@@ -20,14 +21,12 @@ const SETTINGS_STORAGE_PREFIX = "prunae-workspace-settings:";
 interface WorkspaceDefaults {
   autoReviewNewRepos: boolean;
   reviewDrafts: boolean;
-  incrementalFollowUps: boolean;
   summaryComment: boolean;
 }
 
 const DEFAULTS: WorkspaceDefaults = {
   autoReviewNewRepos: true,
   reviewDrafts: false,
-  incrementalFollowUps: true,
   summaryComment: true,
 };
 
@@ -39,7 +38,6 @@ function readDefaults(orgKey: string): WorkspaceDefaults {
     return {
       autoReviewNewRepos: parsed.autoReviewNewRepos ?? DEFAULTS.autoReviewNewRepos,
       reviewDrafts: parsed.reviewDrafts ?? DEFAULTS.reviewDrafts,
-      incrementalFollowUps: parsed.incrementalFollowUps ?? DEFAULTS.incrementalFollowUps,
       summaryComment: parsed.summaryComment ?? DEFAULTS.summaryComment,
     };
   } catch {
@@ -66,11 +64,6 @@ const TOGGLES: readonly { key: keyof WorkspaceDefaults; label: string; hint: str
     key: "reviewDrafts",
     label: "Review draft pull requests",
     hint: "Off: drafts wait until they are marked ready for review.",
-  },
-  {
-    key: "incrementalFollowUps",
-    label: "Incremental follow-up reviews",
-    hint: "New pushes review only the commits since the last reviewed SHA.",
   },
   {
     key: "summaryComment",
@@ -154,7 +147,14 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
 
           <Card
             title="Review defaults"
-            description="Set the review time budget for each project in Repositories."
+            description="Org-wide review profile. Repositories override it in Repositories; .prunae.yaml on the PR base overrides both."
+            aside={<span className="font-mono text-[11px] text-muted-foreground">quiet · balanced · thorough</span>}
+          >
+            <OrgReviewDefaults />
+          </Card>
+
+          <Card
+            title="Workspace preferences"
             aside={<span className="font-mono text-[11px] text-muted-foreground">Saved in this browser</span>}
           >
             <ul className="m-0 -mb-1 list-none divide-y divide-border border-t border-border p-0">
@@ -179,8 +179,8 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
           <Card title="Danger zone" className="border-destructive/30">
             <ul className="m-0 list-none divide-y divide-border p-0">
               <DangerRow
-                title="Reset review defaults"
-                hint="Restores the review preferences saved in this browser."
+                title="Reset workspace preferences"
+                hint="Restores the preferences saved in this browser."
                 action={
                   <Button
                     type="button"
@@ -190,7 +190,7 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
                     onClick={() => {
                       writeDefaults(orgKey, null);
                       setDefaults(DEFAULTS);
-                      toast.success("Review defaults reset");
+                      toast.success("Workspace preferences reset");
                     }}
                   >
                     <RotateCcw className="size-3" aria-hidden="true" />

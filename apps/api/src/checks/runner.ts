@@ -16,6 +16,9 @@
  * visual:
  *   routes: ["/", "/pricing"]
  *   vision: false
+ * review:                           # review profile overrides (docs/CONFIG.md), read from the PR base
+ *   level: quiet
+ *   comments: { max_inline: 5 }
  * ```
  *
  * The checks that apply are evaluated in ONE mechanical LLM call (`reasoningMode: "none"`) that must answer through
@@ -23,7 +26,7 @@
  * {@link decideMergeGate} then folds OSV advisories, check outcomes and the review verdict into `pass` | `warn` |
  * `block`, deterministically.
  */
-import { matchGlob, type Severity } from "@freecorps/prunae-core";
+import { fileLayerFromYaml, matchGlob, type LayerResult, type Severity } from "@freecorps/prunae-core";
 import type { LlmRequest, LlmResult } from "../llm/client.ts";
 import { parseToolArguments } from "../llm/client.ts";
 import type { LlmToolDefinition } from "../llm/types.ts";
@@ -58,6 +61,11 @@ export interface PrunaeConfig {
   checks: NaturalLanguageCheck[];
   mergeGate: MergeGatePolicy;
   visual: VisualConfig | null;
+  /**
+   * The `review:` section as a review-profile layer. Its warnings stay separate from the checks' own: a bad review
+   * value falls back to the lower layer and never affects the gate.
+   */
+  review: LayerResult;
   /** An unreadable policy or invalid document shape prevents gate evaluation. */
   error?: string;
   /** Individual entries may be invalid while the remaining checks still apply. */
@@ -66,8 +74,22 @@ export interface PrunaeConfig {
 
 export const DEFAULT_MERGE_GATE: MergeGatePolicy = { blockOn: ["critical", "high"], blockOnRequestChanges: true };
 
+/** An unreadable or malformed policy: the error, also reported as a review-profile warning. */
+export function unreadableConfig(error: string): PrunaeConfig {
+  const config = emptyConfig();
+  config.error = error;
+  config.review.warnings.push(`${error}; review settings from .prunae.yaml are ignored`);
+  return config;
+}
+
 export function emptyConfig(): PrunaeConfig {
-  return { checks: [], mergeGate: { ...DEFAULT_MERGE_GATE, blockOn: [...DEFAULT_MERGE_GATE.blockOn] }, visual: null, warnings: [] };
+  return {
+    checks: [],
+    mergeGate: { ...DEFAULT_MERGE_GATE, blockOn: [...DEFAULT_MERGE_GATE.blockOn] },
+    visual: null,
+    review: { layer: {}, warnings: [] },
+    warnings: [],
+  };
 }
 
 function strings(value: YamlValue | undefined): string[] {
@@ -84,14 +106,10 @@ export function parsePrunaeConfig(text: string | null | undefined): PrunaeConfig
   try {
     root = parseYaml(text);
   } catch (error) {
-    config.error = error instanceof YamlError ? `.prunae.yaml: ${error.message}` : ".prunae.yaml could not be read";
-    return config;
+    return unreadableConfig(error instanceof YamlError ? `.prunae.yaml: ${error.message}` : ".prunae.yaml could not be read");
   }
   const doc = yamlObject(root);
-  if (!doc) {
-    if (root !== null) config.error = ".prunae.yaml: the top level must be a mapping";
-    return config;
-  }
+  if (!doc) return root !== null ? unreadableConfig(".prunae.yaml: the top level must be a mapping") : config;
 
   const checks = doc.checks;
   if (checks !== undefined && checks !== null && !Array.isArray(checks)) config.error = ".prunae.yaml: `checks` must be a list";
@@ -136,6 +154,7 @@ export function parsePrunaeConfig(text: string | null | undefined): PrunaeConfig
 
   const visual = yamlObject(doc.visual);
   if (visual) config.visual = { routes: strings(visual.routes), vision: visual.vision === true };
+  config.review = fileLayerFromYaml(doc.review);
   return config;
 }
 

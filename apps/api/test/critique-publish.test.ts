@@ -155,6 +155,9 @@ interface FakeGitHubOptions {
   rejectInline?: boolean;
   /** Delay the review submission (to observe the `publishing` status). */
   reviewDelayMs?: number;
+  /** PR base revision (default `BASE_SHA`) and the files it holds (the policy files: `.prunae.yaml`). */
+  baseSha?: string;
+  baseFiles?: Record<string, string>;
 }
 
 function fakeGitHub(diff: string, options: FakeGitHubOptions = {}) {
@@ -198,9 +201,18 @@ function fakeGitHub(diff: string, options: FakeGitHubOptions = {}) {
     }
     if (path.startsWith("/contents/")) {
       const file = decodeURIComponent(path.slice("/contents/".length));
-      const text = url.searchParams.get("ref") === headSha ? HEAD_FILES[file] : undefined;
+      const ref = url.searchParams.get("ref");
+      const text = ref === headSha ? HEAD_FILES[file] : ref === options.baseSha ? options.baseFiles?.[file] : undefined;
       if (text === undefined) return json({ message: "Not Found" }, 404);
       return json({ type: "file", path: file, sha: `blob-${file}`, size: text.length, encoding: "base64", content: utf8Base64(text) });
+    }
+    if (options.baseSha && path.startsWith(`/git/trees/${options.baseSha}`)) {
+      const files = { ...HEAD_FILES, ...options.baseFiles };
+      return json({
+        sha: options.baseSha,
+        truncated: false,
+        tree: Object.entries(files).map(([p, text]) => ({ path: p, mode: "100644", type: "blob", sha: `blob-${p}`, size: text.length })),
+      });
     }
     if (path.startsWith("/git/trees/")) {
       return json({
@@ -383,7 +395,7 @@ async function startReview(shard: string, diff: string, timeBudgetSeconds: numbe
   const { reviewId } = await ok(
     "mutation",
     "reviews:enqueue",
-    { repoId, prNumber: PR, prTitle: "Add tax", prAuthor: "octo", baseSha: BASE_SHA, headSha: github.headSha, trigger: "manual" },
+    { repoId, prNumber: PR, prTitle: "Add tax", prAuthor: "octo", baseSha: gh.baseSha ?? BASE_SHA, headSha: github.headSha, trigger: "manual" },
     shard,
   );
   return { reviewId: reviewId as string, github, llm };
@@ -717,6 +729,83 @@ describe("critique → publish workflow", () => {
     expect(findings[0]).toMatchObject({ status: "posted", critiqueGrade: "proven" });
     expect(findings[0]).not.toHaveProperty("githubCommentId");
     expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "failure" });
+  });
+
+  it("applies the review profile: org defaults, repository layer and .prunae.yaml from the PR base", async () => {
+    const shard = "org:review-profile";
+    // Org defaults: behaviour and models come back through `profiles:getOrgDefaults`.
+    await ok("mutation", "profiles:setOrgDefaults", { values: { "verify.min_confidence": 0.95, "models.review.reasoning": "none" } }, shard);
+    const policy = [
+      "review:",
+      "  level: quiet            # max 5 inline, floor high, nits off",
+      "  comments:",
+      "    max_inline: 1",
+      "  passes:",
+      "    system: false",
+      "  budget:",
+      "    time_seconds: 900     # a cost key: ignored under repoFileOverrides: behavior",
+      "  paths:",
+      '    ignore: ["src/api/**"]',
+      "  instructions: Always check rounding.",
+      "  colour: red",
+      "",
+    ].join("\n");
+    const { reviewId, github, llm } = await startReview(
+      shard,
+      INVOICE_DIFF + ROUTES_DIFF,
+      60,
+      { budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 1 } },
+      (call) => {
+        if (call.kind === "turn1") return submit([F.high, F.logIgnored, F.unusedImport]);
+        if (call.kind === "critique") return grades(call.user, (title) => (title === F.logIgnored.title ? "likely" : "proven"));
+        throw new Error(`unexpected ${call.kind}`);
+      },
+      { baseSha: "2f".repeat(20), baseFiles: { ".prunae.yaml": policy } },
+    );
+    const { review, findings } = await waitForReview(shard, reviewId);
+    expect(review).toMatchObject({ status: "completed", filesReviewed: 1 });
+
+    // paths.ignore left the routes file out; instructions reached the part; org reasoning reached the call.
+    expect(llm.of("turn1")).toHaveLength(1);
+    expect(llm.of("turn1")[0]!.user).toContain("Always check rounding.");
+    expect(llm.of("turn1")[0]!.reasoningEffort).toBe("none");
+
+    const byTitle = (title: string) => findings.find((f: any) => f.title === title);
+    // verify.min_confidence (org 0.95) drops the likely finding at 0.9.
+    expect(byTitle(F.logIgnored.title)).toMatchObject({ status: "dismissed", critiqueGrade: "likely" });
+    // nits: off (quiet) drops the low finding.
+    expect(byTitle(F.unusedImport.title)).toMatchObject({ status: "dismissed", critiqueGrade: "proven" });
+    expect(byTitle(F.unusedImport.title).groupKey).toMatch(/^nit:/);
+    expect(byTitle(F.high.title)).toMatchObject({ status: "posted" });
+
+    const [submitted] = github.reviews();
+    expect(submitted!.body.comments).toHaveLength(1);
+    expect(submitted!.body.body).toContain("profile: quiet (.prunae.yaml) · max 1 inline · floor high · nits off · whole-PR pass off · 1 ignored glob");
+    expect(submitted!.body.body).toContain("review.budget.time_seconds: ignored");
+    expect(submitted!.body.body).toContain("review.colour: unknown setting");
+    expect(submitted!.body.body).toContain("1 low/info finding(s) not posted (nits: off)");
+
+    const prepared = await r2Json(`traces/review-profile/${reviewId}/prepare.json`);
+    expect(prepared.profile).toMatchObject({ level: "quiet", repoFileOverrides: "behavior" });
+    expect(prepared.profile.sources).toMatchObject({
+      level: "file",
+      "comments.max_inline": "file",
+      "budget.time_seconds": "repo",
+      "verify.min_confidence": "org",
+      "models.review.reasoning": "org",
+      "models.review.model": "repo",
+      "comments.min_severity": "default",
+    });
+    // The repository's 60 s budget stands: the file's 900 s was ignored.
+    expect(prepared.plan.timeBudgetMs).toBe(60_000);
+    expect(prepared.excluded).toEqual([{ path: "src/api/routes.ts", reason: "excluded", detail: "src/api/**" }]);
+    const trace = await r2Json(`traces/review-profile/${reviewId}/trace.json`);
+    expect(trace.diagnostics.sidePasses).toEqual([
+      { stage: "system_pass", status: "not_run", reason: "disabled by the review profile" },
+      { stage: "security_pass", status: "not_run", reason: "fewer than 2 parts" },
+    ]);
+    const critiqueTrace = await r2Json(`traces/review-profile/${reviewId}/critique.json`);
+    expect(critiqueTrace.policy).toEqual({ minConfidence: 0.95, highConfidence: 0.9 });
   });
 });
 

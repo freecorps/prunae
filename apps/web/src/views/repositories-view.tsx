@@ -1,5 +1,6 @@
 import { makeFunctionReference } from "@freecorps/ember-client";
-import { ArrowRight, GitBranch, RefreshCw } from "lucide-react";
+import { resolveReviewProfile, type ProfileLayer } from "@freecorps/prunae-core/profile";
+import { ArrowRight, GitBranch, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { formatAgo, isRunning, reviewStateLabel } from "@/components/reviews/format";
@@ -14,6 +15,7 @@ import { useSession } from "@/lib/session";
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/common/page-header";
+import { RepoProfileSheet } from "@/components/profile/review-profile-forms";
 
 const SYNC_FROM_GITHUB_REF = makeFunctionReference<
   "action",
@@ -26,11 +28,21 @@ export interface RepositoriesViewProps {
   onOpenReviews?: (repoFullName: string) => void;
 }
 
-/** Connected repositories: whether Prunae reviews each one on its own, its budget and its latest verdict. */
+/** The repository's effective review profile from the dashboard layers (org defaults < repository). */
+function dashboardProfile(org: ProfileLayer | undefined, repo: RepositoryRow) {
+  return resolveReviewProfile({ org: org ?? {}, repo: repo.reviewLayer });
+}
+
+/**
+ * Connected repositories: whether Prunae reviews each one on its own, its review profile and budget, and its latest
+ * verdict.
+ */
 export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
-  const { repositories, reviews, updateReviewSettings, loading, mode } = useReviewsData();
+  const { repositories, reviews, updateReviewSettings, loading, mode, orgProfile } = useReviewsData();
   const { client, syncGitHubOrgs } = useSession();
   const [syncing, setSyncing] = useState(false);
+  const [profileRepoId, setProfileRepoId] = useState<string | null>(null);
+  const profileRepo = repositories.find((r) => r.id === profileRepoId) ?? null;
   const now = useNow(false);
 
   const onSync = async () => {
@@ -99,7 +111,7 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
     <div className="space-y-5">
       <PageHeader
         title="Repositories"
-        description="Choose the review time budget for each repository. Changes apply to future reviews."
+        description="Tune each repository's review profile and time budget. Changes apply to future reviews."
         meta={`${repositories.length} repos · ${autoCount} auto-review`}
         {...(mode === "live"
           ? {
@@ -126,6 +138,7 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
             <TableRow className="hover:bg-transparent">
               <TableHead className="h-9 pl-4 text-[11px] font-medium tracking-wide uppercase">Repository</TableHead>
               <TableHead className="h-9 text-[11px] font-medium tracking-wide uppercase">Branch</TableHead>
+              <TableHead className="h-9 w-32 text-[11px] font-medium tracking-wide uppercase">Profile</TableHead>
               <TableHead className="h-9 w-28 text-[11px] font-medium tracking-wide uppercase">Budget</TableHead>
               <TableHead className="h-9 text-[11px] font-medium tracking-wide uppercase">Last review</TableHead>
               <TableHead className="h-9 w-28 text-[11px] font-medium tracking-wide uppercase">Auto-review</TableHead>
@@ -137,13 +150,13 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
                   Loading repositories…
                 </TableCell>
               </TableRow>
             ) : sorted.length === 0 ? (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
                   {mode === "live"
                     ? "No repositories yet. Install the Prunae GitHub App on a repository to connect it."
                     : "No repositories in this workspace."}
@@ -153,6 +166,8 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
               sorted.map((repo) => {
                 const latest = latestByRepo.get(repo.id);
                 const auto = repo.autoReview;
+                const profile = dashboardProfile(orgProfile?.values, repo);
+                const overrides = Object.keys(repo.reviewLayer).length;
                 return (
                   <TableRow key={repo.id} className={cn(!repo.enabled && "text-muted-foreground")}>
                     <TableCell className="pl-4">
@@ -178,7 +193,23 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
                       </span>
                     </TableCell>
                     <TableCell>
-                      <ReviewBudget repo={repo} />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="pressable -ml-2 h-7 gap-1.5 px-2 font-mono text-[12px]"
+                        aria-label={`Edit review profile for ${repo.fullName}`}
+                        onClick={() => setProfileRepoId(repo.id)}
+                      >
+                        <SlidersHorizontal className="size-3 text-muted-foreground" aria-hidden="true" />
+                        {profile.level}
+                        {overrides > 0 ? (
+                          <span className="text-[11px] text-muted-foreground tabular-nums">+{overrides}</span>
+                        ) : null}
+                      </Button>
+                    </TableCell>
+                    <TableCell>
+                      <ReviewBudget repo={repo} seconds={profile.values["budget.time_seconds"]} />
                     </TableCell>
                     <TableCell>
                       {latest ? (
@@ -227,14 +258,16 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
           </TableBody>
         </Table>
       </div>
+      <RepoProfileSheet repo={profileRepo} onOpenChange={(open) => !open && setProfileRepoId(null)} />
     </div>
   );
 }
 
-function ReviewBudget({ repo }: { repo: RepositoryRow }) {
+/** The effective budget (`seconds`); picking one records it as a repository override. */
+function ReviewBudget({ repo, seconds: effective }: { repo: RepositoryRow; seconds: number }) {
   const { updateReviewSettings } = useReviewsData();
   const [saving, setSaving] = useState(false);
-  const options = [...new Set([120, 300, 600, 900, repo.timeBudgetSeconds])].sort((a, b) => a - b);
+  const options = [...new Set([120, 300, 600, 900, effective])].sort((a, b) => a - b);
   const change = async (seconds: number) => {
     setSaving(true);
     const saved = await updateReviewSettings([{ repoId: repo.id, timeBudgetSeconds: seconds }]).catch(() => false);
@@ -246,7 +279,7 @@ function ReviewBudget({ repo }: { repo: RepositoryRow }) {
   const label = (seconds: number) => (seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds}s`);
   return (
     <Select
-      value={String(repo.timeBudgetSeconds)}
+      value={String(effective)}
       disabled={!repo.enabled || saving}
       onValueChange={(value) => void change(Number(value))}
     >
