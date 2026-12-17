@@ -246,6 +246,17 @@ describe("classifyHedging", () => {
     expect(hedged("Ensure the lock is released", "The lock in `flush` leaks if not handled by the caller.")).toBe(false);
   });
 
+  it("treats 'check' and 'naming' inside a claim as words, not requests", () => {
+    // Noun "check that…" mid-sentence and the verb "naming" are not a request or a style preference.
+    expect(classifyHedging("Route `ack` through HTTP only for the open shard", "The HTTP branch performs no check that the shard is the open one, so a call naming another shard is accepted.").phrases).toEqual([]);
+    expect(hedged("Check the order of fallbacks", "Please verify the fallback order covers every case.")).toBe(true);
+  });
+
+  it("keeps imperative titles whose body states the failure in plain words", () => {
+    expect(hedged("Keep Back working when nothing is selected", "With no selected row the handler is `undefined`, so pressing Back does nothing and the stack can no longer be popped. Verify the branches.")).toBe(false);
+    expect(hedged("Gate retries on the open session", "The retry is sent anyway when the session closed, without the session check that the first attempt had. Confirm the intent.")).toBe(false);
+  });
+
   it("treats a hedged failure clause as speculation", () => {
     expect(hedged("Might throw on empty input", "This may throw if the list is empty.")).toBe(true);
   });
@@ -541,6 +552,12 @@ describe("runEvidenceGates", () => {
     expect(prefer.results[0]).toMatchObject({ outcome: "unanchored", dropped: false, detail: "quote not found in the head file" });
     const off = await runEvidenceGates({ ...base, drafts: [draft("y", { path: "apps/api/src/checks/runner.ts", line: 7, quote: "return { checks: [] };" })], settings: { ...settings, quote: "off" } });
     expect(off.results[0]).toMatchObject({ outcome: "passed", line: 7 });
+  });
+
+  it("never drops a security finding for hedged wording", async () => {
+    const speculative = { title: "Token could be replayed", body: "A captured token could be replayed by an attacker until it expires." };
+    const { results } = await runEvidenceGates({ ...base, drafts: [draft("sec", { ...speculative, category: "security" }), draft("plain", speculative)] });
+    expect(results.map((r) => r.outcome)).toEqual(["passed", "hedging"]);
   });
 
   it("keeps drafts whose head file is unreadable", async () => {

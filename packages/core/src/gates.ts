@@ -5,7 +5,7 @@
  * draft ─► quote        the quoted code is in the head file → re-anchor to it; not anywhere → quote_not_found
  *       ─► change       the anchored range touches the PR's change (± a few lines) → else unchanged_code
  *                       (security findings are exempt: an unchanged sink can be reached through new code)
- *       ─► hedging      a request or speculation with no concrete failure statement → hedging
+ *       ─► hedging      a request or speculation with no concrete failure statement → hedging (security exempt)
  *       ─► memory       repeats a finding the maintainer rejected → previously_rejected
  *       ─► absence      claims a symbol/export/import/module/file is missing that exists at head → absence_refuted
  *       ─► kept: passed | reanchored | unanchored (no usable quote: the verifier should be stricter)
@@ -145,7 +145,8 @@ export async function runEvidenceGates(input: GateInput): Promise<{ results: Gat
       results.push(drop("unchanged_code", `${draft.path}:${where} is outside the change${placed.moved ? ` (${placed.moved})` : ""}`));
       continue;
     }
-    if (input.settings.hedging) {
+    // Security findings are exempt: "an attacker could…" is how a real vulnerability is usually phrased.
+    if (input.settings.hedging && !isSecurity(draft.category)) {
       const hedging = classifyHedging(draft.title, draft.body);
       if (hedging.hedged) {
         results.push(drop("hedging", `request or speculation without a concrete failure (${hedging.phrases.join(", ")})`));
