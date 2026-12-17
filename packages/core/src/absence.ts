@@ -329,7 +329,11 @@ export interface AbsenceSource {
   priorityPaths?: readonly string[];
   /** Files read by a tree scan for one claim. Default 60. */
   maxScanFiles?: number;
+  /** Distinct files read for one finding, across all its claims. Default 80. */
+  maxReads?: number;
 }
+
+const DEFAULT_MAX_READS = 80;
 
 const SCAN_EXT = /\.(?:[cm]?[jt]sx?|py|pyi|go|rs|java)$/i;
 const PACKAGE_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
@@ -499,7 +503,21 @@ async function refuteIdentifier(claim: AbsenceClaim, findingPath: string, source
  * The first claim of a finding that the head revision refutes, with where the thing exists. `null` when no claim is
  * refuted (which proves nothing about the finding).
  */
-export async function refuteAbsence(claims: readonly AbsenceClaim[], findingPath: string, source: AbsenceSource): Promise<AbsenceRefutation | null> {
+export async function refuteAbsence(claims: readonly AbsenceClaim[], findingPath: string, input: AbsenceSource): Promise<AbsenceRefutation | null> {
+  // One read budget for the whole finding (scoped files, followed imports, re-exports and the scan), each path once.
+  const limit = input.maxReads ?? DEFAULT_MAX_READS;
+  const reads = new Map<string, Promise<string | null>>();
+  const source: AbsenceSource = {
+    ...input,
+    read: (path) => {
+      const known = reads.get(path);
+      if (known) return known;
+      if (reads.size >= limit) return Promise.resolve(null);
+      const pending = input.read(path);
+      reads.set(path, pending);
+      return pending;
+    },
+  };
   for (const claim of claims) {
     let evidence: AbsenceEvidence | null = null;
     if (claim.kind === "path") evidence = await refutePath(claim, source);

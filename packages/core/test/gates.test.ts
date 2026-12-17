@@ -178,8 +178,10 @@ describe("locateQuote", () => {
 
   it("reports code that is not in the file, and quotes too short to identify code", () => {
     expect(locateQuote(RUNNER, "const config = loadConfig(path);", 5)).toEqual({ status: "not_found" });
-    // An invented continuation of a real line is not the real line.
+    // An invented continuation of a real line is not the real line, alone or at either end of a multi-line quote.
     expect(locateQuote(RUNNER, "if (results.length >= limit) return results;", 14)).toEqual({ status: "not_found" });
+    expect(locateQuote(RUNNER, "for (const check of config.checks) {\n  if (results.length >= limit) return results;", 13)).toEqual({ status: "not_found" });
+    expect(locateQuote(RUNNER, "const results = []; // reset per run\nfor (const check of config.checks) {", 12)).toEqual({ status: "not_found" });
     expect(locateQuote(RUNNER, "}", 5)).toEqual({ status: "unusable" });
     expect(locateQuote(RUNNER, "   \n…\n", 5)).toEqual({ status: "unusable" });
   });
@@ -368,6 +370,18 @@ describe("refuteAbsence", () => {
     expect(await refuteAbsence([{ kind: "path", name: "src/router.ts" }], at, source())).toBeNull();
     // A local, unexported helper elsewhere does not refute an unscoped claim.
     expect(await refuteAbsence([{ kind: "symbol", name: "evaluate" }], at, source())).toBeNull();
+  });
+
+  it("bounds every read of a finding, followed imports included", async () => {
+    const files: Record<string, string> = {};
+    const imports = Array.from({ length: 30 }, (_, i) => `import { v${i} } from "./m${i}";`).join("\n");
+    files["src/main.ts"] = `${imports}\nexport const run = () => missing();\n`;
+    for (let i = 0; i < 30; i += 1) files[`src/m${i}.ts`] = `export * from "./deep${i}";\nexport const v${i} = ${i};\n`;
+    const src = source(files, { maxReads: 10 });
+    const claims = absenceClaims("`missing` does not exist. `alsoMissing` is not defined. `thirdOne` does not exist.");
+    expect(claims).toHaveLength(3);
+    expect(await refuteAbsence(claims, "src/main.ts", src)).toBeNull();
+    expect(new Set(src.reads).size).toBeLessThanOrEqual(10);
   });
 
   it("bounds the tree scan", async () => {
