@@ -1,0 +1,793 @@
+{
+  "repo": "freecorps/brigade",
+  "prs": [
+    {
+      "pr": 206,
+      "reviewedSha": "3dc1f9d56794f025b2d0dfd4e11aecf2aabdfd3a",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/index.ts",
+          "line": 1263,
+          "description": "Failed engine lookup surfaces as a 500 instead of the documented 503",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4505016475
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/sync-adapter.ts",
+          "line": 199,
+          "description": "Session-expiry timeout delay can exceed the setTimeout maximum and fire immediately",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4505016477
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/sync-adapter.ts",
+          "line": 211,
+          "description": "Token refresh is scheduled in the past when the session cap is near, causing a tight re-mint loop",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4505016471
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 207,
+      "reviewedSha": "12b19c3652fd11733a530f6eecfd2936074cd16f",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/workspace-moved.ts",
+          "line": 64,
+          "description": "Forwarded ack uses the caller's workspace id without checking it matches the moved workspace",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4505099862
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/workspace.ts",
+          "line": 2700,
+          "description": "moveToEmber accepts an empty or already-moved shard and records a move anyway",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4505099868
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 209,
+      "reviewedSha": "0233aaaea7771d75c8a4677bc5ad6d97ea0b6360",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/README.md",
+          "line": 956,
+          "endLine": 957,
+          "description": "Documented migration commands drop the generated token, so operators cannot authenticate",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186265
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/ember-migration.ts",
+          "line": 65,
+          "description": "Row hashing loads whole tables into memory and can exhaust the Worker on large tables",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186274
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/ember-migration.ts",
+          "line": 116,
+          "endLine": 117,
+          "description": "A late copy can overwrite workspace data that Ember already owns",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186277
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/ember-migration.ts",
+          "line": 183,
+          "endLine": 184,
+          "description": "Concurrent switches of one workspace are not serialized, so a failed copy can revive the old engine",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186282
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/ember-migration.ts",
+          "line": 200,
+          "endLine": 201,
+          "description": "Upkeep jobs are not fenced before the D1 switch commits, so Ember can page early",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186284
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/ember-migration.ts",
+          "line": 212,
+          "description": "Retrying a switch after D1 already points at Ember refreezes and overwrites live Ember data",
+          "category": "concurrency",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4505168512
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/ember-migration.ts",
+          "line": 217,
+          "endLine": 218,
+          "description": "Switching back does not fence pending Ember jobs, so both engines can act on one escalation",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186286
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/ember-migration.ts",
+          "line": 219,
+          "description": "Rollback paths leave Ember upkeep jobs armed after the workspace returns to the old engine",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4505168514
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/workspace.ts",
+          "line": 2746,
+          "endLine": 2748,
+          "description": "Writes admitted while waiting on D1 can land after the final copy and be lost",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186295
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/workspace.ts",
+          "line": 3231,
+          "description": "Acks during the frozen final copy return 500 instead of a retryable 503",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186299
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/rfcs/0016-ember.md",
+          "line": 371,
+          "endLine": 375,
+          "description": "RFC text says the copy route arms upkeep but the route does not",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186300
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/ember-migration.ts",
+          "line": 121,
+          "description": "Switch may lose per-device paging dedupe state",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186280
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/workspace.ts",
+          "line": 349,
+          "endLine": 352,
+          "description": "Objects moved before the forwarding marker existed would lose forwarding",
+          "category": "logic",
+          "reason": "missing-context",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4505186292
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 219,
+      "reviewedSha": "d4562f29edfb574ca791872c2216162aa5ae87aa",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/components/session.tsx",
+          "line": 722,
+          "description": "Engine record is kept globally instead of per workspace, so switching back can pick the wrong engine",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4507622418
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/components/session.tsx",
+          "line": 798,
+          "endLine": 801,
+          "description": "Reusing a draining Ember client breaks when the workspace switches back to Brigade Sync",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4507622423
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/lib/ember-queue.ts",
+          "line": 75,
+          "endLine": 76,
+          "description": "A failed offline queue write is not handled and leaves queue state inconsistent",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4507622426
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/lib/ember-queue.ts",
+          "line": 88,
+          "endLine": 91,
+          "description": "Ember offline queue does not enforce the 500 pending change limit",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4507622428
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/lib/engine.ts",
+          "line": 144,
+          "description": "Token request and response parsing have no timeout, so a hung request blocks the client",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4507622435
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/sync/src/ember.ts",
+          "line": 142,
+          "description": "Unexpected or null mutate results are treated as success",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4507595880
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/mobile/src/lib/ember-queue.ts",
+          "line": 103,
+          "endLine": 110,
+          "description": "Changes older than the retention window could replay after a long offline period",
+          "category": "logic",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4507622431
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/mobile/src/lib/queue-entries.ts",
+          "line": 34,
+          "endLine": 39,
+          "description": "Replay after an engine switch could persist an incident update twice",
+          "category": "logic",
+          "reason": "low-value",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4507622440
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 223,
+      "reviewedSha": "4d5a171cfa84294aa50885bba833781c804fa3c2",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/components/session.tsx",
+          "line": 263,
+          "description": "Launch migration promise chain has no rejection handler",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4508559102
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/lib/locked-store.ts",
+          "line": 49,
+          "endLine": 61,
+          "description": "Migration skips slot-qualified chunked cookie entries, so upgraded devices still fail",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4508596488
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/lib/locked-store.ts",
+          "line": 55,
+          "endLine": 66,
+          "description": "Migration read-then-write races a concurrent session refresh and can clobber it",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4508596495
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/src/lib/page-action.ts",
+          "line": 132,
+          "description": "When HTTPS member lookup fails the action does not fall back to the open socket",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4508596499
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/mobile/src/lib/call.ts",
+          "line": 14,
+          "endLine": 16,
+          "description": "Locked legacy session is reported as signed out on first locked launch",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4508596484
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/rfcs/0010-voice-paging.md",
+          "line": 77,
+          "endLine": 78,
+          "description": "Docs should qualify the Android acknowledge prompt during calls",
+          "category": "docs",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4508596510
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 226,
+      "reviewedSha": "05d475a7be01bdda9c1ece23c976ac77b7f55640",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/mobile/app.config.ts",
+          "line": 73,
+          "description": "Version bump may publish an OTA update instead of triggering the needed native build",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4515122464
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/roadmap.md",
+          "line": 647,
+          "endLine": 648,
+          "description": "Roadmap removes the adapter without accounting for old installations still using it",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4515122486
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 228,
+      "reviewedSha": "09cfdfbdc41f3e91121bcfb30ade84c9d9e14b36",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "docs/rfcs/0016-ember.md",
+          "line": 360,
+          "description": "Auth section of the RFC is stale after the recorded decision",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4518883389
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/rfcs/0017-auth-on-ember.md",
+          "line": 52,
+          "description": "Documented call-site count for setActive is lower than the real number",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4518883359
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 236,
+      "reviewedSha": "e881282a48e2d8bdab1c5c1dca74963e3fe40ba6",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/auth.ts",
+          "line": 1093,
+          "description": "Owner creation does not roll back the user when account linking fails",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4520926085
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/auth.ts",
+          "line": 1121,
+          "description": "QR session is created before signing and leaks when signing fails",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4520926107
+            },
+            {
+              "bot": "coderabbit",
+              "commentId": 4520937839
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/bootstrap.ts",
+          "line": 147,
+          "endLine": 148,
+          "description": "A throwing owner removal skips the rest of the D1 rollback",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4520918081
+            },
+            {
+              "bot": "cursor",
+              "commentId": 4520926097
+            },
+            {
+              "bot": "coderabbit",
+              "commentId": 4520937856
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/index.ts",
+          "line": 951,
+          "endLine": 965,
+          "description": "Ember branch does not catch D1 workspace creation failures like the D1 branch does",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4520918116
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/workspace-create.ts",
+          "line": 62,
+          "endLine": 66,
+          "description": "Insert-then-recount still allows more memberships than the workspace limit under races",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4520918109
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/workspace-create.ts",
+          "line": 64,
+          "description": "A throwing undo step can leave a workspace without its shard",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4520937871
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 238,
+      "reviewedSha": "4e0458cb85ffb3e144c5e8cb4760759d64348240",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/lib/workspaces.ts",
+          "line": 102,
+          "description": "Lists with a null owner are treated as foreign and hidden",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4521052305
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/lib/workspaces.ts",
+          "line": 155,
+          "description": "Header components skip the stale owner check because they do not pass the user id",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "cursor",
+              "commentId": 4521052310
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/lib/workspaces.ts",
+          "line": 197,
+          "description": "Members hook keeps the previous workspace's error flag after switching",
+          "category": "concurrency",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4521066464
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 242,
+      "reviewedSha": "460e0c5d7d02d06c01efce0510e83df87974cceb",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/wrangler.jsonc",
+          "line": 210,
+          "description": "Top-level vars also switch local dev to the Ember engine, not only production",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4525582606
+            },
+            {
+              "bot": "cursor",
+              "commentId": 4525610390
+            },
+            {
+              "bot": "coderabbit",
+              "commentId": 4525657018
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 246,
+      "reviewedSha": "2de3ba7a4b5d1388f9d51b9b9d4fe41dce78fcf5",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "docs/rfcs/0007-monitoring.md",
+          "line": 427,
+          "endLine": 428,
+          "description": "Docs claim transient failures still ping but late proofs are an exception",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "coderabbit",
+              "commentId": 4695711632
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/watchdog.ts",
+          "line": 471,
+          "endLine": 485,
+          "description": "Clearing the send-token check when omitted may flip health back to ok",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4695678529
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/test/watchdog.test.ts",
+          "line": 792,
+          "endLine": 799,
+          "description": "Test timing claims degraded email cannot be sent on the expected beat",
+          "category": "test-gap",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4695678510
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 247,
+      "reviewedSha": "69e7ccb485d10d97c09b832f2be34793d6cb95f4",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/relay/src/provider-tokens.ts",
+          "line": 149,
+          "description": "Doc comment still describes the old single-exchange token contract",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4794125236
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/relay/test/fcm.test.ts",
+          "line": 482,
+          "description": "Test asserts a fragile exact FCM request count",
+          "category": "docs",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4794125243
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
