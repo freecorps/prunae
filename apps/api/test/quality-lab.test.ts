@@ -8,6 +8,10 @@ import { correctionLink } from "../src/quality/corrections.ts";
 import { setQualityRuntime } from "../src/quality/backtest.ts";
 import { PEER_RULE_DRAFT_SYSTEM_PROMPT } from "../src/quality/peerRecall.ts";
 
+/** One logic pass with one lookup round per part: these scenarios script a single generation call per part. */
+const SINGLE_PASS = { concernPasses: ["logic"], lookupRounds: 1, intentPass: false, fixRegressionPass: false } as const;
+
+
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
 /** A signed-in member of `shard`'s organization (test tokens: `user:<sub>|<email>|<name>|<org>`). */
@@ -240,7 +244,7 @@ describe("peer recall", () => {
       expect(c.reasoningEffort === undefined || c.reasoningEffort === "none").toBe(true);
       return text(c.model, JSON.stringify({ rule: rewritten, pathGlob: "src/billing/**", rationale: "Two peers caught unrounded money math." }));
     });
-    setReviewRuntime({ llmFetch: llm.fetch });
+    setReviewRuntime({ generation: SINGLE_PASS, llmFetch: llm.fetch });
     const { repoId } = await setupOrg(shard);
     const { findingIds } = await seedReview(shard, repoId, 12, [
       { path: "src/api/routes.ts", line: 2, title: "decodeURIComponent throws on malformed paths", body: "A malformed escape throws URIError and crashes the route." },
@@ -346,6 +350,7 @@ describe("peer recall", () => {
       originalCommitId: BASE_SHA,
     });
     setReviewRuntime({
+      generation: SINGLE_PASS,
       github: () =>
         ({
           listPullRequestComments: async (owner: string, repo: string, pr: number) => {
@@ -499,7 +504,7 @@ describe("paired A/B backtests", () => {
   it("runs both submit-only side passes on a multipart replay and bounds UTF-8 context", async () => {
     const shard = newShard("multipart");
     const llm = fakeLlm(c => submit(c.model, []));
-    setReviewRuntime({ llmFetch: llm.fetch, chunk: { maxPartTokens: 125 } });
+    setReviewRuntime({ generation: SINGLE_PASS, llmFetch: llm.fetch, chunk: { maxPartTokens: 125 } });
     await setupOrg(shard);
     await archive(shard, { repoFullName: "Acme/App", prNumber: 70, headSha: HEAD, diff: INVOICE_DIFF + ROUTES_DIFF,
       files: [{ path: rounding.path, content: "字".repeat(9000) }], groundTruth: [] });
@@ -521,7 +526,7 @@ describe("paired A/B backtests", () => {
   it("archives partial diagnostics and spend without scoring a replay that hits the call limit", async () => {
     const shard = newShard("budget");
     const llm = fakeLlm(c => submit(c.model, []));
-    setReviewRuntime({ llmFetch: llm.fetch, chunk: { maxPartTokens: 125 } });
+    setReviewRuntime({ generation: SINGLE_PASS, llmFetch: llm.fetch, chunk: { maxPartTokens: 125 } });
     await setupOrg(shard);
     const diff = Array.from({ length: 13 }, (_, i) => INVOICE_DIFF.replaceAll("invoice.ts", `invoice${i}.ts`)).join("");
     await archive(shard, { repoFullName: "Acme/App", prNumber: 71, headSha: HEAD, diff, files: [], groundTruth: [] });
@@ -550,7 +555,7 @@ describe("paired A/B backtests", () => {
         ? { verdict: "confirmed", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: ["src/billing/invoice.ts:5"], reason: "Line 5" }
         : { verdict: "refuted", reachable: false, introduced_by_pr: true, actionable: false, deciding_lines: ["src/billing/invoice.ts:2"], reason: "Style" })
       : submit(c.model, [rounding, styleNoise]));
-    setReviewRuntime({ llmFetch: llm.fetch });
+    setReviewRuntime({ generation: SINGLE_PASS, llmFetch: llm.fetch });
     await setupOrg(shard);
     await archive(shard, { repoFullName: "Acme/App", prNumber: 7, headSha: HEAD, diff: INVOICE_DIFF,
       files: [], groundTruth: [{ path: rounding.path, line: 5, severity: "high", category: "correctness", title: "Hidden label" }] });
@@ -581,7 +586,7 @@ describe("paired A/B backtests", () => {
       if (c.model === MODEL_B) return submit(c.model, billing ? [rounding] : [decode, tokenLeak]);
       throw new Error(`unexpected model ${c.model}`);
     });
-    setReviewRuntime({ llmFetch: llm.fetch });
+    setReviewRuntime({ generation: SINGLE_PASS, llmFetch: llm.fetch });
     await setupOrg(shard);
 
     const billing = await archive(shard, {

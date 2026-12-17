@@ -64,10 +64,14 @@ const part: PartRunInput = {
   allowedPaths: new Set(["src/total.ts"]),
 };
 
+/** One generation pass with one lookup round: the answer-shape scenarios below are about a single call. */
+const ONE_PASS = { concernPasses: ["logic"] as const, maxAutoPasses: 1, passBudget: 1, lookupRounds: 1, samples: 1, intentPass: false, fixRegressionPass: false };
+
 const partDeps = (complete: CompleteFn) => ({
   complete,
   budget: budget(),
   models,
+  generation: { ...ONE_PASS, concernPasses: [...ONE_PASS.concernPasses] },
   lookups: async () => {
     throw new Error("no lookups in these scenarios");
   },
@@ -88,11 +92,11 @@ const FINDING = {
 
 describe("review parts read every answer shape and fall back once", () => {
   it("reasoning that hit the output cap degrades straight to one non-thinking call, with no repair", async () => {
-    const llm = scripted((meta) => (meta.label === "part-0/turn1" ? thoughtUntilCap() : tool("submit_review", { findings: [FINDING], summary: "Adds tax." })));
+    const llm = scripted((meta) => (meta.label === "part-0/logic/turn1" ? thoughtUntilCap() : tool("submit_review", { findings: [FINDING], summary: "Adds tax." })));
     const outcome = await runReviewPart(part, partDeps(llm.complete));
-    expect(llm.labels()).toEqual(["part-0/turn1", "part-0/degraded"]);
+    expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/degraded"]);
     expect(outcome).toMatchObject({ status: "degraded", path: "degraded", fallbackCode: "length" });
-    expect(outcome.fallbackReason).toMatch(/^turn1_length/);
+    expect(outcome.fallbackReason).toMatch(/^logic\/turn1_length: the output cap/);
     expect(outcome.findings).toHaveLength(1);
     expect(llm.call("part-0/degraded")).toMatchObject({ reasoningMode: "none", toolChoice: { name: "submit_review" }, model: "deepseek-v4.1-flash-eco" });
   });
@@ -100,35 +104,35 @@ describe("review parts read every answer shape and fall back once", () => {
   it("reads a JSON answer in the text as a one-turn submission", async () => {
     const llm = scripted(() => reply({ text: `Review done.\n\`\`\`json\n${JSON.stringify({ findings: [FINDING], summary: "Adds tax." })}\n\`\`\`\nThanks.` }));
     const outcome = await runReviewPart(part, partDeps(llm.complete));
-    expect(llm.labels()).toEqual(["part-0/turn1"]);
+    expect(llm.labels()).toEqual(["part-0/logic/turn1"]);
     expect(outcome).toMatchObject({ status: "completed", path: "one_turn", recoveredBy: "text_json" });
     expect(outcome.findings[0]?.title).toBe(FINDING.title);
-    expect(outcome.warnings).toContain("submission recovered from text json");
+    expect(outcome.warnings).toContain("logic: submission recovered from text json");
   });
 
   it("converts a prose answer with one cheap repair call", async () => {
     const llm = scripted((meta) =>
-      meta.label === "part-0/turn1"
+      meta.label === "part-0/logic/turn1"
         ? reply({ text: "The change adds tax but never rounds it, see line 4 of src/total.ts (high severity)." })
         : tool("submit_review", { findings: [FINDING], summary: "Adds tax." }),
     );
     const outcome = await runReviewPart(part, partDeps(llm.complete));
-    expect(llm.labels()).toEqual(["part-0/turn1", "part-0/turn1/repair"]);
-    expect(llm.call("part-0/turn1/repair")).toMatchObject({ reasoningMode: "none", toolChoice: { name: "submit_review" }, model: models.degraded });
+    expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/logic/turn1/repair"]);
+    expect(llm.call("part-0/logic/turn1/repair")).toMatchObject({ reasoningMode: "none", toolChoice: { name: "submit_review" }, model: models.degraded });
     expect(outcome).toMatchObject({ status: "completed", path: "one_turn", recoveredBy: "repair" });
     expect(outcome.findings).toHaveLength(1);
   });
 
   it("degrades when the repair finds no conclusion in the answer", async () => {
     const llm = scripted((meta) =>
-      meta.label === "part-0/turn1"
+      meta.label === "part-0/logic/turn1"
         ? reply({ text: "First I will read the callers of tax(), then decide." })
-        : meta.label === "part-0/turn1/repair"
+        : meta.label === "part-0/logic/turn1/repair"
           ? tool("submit_review", { findings: [], inconclusive: true })
           : tool("submit_review", { findings: [], summary: "Adds tax." }),
     );
     const outcome = await runReviewPart(part, partDeps(llm.complete));
-    expect(llm.labels()).toEqual(["part-0/turn1", "part-0/turn1/repair", "part-0/degraded"]);
+    expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/logic/turn1/repair", "part-0/degraded"]);
     expect(outcome).toMatchObject({ status: "degraded", fallbackCode: "inconclusive" });
   });
 
@@ -136,7 +140,7 @@ describe("review parts read every answer shape and fall back once", () => {
     const broken = `{"findings":[{"path":"src/total.ts","line":4,"severity":"high","category":"correctness","confidence":0.9,"title":"Label is "Total"","body":"Prints "Total" twice.","evidence":"label("Total");"}],"summary":"Adds tax."}`;
     const llm = scripted(() => tool("submit_review", broken));
     const outcome = await runReviewPart(part, partDeps(llm.complete));
-    expect(llm.labels()).toEqual(["part-0/turn1"]);
+    expect(llm.labels()).toEqual(["part-0/logic/turn1"]);
     expect(outcome).toMatchObject({ status: "completed", recoveredBy: "json_repair" });
     expect(outcome.findings[0]).toMatchObject({ title: 'Label is "Total"', evidence: 'label("Total");' });
   });
@@ -149,6 +153,102 @@ describe("review parts read every answer shape and fall back once", () => {
     expect(outcome).toMatchObject({ status: "degraded", path: "one_turn", degraded: true, fallbackCode: "length" });
     expect(outcome.findings.map((f) => f.title)).toEqual([FINDING.title]);
     expect(outcome.warnings.some((w) => /cut off by the output cap/.test(w))).toBe(true);
+  });
+});
+
+describe("generation passes of a part", () => {
+  const lookupRound = (calls: readonly { id: string; name: string; arguments: string }[]) => ({
+    results: calls.map((c) => ({
+      toolCallId: c.id,
+      name: c.name,
+      content: `contents for ${c.arguments}`,
+      isError: false,
+      evidence: { toolCallId: c.id, tool: c.name, args: {}, ok: true, files: [], matches: 0, scannedFiles: 0, truncated: false, tokens: 1, durationMs: 1 },
+    })),
+    totalTokens: 1,
+    durationMs: 1,
+  });
+  const passes = (over: Record<string, unknown>) => ({ ...ONE_PASS, ...over });
+
+  it("runs each pass with its own checklist in parallel and merges their drafts, folding duplicates", async () => {
+    const llm = scripted((meta) => {
+      if (meta.label === "part-0/logic/turn1") return tool("submit_review", { findings: [FINDING], summary: "Adds tax." });
+      if (meta.label === "part-0/edges/turn1") return tool("submit_review", { findings: [{ ...FINDING, confidence: 0.6 }, { ...FINDING, line: 3, title: "Negative amounts produce negative tax" }] });
+      return tool("submit_review", { findings: [] });
+    });
+    const outcome = await runReviewPart(part, { ...partDeps(llm.complete), generation: passes({ concernPasses: ["logic", "edges", "state"] }) });
+    expect(llm.labels().sort()).toEqual(["part-0/edges/turn1", "part-0/logic/turn1", "part-0/state/turn1"]);
+    const edges = llm.call("part-0/edges/turn1")!;
+    expect(String(edges.messages[1]?.content)).toContain("Focus of this call — edges");
+    expect(edges.messages[0]?.content).toBe(llm.call("part-0/logic/turn1")!.messages[0]?.content);
+    expect(outcome).toMatchObject({ status: "completed", path: "one_turn", summary: "Adds tax." });
+    expect(outcome.findings.map((f) => [f.title, f.pass])).toEqual([
+      [FINDING.title, "logic"],
+      ["Negative amounts produce negative tax", "edges"],
+    ]);
+    expect(outcome.passes?.map((p) => [p.pass, p.ok, p.drafts])).toEqual([
+      ["logic", true, 1],
+      ["edges", true, 2],
+      ["state", true, 0],
+    ]);
+  });
+
+  it("keeps the drafts of the passes that answered when one fails, and marks the part degraded without a fallback call", async () => {
+    const llm = scripted((meta) => (meta.label === "part-0/state/turn1" ? thoughtUntilCap() : tool("submit_review", { findings: [FINDING] })));
+    const outcome = await runReviewPart(part, { ...partDeps(llm.complete), generation: passes({ concernPasses: ["logic", "state"] }) });
+    expect(llm.labels()).not.toContain("part-0/degraded");
+    expect(outcome).toMatchObject({ status: "degraded", path: "one_turn", fallbackCode: "length" });
+    expect(outcome.fallbackReason).toMatch(/state pass failed \(length\)/);
+    expect(outcome.findings).toHaveLength(1);
+    expect(outcome.warnings.some((w) => /^state pass failed: state\/turn1_length/.test(w))).toBe(true);
+  });
+
+  it("falls back to the single degraded call only when every pass failed", async () => {
+    const llm = scripted((meta) => (meta.label.endsWith("/turn1") ? thoughtUntilCap() : tool("submit_review", { findings: [FINDING] })));
+    const outcome = await runReviewPart(part, { ...partDeps(llm.complete), generation: passes({ concernPasses: ["logic", "edges"] }) });
+    expect(llm.labels().filter((l) => l === "part-0/degraded")).toHaveLength(1);
+    expect(outcome).toMatchObject({ status: "degraded", path: "degraded", findings: [expect.objectContaining({ title: FINDING.title })] });
+  });
+
+  it("allows several lookup rounds, then forces submit_review on the last turn of a non-thinking pass", async () => {
+    let n = 0;
+    const llm = scripted((meta) => {
+      if (meta.label.endsWith("/turn3")) return tool("submit_review", { findings: [FINDING] });
+      n++;
+      return reply({ toolCalls: [{ id: `lk${n}`, name: "read_file", arguments: JSON.stringify({ path: "src/tax.ts" }) }], finishReason: "tool_calls" });
+    });
+    const outcome = await runReviewPart(part, {
+      ...partDeps(llm.complete),
+      reasoningEffort: "none",
+      lookups: async (calls) => lookupRound(calls),
+      generation: passes({ lookupRounds: 2 }),
+    });
+    expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/logic/turn2", "part-0/logic/turn3"]);
+    expect(llm.call("part-0/logic/turn2")!.tools?.map((t) => t.name)).toContain("read_file");
+    const last = llm.call("part-0/logic/turn3")!;
+    expect(last.tools?.map((t) => t.name)).toEqual(["submit_review"]);
+    expect(last.toolChoice).toEqual({ name: "submit_review" });
+    expect(String(llm.call("part-0/logic/turn2")!.messages.at(-1)?.content)).toMatch(/1 round left/);
+    expect(outcome).toMatchObject({ status: "completed", path: "two_turn", lookupCalls: 2 });
+    expect(outcome.lookups).toHaveLength(2);
+    expect(outcome.passes).toEqual([{ pass: "logic", sample: 0, ok: true, rounds: 2, drafts: 1 }]);
+  });
+
+  it("runs the intent pass with the description and reordered samples of each concern pass", async () => {
+    const twoFiles: PartRunInput = {
+      ...part,
+      pr: { ...pr, description: "Rounds tax to cents." },
+      files: ["src/a.ts", "src/b.ts"],
+      diff: "### src/a.ts (modified, +1 -0)\n@@ -1 +1,2 @@\n 1 1 a\n   2 +a2\n### src/b.ts (modified, +1 -0)\n@@ -1 +1,2 @@\n 1 1 b\n   2 +b2\n",
+    };
+    const llm = scripted(() => tool("submit_review", { findings: [] }));
+    await runReviewPart(twoFiles, { ...partDeps(llm.complete), generation: passes({ samples: 2, intentPass: true }) });
+    expect(llm.labels().sort()).toEqual(["part-0/intent/turn1", "part-0/logic#1/turn1", "part-0/logic/turn1"]);
+    const diffOf = (label: string) => String(llm.call(label)!.messages[1]?.content).split("<diff>")[1]!;
+    expect(diffOf("part-0/logic/turn1").indexOf("src/a.ts")).toBeLessThan(diffOf("part-0/logic/turn1").indexOf("src/b.ts"));
+    expect(diffOf("part-0/logic#1/turn1").indexOf("src/b.ts")).toBeLessThan(diffOf("part-0/logic#1/turn1").indexOf("src/a.ts"));
+    expect(String(llm.call("part-0/intent/turn1")!.messages[1]?.content)).toContain("Rounds tax to cents.");
+    expect(String(llm.call("part-0/logic/turn1")!.messages[1]?.content)).not.toContain("Rounds tax to cents.");
   });
 });
 

@@ -28,6 +28,8 @@ export interface DraftFinding {
   quote?: string;
   source: FindingSource;
   partIndex?: number;
+  /** The generation pass of a part that drafted it (`logic`, `state`, `intent`, `ui#1`, …); trace and eval only. */
+  pass?: string;
 }
 
 /** PR facts every prompt carries. */

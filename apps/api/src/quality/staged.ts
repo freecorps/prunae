@@ -1,17 +1,26 @@
-import { chunkDiffFiles, decideVerification, DEFAULT_GATE_SETTINGS, diffFilePath, filterDiffFiles, formatGateSummary, parseUnifiedDiff, renderReviewPart, runEvidenceGates, type AbsenceClaim, type GateDraft } from "@freecorps/prunae-core";
+import { chunkDiffFiles, decideVerification, DEFAULT_GATE_SETTINGS, diffFilePath, filterDiffFiles, formatGateSummary, parseUnifiedDiff, presetValues, renderReviewPart, runEvidenceGates, type AbsenceClaim, type GateDraft } from "@freecorps/prunae-core";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../review/budget.ts";
 import { enclosingSymbolExcerpt, hunkExcerpt, isAddedLine, runVerification, surroundingExcerpt, VERIFY_LOOKUP_LIMITS, type VerifyItem } from "../review/critique.ts";
-import { missingPaths } from "../review/focus.ts";
+import { missingPaths, resolveGenerationSettings } from "../review/focus.ts";
 import { executeLookups, type LookupSource } from "../review/lookups.ts";
 import { buildPrMap, buildSecurityDigest } from "../review/prompts.ts";
 import { planPublication, type PublishFinding } from "../review/publish.ts";
 import { runReviewPart, runSidePass, type PartOutcome, type SidePassOutcome } from "../review/runner.ts";
 import type { DraftFinding } from "../review/types.ts";
 import { getReviewRuntime } from "../review/runtime.ts";
-import type { ArmRunner } from "./backtest.ts";
+import type { ArmFinding, ArmRunner } from "./backtest.ts";
 
 /** One fixture occupies one background slot. Never consult the live repository or expose labels to the model. */
-export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, progressNotes: notes = [] }) => {
+/** A draft as the offline eval records it (pre-critique, with the generation pass that wrote it). */
+function armDraft(d: Pick<DraftFinding, "path" | "line" | "endLine" | "severity" | "category" | "title" | "body" | "confidence" | "pass"> & { id: string }): ArmFinding {
+  return {
+    id: d.id, path: d.path, line: d.line, ...(d.endLine !== undefined ? { endLine: d.endLine } : {}),
+    severity: d.severity, category: d.category, title: d.title, body: d.body, confidence: d.confidence,
+    ...(d.pass !== undefined ? { pass: d.pass } : {}),
+  };
+}
+
+export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, progressNotes: notes = [], onDrafts, onGatedDrafts, draftsOnly }) => {
   const files = parseUnifiedDiff(fixture.diff);
   const { kept, skipped } = filterDiffFiles(files);
   const parts = kept.length ? chunkDiffFiles(kept, getReviewRuntime().chunk ?? {}) : [];
@@ -37,6 +46,8 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
   const now = runtime.now ?? Date.now;
   const budget = new BudgetTracker(planReviewBudget(now(), resolveBudgetSettings(runtime.budget)), now);
   const deps = { complete, budget, models: { review: config.model, degraded: config.model }, reasoningEffort: config.reasoning };
+  // The balanced profile's generation passes, unless the runtime (tests, the offline eval) overrides them.
+  const generation = resolveGenerationSettings(presetValues("balanced"), runtime.generation);
   const drafts: { draft: DraftFinding & { id: string } }[] = [];
   const collect = (outcome: PartOutcome | SidePassOutcome) => {
     for (const d of outcome.findings) drafts.push({ draft: { ...d, id: String(drafts.length) } });
@@ -61,7 +72,7 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
     }
     const outcome = await runReviewPart({
       pr, partIndex: part.index, totalParts: parts.length, files: paths, context, allowedPaths, diff: renderReviewPart(part),
-    }, { ...deps, lookups: calls => executeLookups(calls, { source, headSha: pr.headSha, priorityPaths }) });
+    }, { ...deps, generation, lookups: calls => executeLookups(calls, { source, headSha: pr.headSha, priorityPaths }) });
     if (outcome.status === "failed") throw new Error(`Incomplete replay at part ${part.index}`);
     notes.push(`part=${part.index} path=${outcome.path} lookups=${outcome.lookupCalls}`);
     collect(outcome);
@@ -74,6 +85,7 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
       collect(pass);
     }
   }
+  onDrafts?.(drafts.map(({ draft }) => armDraft(draft)));
   // Evidence gates, as in the live pipeline: between the collected drafts and critique, on the archived head subset
   // (a file outside the subset reads as unavailable, so its drafts stay unanchored rather than dropped).
   const gated = await runEvidenceGates({
@@ -112,6 +124,8 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
     });
   }
   notes.push(formatGateSummary(gated.summary));
+  onGatedDrafts?.(items.map(({ draft }) => armDraft(draft)));
+  if (draftsOnly) return { findings: [], notes };
   // The production verifier: one fresh investigation per draft, with lookups over the archived snapshot.
   // `critiqueReasoning` covers only the verification stage; parts and side passes keep `reasoning`.
   const verified = await runVerification(pr, items, {

@@ -1,50 +1,53 @@
 /**
  * Part runner and side-pass runners for the reviewing stage.
  *
- * A part costs at most two thinking calls, one repair call and one degraded call:
+ * A part runs several narrow generation passes in parallel (docs/ARCHITECTURE.md, "Generation passes"):
  *
  * ```text
- * Turn 1 (thinking, hedged): diff + Context Pack + lookup tools + submit_review
- *   ├─ submit_review read (tool call, DSML/native markup, JSON in the text) .... done (one_turn)
- *   ├─ lookups requested → executeLookups (parallel, deterministic)
- *   │    └─ Turn 2 (thinking, hedged): Turn 1 + tool results, submit_review only
- *   │         ├─ read ................................................... done (two_turn)
- *   │         └─ timeout / error / length / unreadable → degraded (with lookup results)
- *   ├─ answer present but not a readable call → ONE repair call (non-thinking, converts the answer)
- *   └─ timeout / error / length (output cap) / nothing usable → degraded
- * degraded (reasoningMode "none", submit_review only), exactly once:
+ * planPartPasses: concern passes (logic, state, contracts, edges, ui, claims; auto-picked per part) × samples
+ *                 + intent pass (PR description present) + fix-regression pass (incremental round, earlier findings)
+ * each pass (non-thinking by default, hedged):
+ *   turn k: diff + Context Pack + checklist + lookup tools + submit_review     (k ≤ lookup rounds)
+ *     ├─ submit_review read (tool call, DSML/native markup, JSON in the text) ......... pass done
+ *     ├─ lookups requested → executeLookups (parallel, deterministic) → turn k+1
+ *     │    (the last turn offers submit_review only)
+ *     ├─ answer present but not a readable call → ONE repair call (non-thinking, converts the answer)
+ *     └─ timeout / error / length / nothing usable → pass failed (the part is then `degraded`)
+ * drafts of all passes merged (one defect at one place kept once)
+ * every pass failed → degraded (reasoningMode "none", submit_review only), exactly once:
  *   ├─ read ........................................................... done (degraded)
  *   └─ fails ........................................................... part failed, its files unread
  * ```
  *
- * A failed turn is never re-run: the degraded call carries forward everything already gathered. `length` (the model
- * spent its output cap, usually on reasoning) is never read as "nothing to report": the degraded call is the
- * non-thinking retry. The only repeat is a provider *refusal* (`concurrency_limit`: nothing ran), retried after the
- * provider's reset while the turn's own deadline allows.
+ * A failed turn is never re-run. `length` (the model spent its output cap) is never read as "nothing to report".
+ * The only repeat is a provider *refusal* (`concurrency_limit`: nothing ran), retried after the provider's reset
+ * while the turn's own deadline allows.
  *
- * Side passes follow the same contract: one thinking call (plus a repair), then one fast non-thinking pass, and only
- * if that fails too is the stage left out.
+ * Side passes: one call (plus a repair), then one fast non-thinking pass, and only if that fails too is the stage
+ * left out.
  */
 import { isLlmError, redactSecrets } from "../llm/errors.ts";
 import type { LlmRequest, LlmResult } from "../llm/client.ts";
 import type { LlmMessage, LlmToolCall, LlmToolDefinition, ReasoningLevel, ReasoningMode } from "../llm/types.ts";
 import type { BudgetTracker } from "./budget.ts";
 import type { LookupEvidence, LookupResult, LookupRound } from "./lookups.ts";
+import { isDuplicateFinding, severityRank } from "@freecorps/prunae-core";
+import { DEFAULT_GENERATION_SETTINGS, planPartPasses, reorderDiff, type GenerationPassKind, type GenerationSettings, type PartPassPlan } from "./focus.ts";
 import {
   DEGRADED_SYSTEM_PROMPT,
   PART_SYSTEM_PROMPT,
   SECURITY_PASS_PROMPT,
   SYSTEM_PASS_PROMPT,
-  TURN_TWO_INSTRUCTION,
   buildDegradedUserMessage,
-  buildPartUserMessage,
+  buildPassUserMessage,
   buildSecurityPassUserMessage,
   buildSystemPassUserMessage,
+  lookupFollowUp,
   renderGatheredEvidence,
   type PartPromptInput,
 } from "./prompts.ts";
 import { REPAIR_MAX_OUTPUT_TOKENS, runStructured, type AttemptResult, type RecoverySource, type StructuredOutcome } from "../llm/structured.ts";
-import { LOOKUP_TOOLS, SUBMIT_REVIEW, SUBMIT_REVIEW_TOOL, isLookupTool, parseSubmissionPayloads, type ParsedSubmission } from "./tools.ts";
+import { LOOKUP_TOOLS, SUBMIT_REVIEW, SUBMIT_REVIEW_TOOL, parseSubmissionPayloads, type ParsedSubmission } from "./tools.ts";
 import type { DraftFinding, FindingSource, LlmCallTrace, PullRequestFacts, ReviewLlmStage } from "./types.ts";
 
 export interface LlmCallMeta {
@@ -90,11 +93,27 @@ export interface RunnerDeps {
 
 export interface PartRunDeps extends RunnerDeps {
   lookups: LookupFn;
+  /** Generation passes, lookup rounds and samples (default: the balanced profile). */
+  generation?: GenerationSettings;
 }
 
 export interface PartRunInput extends PartPromptInput {
   /** Paths a finding may anchor to (every reviewed file of the PR). */
   allowedPaths: ReadonlySet<string>;
+  /** Earlier rounds' findings and their replies, rendered (incremental rounds): enables the fix-regression pass. */
+  priorFindings?: string;
+}
+
+/** One generation pass of a part, as the trace records it. */
+export interface PartPassSummary {
+  pass: GenerationPassKind;
+  sample: number;
+  ok: boolean;
+  /** Lookup rounds used. */
+  rounds: number;
+  drafts: number;
+  /** Why the pass failed (`length`, `no_tool_call`, `timeout`, `budget`, …). */
+  code?: string;
 }
 
 export type PartPath = "reused" | "one_turn" | "two_turn" | "degraded" | "failed";
@@ -122,6 +141,8 @@ export interface PartOutcome {
   warnings: string[];
   calls: LlmCallTrace[];
   lookups: LookupEvidence[];
+  /** Each generation pass the part ran (absent for reused and failed-before-start parts). */
+  passes?: PartPassSummary[];
 }
 
 export type SidePassKind = "system_pass" | "security_pass";
@@ -311,65 +332,188 @@ async function repairCall(
 // Part
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Runs one review part to a final outcome. Never throws for model or lookup failures. */
+/** What one generation pass of a part produced. */
+interface PassResult {
+  plan: PartPassPlan;
+  ok: boolean;
+  submission?: ParsedSubmission;
+  /** Lookup rounds the pass used. */
+  rounds: number;
+  lookupCalls: number;
+  recoveredBy?: RecoverySource;
+  truncated?: boolean;
+  /** Short reason code when the pass failed. */
+  code?: string;
+  reason?: string;
+}
+
+/** `submit_review` as the part passes see it: the same schema, described for hypotheses rather than proof. */
+export const SUBMIT_HYPOTHESES_TOOL: LlmToolDefinition = {
+  ...SUBMIT_REVIEW_TOOL,
+  description:
+    "Report the defect hypotheses of this pass. Call it exactly once. Use an empty `findings` array only when nothing on your checklist applies to this code.",
+};
+
+function passLabel(partIndex: number, plan: PartPassPlan): string {
+  return `part-${partIndex}/${plan.kind}${plan.sample > 0 ? `#${plan.sample}` : ""}`;
+}
+
+/** Drafts of several passes, strongest first, with repeats of one defect at one place folded together. */
+export function mergePassDrafts(findings: readonly DraftFinding[]): DraftFinding[] {
+  const kept: DraftFinding[] = [];
+  const ranked = findings
+    .map((f, i) => ({ f, i }))
+    .sort((a, b) => severityRank(a.f.severity) - severityRank(b.f.severity) || b.f.confidence - a.f.confidence || a.i - b.i);
+  for (const { f } of ranked) {
+    const asGroupable = (d: DraftFinding) => ({ ...d, id: "" });
+    if (!kept.some((k) => isDuplicateFinding(asGroupable(k), asGroupable(f)))) kept.push(f);
+  }
+  return kept;
+}
+
+/**
+ * One generation pass: up to `lookupRounds` rounds of lookups, then `submit_review`. Every call runs on the part's
+ * clock (the parts deadline minus the degraded reserve). Never throws; a failed pass reports why.
+ */
+async function runPass(
+  input: PartRunInput,
+  deps: PartRunDeps,
+  plan: PartPassPlan,
+  settings: GenerationSettings,
+  shared: { calls: LlmCallTrace[]; evidence: LookupEvidence[]; gathered: LookupResult[] },
+): Promise<PassResult> {
+  const label = passLabel(input.partIndex, plan);
+  const parseOptions = { source: "review_part" as FindingSource, partIndex: input.partIndex, allowedPaths: input.allowedPaths };
+  const ctx: SubmitContext = { deps, calls: shared.calls, parse: (payloads) => parseSubmissionPayloads(payloads, parseOptions), repairUsed: false };
+  const reasoningMode: ReasoningMode = deps.reasoningEffort === "none" ? "none" : "thinking";
+  const messages: LlmMessage[] = [
+    { role: "system", content: PART_SYSTEM_PROMPT },
+    {
+      role: "user",
+      content: buildPassUserMessage(input, plan.kind, { diff: reorderDiff(input.diff, plan.sample), lookupRounds: settings.lookupRounds }),
+    },
+  ];
+  let lookupCalls = 0;
+  const failed = (round: number, code: string, reason: string): PassResult => ({ plan, ok: false, rounds: round, lookupCalls, code, reason });
+
+  for (let round = 0; ; round++) {
+    const canLookup = round < settings.lookupRounds;
+    const deadlineMs = deps.budget.thinkingTurnMs();
+    if (deadlineMs === null) return failed(round, "budget", `budget: no time for ${round === 0 ? "the pass" : `lookup round ${round + 1}`}`);
+    // The last turn may only report; without thinking it is forced to, which DeepSeek-style models need.
+    const spec: CallSpec = {
+      label: `${label}/turn${round + 1}`,
+      stage: "review_part",
+      model: deps.models.review,
+      reasoningMode,
+      ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
+      maxOutputTokens: round === 0 ? DEFAULT_TURN1_MAX_OUTPUT_TOKENS : DEFAULT_TURN2_MAX_OUTPUT_TOKENS,
+      messages: [...messages],
+      tools: canLookup ? [...LOOKUP_TOOLS, SUBMIT_HYPOTHESES_TOOL] : [SUBMIT_HYPOTHESES_TOOL],
+      toolChoice: !canLookup && reasoningMode === "none" ? { name: SUBMIT_REVIEW } : "auto",
+      deadlineMs,
+      hedgeAfterMs: deps.budget.plan.hedgeAfterMs,
+    };
+    const holder: { result?: LlmResult } = {};
+    const outcome = await runStructured<ParsedSubmission>({
+      tool: SUBMIT_HYPOTHESES_TOOL,
+      key: "findings",
+      parse: ctx.parse,
+      primary: async () => {
+        const result = await call(deps, spec);
+        shared.calls.push(result.trace);
+        if (result.ok) holder.result = result.result;
+        return attempt(result);
+      },
+      // A turn that asked for lookups is not a failed submission: only repair an answer with no tool call at all.
+      repair: (repairMessages, tool) =>
+        holder.result?.toolCalls.some((c) => c.name !== SUBMIT_REVIEW) ? Promise.resolve(null) : repairCall(ctx, spec, true, repairMessages, tool),
+    });
+    if (outcome.ok) {
+      const result: PassResult = { plan, ok: true, submission: outcome.value, rounds: round, lookupCalls };
+      if (outcome.source !== "tool_call") result.recoveredBy = outcome.source;
+      if (outcome.truncated) result.truncated = true;
+      return result;
+    }
+    // Reason format: `<pass>/turn<k>_<code>: <detail>`, e.g. `state/turn2_timeout: …`.
+    const tag = `${spec.label.replace(/^part-\d+\//, "")}_${outcome.code}`;
+    const turn = holder.result;
+    if (turn === undefined) return failed(round, outcome.code, `${tag}: ${outcome.error}`);
+    const requests = turn.toolCalls.filter((c) => c.name !== SUBMIT_REVIEW);
+    const submittedBadly = turn.toolCalls.some((c) => c.name === SUBMIT_REVIEW);
+    if (!canLookup || requests.length === 0 || submittedBadly) {
+      const why = outcome.code === "length" ? "the output cap was reached before a usable call" : outcome.error;
+      return failed(round, outcome.code, `${tag}: ${why}`);
+    }
+    lookupCalls += requests.length;
+    const lookups = await deps.lookups(requests);
+    shared.evidence.push(...lookups.results.map((r) => r.evidence));
+    shared.gathered.push(...lookups.results);
+    messages.push(
+      assistantTurn(turn, requests),
+      ...lookups.results.map((r): LlmMessage => {
+        const message: LlmMessage = { role: "tool", toolCallId: r.toolCallId, content: r.content };
+        if (r.isError) message.isError = true;
+        return message;
+      }),
+      { role: "user", content: lookupFollowUp(settings.lookupRounds - round - 1) },
+    );
+  }
+}
+
+/**
+ * Runs one review part to a final outcome. Never throws for model or lookup failures.
+ *
+ * The part's generation passes (`planPartPasses`: narrow concern passes, optional reordered samples, the intent pass
+ * and the fix-regression pass) run in parallel on the part's clock. Their drafts are merged; a duplicate of one
+ * defect at one place is kept once. Only when every pass fails does the part fall back to its single degraded call.
+ */
 export async function runReviewPart(input: PartRunInput, deps: PartRunDeps): Promise<PartOutcome> {
   const started = deps.budget.now();
   const calls: LlmCallTrace[] = [];
-  const warnings: string[] = [];
-  let lookupEvidence: LookupEvidence[] = [];
-  let gathered: LookupResult[] = [];
-  let lookupCalls = 0;
+  const shared = { calls, evidence: [] as LookupEvidence[], gathered: [] as LookupResult[] };
+  const settings = deps.generation ?? DEFAULT_GENERATION_SETTINGS;
   const parseOptions = { source: "review_part" as FindingSource, partIndex: input.partIndex, allowedPaths: input.allowedPaths };
   const ctx: SubmitContext = { deps, calls, parse: (payloads) => parseSubmissionPayloads(payloads, parseOptions), repairUsed: false };
+  const plans = planPartPasses(
+    { files: input.files, diff: input.diff, description: input.pr.description, hasPriorFindings: (input.priorFindings ?? "").trim() !== "", totalParts: input.totalParts },
+    settings,
+  );
+  let lookupCalls = 0;
 
-  const finish = (
+  const outcomeOf = (
     path: PartPath,
-    submission: ParsedSubmission | null,
-    extra: {
-      fallbackReason?: string;
-      fallbackCode?: string;
-      failureCode?: string;
-      error?: string;
-      recoveredBy?: RecoverySource;
-      /** The submission was cut off by the output cap and lost its last finding: the part counts as degraded. */
-      truncated?: boolean;
-    } = {},
+    status: PartOutcome["status"],
+    findings: DraftFinding[],
+    extra: { summary?: string; warnings?: string[]; fallbackReason?: string; fallbackCode?: string; failureCode?: string; error?: string; recoveredBy?: RecoverySource; passes?: PartPassSummary[] },
   ): PartOutcome => {
-    if (extra.truncated && path !== "degraded" && path !== "failed") {
-      extra.fallbackReason ??= "submission cut off by the output cap; its incomplete last finding was dropped";
-      extra.fallbackCode ??= "length";
-    }
     const outcome: PartOutcome = {
       partIndex: input.partIndex,
-      status: path === "failed" ? "failed" : path === "degraded" || extra.truncated ? "degraded" : "completed",
+      status,
       path,
       hedged: calls.some((c) => c.hedged),
-      degraded: path === "degraded" || extra.truncated === true || (path === "failed" && calls.some((c) => c.stage === "review_part_degraded")),
+      degraded: status === "degraded" || (status === "failed" && calls.some((c) => c.stage === "review_part_degraded")),
       lookupCalls,
-      findings: submission?.findings ?? [],
+      findings,
       durationMs: deps.budget.now() - started,
-      warnings: [...warnings, ...(submission?.warnings ?? [])],
+      warnings: extra.warnings ?? [],
       calls,
-      lookups: lookupEvidence,
+      lookups: shared.evidence,
     };
-    if (submission?.summary !== undefined) outcome.summary = submission.summary;
+    if (extra.summary !== undefined) outcome.summary = extra.summary;
     if (extra.fallbackReason !== undefined) outcome.fallbackReason = extra.fallbackReason;
     if (extra.fallbackCode !== undefined) outcome.fallbackCode = extra.fallbackCode;
     if (extra.failureCode !== undefined) outcome.failureCode = extra.failureCode;
     if (extra.recoveredBy !== undefined && extra.recoveredBy !== "tool_call") outcome.recoveredBy = extra.recoveredBy;
     if (extra.error !== undefined) outcome.error = extra.error;
+    if (extra.passes !== undefined) outcome.passes = extra.passes;
     return outcome;
   };
 
-  const degrade = async (code: string, reason: string): Promise<PartOutcome> => {
+  const degrade = async (code: string, reason: string, passes: PartPassSummary[]): Promise<PartOutcome> => {
     const deadlineMs = deps.budget.degradedCallMs();
     if (deadlineMs === null) {
-      return finish("failed", null, {
-        fallbackReason: reason,
-        fallbackCode: code,
-        failureCode: "budget",
-        error: `${reason}; no time left for the degraded call`,
-      });
+      return outcomeOf("failed", "failed", [], { fallbackReason: reason, fallbackCode: code, failureCode: "budget", error: `${reason}; no time left for the degraded call`, passes });
     }
     const outcome = await submitCall(
       ctx,
@@ -381,7 +525,7 @@ export async function runReviewPart(input: PartRunInput, deps: PartRunDeps): Pro
         maxOutputTokens: DEFAULT_DEGRADED_MAX_OUTPUT_TOKENS,
         messages: [
           { role: "system", content: DEGRADED_SYSTEM_PROMPT },
-          { role: "user", content: buildDegradedUserMessage(input, renderGatheredEvidence(gathered)) },
+          { role: "user", content: buildDegradedUserMessage(input, renderGatheredEvidence(shared.gathered)) },
         ],
         tools: [SUBMIT_REVIEW_TOOL],
         toolChoice: { name: SUBMIT_REVIEW },
@@ -391,107 +535,62 @@ export async function runReviewPart(input: PartRunInput, deps: PartRunDeps): Pro
     );
     if (!outcome.ok) {
       const failed = calls.at(-1)?.ok === false && calls.at(-1)?.label.endsWith("/degraded");
-      const error = failed
-        ? `${reason}; degraded call failed: ${outcome.error}`
-        : `${reason}; degraded call unparseable: ${outcome.error}`;
-      return finish("failed", null, { fallbackReason: reason, fallbackCode: code, failureCode: codeOf(outcome), error });
+      const error = failed ? `${reason}; degraded call failed: ${outcome.error}` : `${reason}; degraded call unparseable: ${outcome.error}`;
+      return outcomeOf("failed", "failed", [], { fallbackReason: reason, fallbackCode: code, failureCode: codeOf(outcome), error, passes });
     }
-    return finish("degraded", outcome.value, { fallbackReason: reason, fallbackCode: code, recoveredBy: outcome.source, truncated: outcome.truncated ?? false });
+    const cut = outcome.truncated ? "; the degraded call was cut off by the output cap and its incomplete last finding was dropped" : "";
+    return outcomeOf("degraded", "degraded", outcome.value.findings, {
+      ...(outcome.value.summary !== undefined ? { summary: outcome.value.summary } : {}),
+      warnings: outcome.value.warnings,
+      fallbackReason: `${reason}${cut}`,
+      fallbackCode: code,
+      recoveredBy: outcome.source,
+      passes,
+    });
   };
 
-  // Turn 1 ------------------------------------------------------------------------------------------------------
-  const turn1Ms = deps.budget.thinkingTurnMs();
-  if (turn1Ms === null) return degrade("budget", "budget: no time for a thinking turn");
+  const results = await Promise.all(plans.map((plan) => runPass(input, deps, plan, settings, shared)));
+  lookupCalls = results.reduce((n, r) => n + r.lookupCalls, 0);
+  const passes: PartPassSummary[] = results.map((r) => ({
+    pass: r.plan.kind,
+    sample: r.plan.sample,
+    ok: r.ok,
+    rounds: r.rounds,
+    drafts: r.submission?.findings.length ?? 0,
+    ...(r.code !== undefined ? { code: r.code } : {}),
+  }));
+  const succeeded = results.filter((r) => r.ok && r.submission);
+  const failedPasses = results.filter((r) => !r.ok);
+  if (succeeded.length === 0) {
+    const first = failedPasses[0];
+    const reason = failedPasses.map((r) => r.reason ?? r.code ?? "failed").join("; ") || "no generation pass planned";
+    return degrade(first?.code ?? "no_pass", reason, passes);
+  }
 
-  const messages: LlmMessage[] = [
-    { role: "system", content: PART_SYSTEM_PROMPT },
-    { role: "user", content: buildPartUserMessage(input) },
+  const warnings: string[] = [];
+  const drafts: DraftFinding[] = [];
+  for (const r of succeeded) {
+    const tag = passLabel(input.partIndex, r.plan).replace(/^part-\d+\//, "");
+    for (const w of r.submission!.warnings) warnings.push(`${tag}: ${w}`);
+    for (const f of r.submission!.findings) drafts.push({ ...f, pass: tag });
+  }
+  for (const r of failedPasses) warnings.push(`${passLabel(input.partIndex, r.plan).replace(/^part-\d+\//, "")} pass failed: ${r.reason ?? r.code}`);
+  const truncated = succeeded.filter((r) => r.truncated);
+  // A failed or cut-off pass leaves its concern unreviewed: the part completed, but not fully.
+  const incomplete = failedPasses.length > 0 || truncated.length > 0;
+  const reasons = [
+    ...failedPasses.map((r) => `${r.plan.kind} pass failed (${r.code ?? "error"})`),
+    ...truncated.map((r) => `${r.plan.kind} pass cut off by the output cap; its incomplete last finding was dropped`),
   ];
-  const reviewReasoningMode: ReasoningMode = deps.reasoningEffort === "none" ? "none" : "thinking";
-  const turn1Spec: CallSpec = {
-    label: `part-${input.partIndex}/turn1`,
-    stage: "review_part",
-    model: deps.models.review,
-    reasoningMode: reviewReasoningMode,
-    ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
-    maxOutputTokens: DEFAULT_TURN1_MAX_OUTPUT_TOKENS,
-    messages,
-    tools: [...LOOKUP_TOOLS, SUBMIT_REVIEW_TOOL],
-    toolChoice: "auto",
-    deadlineMs: turn1Ms,
-    hedgeAfterMs: deps.budget.plan.hedgeAfterMs,
-  };
-  const turn1Holder: { result?: LlmResult } = {};
-  const first = await runStructured<ParsedSubmission>({
-    tool: SUBMIT_REVIEW_TOOL,
-    key: "findings",
-    parse: ctx.parse,
-    primary: async () => {
-      const outcome = await call(deps, turn1Spec);
-      calls.push(outcome.trace);
-      if (outcome.ok) turn1Holder.result = outcome.result;
-      return attempt(outcome);
-    },
-    // A turn that asked for lookups is not a failed submission: only repair an answer with no tool call at all.
-    repair: (repairMessages, tool) =>
-      turn1Holder.result?.toolCalls.some((c) => c.name !== SUBMIT_REVIEW)
-        ? Promise.resolve(null)
-        : repairCall(ctx, turn1Spec, true, repairMessages, tool),
+  const summary = succeeded.find((r) => r.submission!.summary !== undefined)?.submission!.summary;
+  const recovered = succeeded.find((r) => r.recoveredBy !== undefined)?.recoveredBy;
+  return outcomeOf(lookupCalls > 0 ? "two_turn" : "one_turn", incomplete ? "degraded" : "completed", mergePassDrafts(drafts), {
+    ...(summary !== undefined ? { summary } : {}),
+    warnings,
+    ...(incomplete ? { fallbackReason: reasons.join("; "), fallbackCode: failedPasses[0]?.code ?? "length" } : {}),
+    ...(recovered !== undefined ? { recoveredBy: recovered } : {}),
+    passes,
   });
-  if (first.ok) {
-    const lookupsAsked = turn1Holder.result?.toolCalls.some((c) => isLookupTool(c.name)) ?? false;
-    if (lookupsAsked && first.source !== "repair") warnings.push("turn 1 submitted and requested lookups; lookups ignored");
-    return finish("one_turn", first.value, { recoveredBy: first.source, truncated: first.truncated ?? false });
-  }
-  const turn1 = turn1Holder.result;
-  if (turn1 === undefined) return degrade(first.code, `turn1_${first.code}`);
-  const submittedBadly = turn1.toolCalls.some((c) => c.name === SUBMIT_REVIEW);
-  const lookupRequests = turn1.toolCalls.filter((c) => c.name !== SUBMIT_REVIEW);
-  if (lookupRequests.length === 0 || submittedBadly) {
-    if (first.code === "length") return degrade("length", "turn1_length: the output cap was reached before a tool call");
-    if (first.code === "no_tool_call") return degrade("no_tool_call", `turn1_empty: no tool call (${first.error})`);
-    return degrade(first.code, `turn1_${first.code}: ${first.error}`);
-  }
-
-  // Lookups ------------------------------------------------------------------------------------------------------
-  lookupCalls = lookupRequests.length;
-  const round = await deps.lookups(lookupRequests);
-  lookupEvidence = round.results.map((r) => r.evidence);
-  gathered = round.results;
-
-  // Turn 2 ------------------------------------------------------------------------------------------------------
-  const turn2Ms = deps.budget.thinkingTurnMs();
-  if (turn2Ms === null) return degrade("budget", "budget: no time for turn 2");
-  const turn2Messages: LlmMessage[] = [
-    ...messages,
-    assistantTurn(turn1, lookupRequests),
-    ...round.results.map((r): LlmMessage => {
-      const message: LlmMessage = { role: "tool", toolCallId: r.toolCallId, content: r.content };
-      if (r.isError) message.isError = true;
-      return message;
-    }),
-    { role: "user", content: TURN_TWO_INSTRUCTION },
-  ];
-  const final = await submitCall(
-    ctx,
-    {
-      label: `part-${input.partIndex}/turn2`,
-      stage: "review_part",
-      model: deps.models.review,
-      reasoningMode: reviewReasoningMode,
-      ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
-      maxOutputTokens: DEFAULT_TURN2_MAX_OUTPUT_TOKENS,
-      messages: turn2Messages,
-      tools: [SUBMIT_REVIEW_TOOL],
-      toolChoice: "auto",
-      deadlineMs: turn2Ms,
-      hedgeAfterMs: deps.budget.plan.hedgeAfterMs,
-    },
-    true,
-  );
-  if (final.ok) return finish("two_turn", final.value, { recoveredBy: final.source, truncated: final.truncated ?? false });
-  if (final.code === "no_tool_call") return degrade("no_tool_call", `turn2_empty: no submit_review call (${final.error})`);
-  return degrade(final.code, final.code === "length" ? `turn2_length: ${final.error}` : `turn2_${final.code}: ${final.error}`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
