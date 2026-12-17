@@ -5,6 +5,7 @@ import type { Id } from "./_generated/dataModel";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import type { AutofixRequestResult } from "./autofix";
 import type { ChatHandleResult } from "./chat";
+import type { ThreadSyncResult } from "./findings";
 import type { WebhookEnqueueSkipReason } from "./reviews";
 import type { RecordPreviewResult } from "./visual";
 import { getGitHubAppAuth, GitHubAuthError } from "../src/github/auth.ts";
@@ -172,7 +173,8 @@ export type WebhookDispatch =
   | { kind: "pull_request_closed"; orgShardKey: string; prNumber: number; canceled: number }
   | ({ kind: "visual"; orgShardKey: string; headSha: string; previewUrl: string } & RecordPreviewResult)
   | ({ kind: "autofix"; orgShardKey: string; prNumber: number; mode: "suggestion" | "branch" } & AutofixRequestResult)
-  | ({ kind: "chat"; seam: "chat:handleComment"; request: ChatCommentRequest } & ChatHandleResult);
+  | ({ kind: "chat"; seam: "chat:handleComment"; request: ChatCommentRequest } & ChatHandleResult)
+  | ({ kind: "review_thread"; orgShardKey: string; prNumber: number; resolved: boolean } & ThreadSyncResult);
 
 /**
  * A comment that addresses Prunae: an `@prunae` mention that is not `review`, or a reply in a thread rooted at a
@@ -524,6 +526,38 @@ async function onComment(
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// pull_request_review_thread (a maintainer resolved or reopened a review thread)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Resolving a thread on GitHub closes the Prunae findings posted as its comments, so later rounds stop carrying
+ * them as "still open" and the check run stops failing on them. Unresolving reopens what this sync closed.
+ * Subscribe the GitHub App to **Pull request review thread** events.
+ */
+async function onReviewThread(ctx: ActionCtx, action: string, payload: Json): Promise<WebhookDispatch> {
+  if (action !== "resolved" && action !== "unresolved") return { kind: "ignored", reason: `unhandled_action:${action}` };
+  const repo = repoContext(payload);
+  const prNumber = num(obj(payload.pull_request), "number");
+  const comments = obj(payload.thread)?.comments;
+  if (!repo || prNumber === null || !Array.isArray(comments)) return { kind: "ignored", reason: "malformed_payload" };
+  const commentIds = comments.flatMap((c) => {
+    const id = num(obj(c), "id");
+    return id === null ? [] : [id];
+  });
+  if (commentIds.length === 0) return { kind: "ignored", reason: "no_comments" };
+  const route = await resolveRoute(ctx, repo);
+  if (!route) return { kind: "ignored", reason: "unknown_repository" };
+  if (route.suspended) return { kind: "ignored", reason: "installation_suspended" };
+  const result = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.findings.syncThreadResolution, {
+    githubRepoId: repo.githubRepoId,
+    prNumber,
+    commentIds: commentIds.slice(0, 200),
+    resolved: action === "resolved",
+  });
+  return { kind: "review_thread", orgShardKey: route.orgShardKey, prNumber, resolved: action === "resolved", ...result };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // deployment_status (visual PR review on preview deployments)
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -592,6 +626,8 @@ async function dispatch(ctx: ActionCtx, event: string, action: string, payload: 
     case "issue_comment":
     case "pull_request_review_comment":
       return onComment(ctx, event, action, payload);
+    case "pull_request_review_thread":
+      return onReviewThread(ctx, action, payload);
     default:
       return { kind: "ignored", reason: `unhandled_event:${event}` };
   }

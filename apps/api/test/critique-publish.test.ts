@@ -565,7 +565,8 @@ describe("critique → publish workflow", () => {
     const byTitle = (title: string) => findings.find((f: any) => f.title === title);
     // Self-critique: graded rows; dismissed and low-confidence unverified drafts dropped.
     expect(byTitle(F.unusedImport.title)).toMatchObject({ status: "dismissed", critiqueGrade: "dismissed" });
-    expect(byTitle(F.unverified.title)).toMatchObject({ status: "dismissed", critiqueGrade: "unverified" });
+    // Speculation with no concrete failure never reaches the critic: the hedging gate drops it first.
+    expect(byTitle(F.unverified.title)).toMatchObject({ status: "dismissed", gateOutcome: "hedging" });
     expect(byTitle(F.unusedImport.title)).not.toHaveProperty("githubCommentId");
     // Dedupe: the whole-PR pass repeated the part's finding; it folds into the stronger one.
     expect(byTitle(F.duplicate.title)).toMatchObject({ status: "dismissed", critiqueGrade: "proven", groupKey: byTitle(F.high.title).groupKey });
@@ -619,7 +620,7 @@ describe("critique → publish workflow", () => {
 
     // Self-critique saw the hunk, the head-side file and the Turn 1 lookup results; usage recorded under `critique`.
     const critiqueCalls = llm.of("critique");
-    expect(critiqueCalls).toHaveLength(2); // 8 drafts, batches of 6
+    expect(critiqueCalls).toHaveLength(2); // 7 drafts after the evidence gates, batches of 6
     const billingBatch = critiqueCalls.find((c) => c.user.includes("Tax is added to totals"))!;
     expect(billingBatch.tools).toEqual(["submit_grades"]);
     expect(billingBatch.user).toContain('<lookup_results id="L1">');
@@ -632,7 +633,7 @@ describe("critique → publish workflow", () => {
 
     // Traces: critique decisions and the publication, redacted.
     const critiqueTrace = await r2Json(`traces/critique-publish/${reviewId}/critique.json`);
-    expect(critiqueTrace.decisions).toHaveLength(8);
+    expect(critiqueTrace.decisions).toHaveLength(7);
     expect(critiqueTrace.outcome.batches.map((b: any) => b.status)).toEqual(["graded", "graded"]);
     const publishTrace = await r2Json(`traces/critique-publish/${reviewId}/publish.json`);
     expect(publishTrace).toMatchObject({ event: "REQUEST_CHANGES", githubReviewId: 777, counts: { inline: 2, overflow: 1, unanchored: 1, posted: 5 } });

@@ -43,6 +43,18 @@ const vFindingStatus = v.union(
 
 const vFindingFeedback = v.union(v.literal("helpful"), v.literal("dismiss"));
 
+/** Evidence-gate outcome of a draft finding (`@freecorps/prunae-core` `GATE_OUTCOMES`). */
+const vGateOutcome = v.union(
+  v.literal("passed"),
+  v.literal("reanchored"),
+  v.literal("unanchored"),
+  v.literal("quote_not_found"),
+  v.literal("unchanged_code"),
+  v.literal("hedging"),
+  v.literal("previously_rejected"),
+  v.literal("absence_refuted"),
+);
+
 /** Outcome of a whole-fix thread verification (`src/threads/evidence.ts`). */
 const vFixVerdict = v.union(v.literal("fixed"), v.literal("still_open"), v.literal("unverifiable"));
 
@@ -290,9 +302,38 @@ export default defineSchema({
       /** Latest whole-fix verification of a reply in the finding's thread. */
       verification: v.optional(vFixVerdict),
       resolvedAt: v.optional(v.number()),
+      /** `github_thread`: a maintainer resolved the review thread on GitHub (unresolving reopens the finding). */
+      resolvedVia: v.optional(v.literal("github_thread")),
+      /** Verbatim head-side code the reviewer quoted (`submit_review` `quote`), clipped. */
+      quote: v.optional(v.string()),
+      /** Enclosing declaration at the anchor (`Class.method`), from the evidence gates. */
+      symbol: v.optional(v.string()),
+      /** Evidence-gate outcome (`src/review/gates`): kept (`passed`, `reanchored`, `unanchored`) or the drop reason. */
+      gateOutcome: v.optional(vGateOutcome),
+      /** Why: the evidence behind a drop, the re-anchoring, or why the draft is unanchored. */
+      gateDetail: v.optional(v.string()),
     })
       .index("by_review", ["reviewId"])
       .index("by_repo_pr", ["repoId", "prNumber"]),
+
+    /**
+     * Fingerprints of findings a maintainer rejected (dismissal, `-1`, `@prunae ignore`, a disputing reply). The
+     * evidence gates drop drafts that repeat one (`@freecorps/prunae-core` `matchRejected`).
+     */
+    rejectedFindings: defineTable({
+      repoId: v.id("repositories"),
+      prNumber: v.number(),
+      findingId: v.id("findings"),
+      path: v.string(),
+      symbol: v.string(),
+      category: v.string(),
+      tokens: v.array(v.string()),
+      title: v.string(),
+      source: v.union(v.literal("dismissal"), v.literal("dispute")),
+      createdAt: v.number(),
+    })
+      .index("by_repo", ["repoId", "createdAt"])
+      .index("by_finding", ["findingId"]),
 
     learnedRules: defineTable({
       repoId: v.optional(v.id("repositories")),

@@ -24,6 +24,8 @@ export interface DraftFinding {
   /** What the model says proves the finding (quoted code, lookup results it relied on). */
   rule?: string;
   evidence?: string;
+  /** Verbatim head-side code the finding is about; the evidence gates re-anchor `line` to it. */
+  quote?: string;
   source: FindingSource;
   partIndex?: number;
 }

@@ -41,6 +41,11 @@ export type ReasoningEffortSetting = (typeof REASONING_SETTINGS)[number];
 export const NIT_MODES = ["off", "summary", "inline"] as const;
 export type NitMode = (typeof NIT_MODES)[number];
 
+/** Quote gate: drop findings whose quote is not in the file, keep them unanchored, or skip quote checks. */
+export const QUOTE_GATE_MODES = ["required", "prefer", "off"] as const;
+/** Rejected-finding memory scope. */
+export const REJECTED_MEMORY_MODES = ["same_pr", "repo", "off"] as const;
+
 /** Which `.prunae.yaml` `review:` keys the org lets a repository change: everything, or behaviour only. */
 export const REPO_FILE_OVERRIDES = ["all", "behavior"] as const;
 export type RepoFileOverrides = (typeof REPO_FILE_OVERRIDES)[number];
@@ -215,6 +220,32 @@ export const REVIEW_SETTINGS = [
     kind: { type: "ratio" },
     default: 0.85,
     presets: { quiet: 0.9, thorough: 0.75 },
+  },
+  {
+    key: "gates.quote",
+    label: "Quote gate",
+    description:
+      "Each finding quotes the code it is about and is re-anchored to it. required: a quote found nowhere in the file drops the finding; prefer: it is kept, marked unanchored; off: no quote checks.",
+    group: "verify",
+    kind: { type: "enum", options: QUOTE_GATE_MODES },
+    default: "required",
+  },
+  {
+    key: "gates.hedging",
+    label: "Hedging gate",
+    description: "Drop findings that only ask to verify, consider or document something without stating a concrete failure.",
+    group: "verify",
+    kind: { type: "boolean" },
+    default: true,
+  },
+  {
+    key: "gates.rejected_memory",
+    label: "Rejected-finding memory",
+    description:
+      "Drop drafts that repeat a finding a maintainer rejected. same_pr: rejections in this PR only; repo: also near-identical ones from other PRs (never security or data-loss); off.",
+    group: "verify",
+    kind: { type: "enum", options: REJECTED_MEMORY_MODES },
+    default: "repo",
   },
   {
     key: "passes.system",
@@ -693,6 +724,9 @@ export function formatProfileLine(profile: ReviewProfile): string {
   if (!v["passes.system"]) parts.push("whole-PR pass off");
   if (!v["passes.security"]) parts.push("security pass off");
   if (!v.incremental) parts.push("incremental off");
+  if (v["gates.quote"] !== "required") parts.push(`quote gate ${v["gates.quote"]}`);
+  if (!v["gates.hedging"]) parts.push("hedging gate off");
+  if (v["gates.rejected_memory"] !== "repo") parts.push(`rejected memory ${v["gates.rejected_memory"].replace(/_/g, " ")}`);
   if (v["paths.ignore"].length > 0) parts.push(`${v["paths.ignore"].length} ignored glob${v["paths.ignore"].length === 1 ? "" : "s"}`);
   return parts.join(" · ");
 }

@@ -34,7 +34,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { applyFindingFeedback } from "./findings";
+import { applyFindingFeedback, rememberRejection } from "./findings";
 import { enqueueLaneAction, estimateCallCost, LLM_PRIORITY, resolveApiKey } from "./llm";
 import { ensureInstalledRepository } from "./repos";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
@@ -535,6 +535,9 @@ export const recordVerification = internalMutation({
     const finding = ctx.db.get(findingId);
     if (!finding) return { resolved: false };
     const resolve = verdict === "fixed" && (finding.status === "posted" || finding.status === "draft");
+    // A maintainer disputing the finding is a rejection even when the code cannot prove them right: later rounds
+    // must not raise it again (the evidence gates' rejected-finding memory).
+    if (dispute) rememberRejection(ctx, finding, "dispute");
     if (dispute && resolve) {
       applyFindingFeedback(ctx, finding, "dismiss", { ...dispute, source: "github" });
       ctx.db.patch(findingId, { verification: verdict });

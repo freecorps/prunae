@@ -15,6 +15,8 @@ const EVIDENCE_RULES = `Ground rules:
 - Report a defect only when the code in front of you proves it. Quote the exact line(s) in \`evidence\`; if you relied on a lookup, quote what it returned.
 - No speculation ("might", "could potentially", "consider"), no style or naming preferences, no requests for tests or docs, no praise, no restating what the diff does.
 - Anchor every finding to a head-side line number taken from the diff (the right-hand number of each diff line, or a "+" line). Use \`endLine\` only for a contiguous range.
+- \`quote\`: copy the head-side code line(s) the finding is about exactly as they appear in the file, without the diff's line numbers or +/- markers. The finding is placed where the quote occurs; a quote that occurs nowhere discards the finding.
+- Before claiming that a file, symbol, export or import is missing, look it up. Such claims are checked against the head revision and discarded when the thing exists.
 - One finding per root cause. If the same mistake repeats, report the first occurrence and mention the others in \`body\`.
 - \`title\`: lead with a concrete action and the failure it prevents. Keep it under 80 characters.
 - \`body\`: give one reproducible trigger and its observable effect in at most two sentences (45 words). Name the relevant symbol. Do not repeat the title or include badges, headings or code fences.

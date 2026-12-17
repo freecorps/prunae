@@ -28,7 +28,7 @@ operations:
 - **Epic 1 — GitHub App Integration & Webhook Routing**
   - WebCrypto RS256 GitHub App JWT + cached installation access tokens
   - Signed webhook ingestion (`installation`, `installation_repositories`, `pull_request`, `issue_comment`,
-    `pull_request_review_comment`) with delivery deduplication and `global:main` → `org:<key>` routing
+    `pull_request_review_comment`, `pull_request_review_thread`) with delivery deduplication and `global:main` → `org:<key>` routing
   - GitHub REST/GraphQL client for diffs, file contents, trees, review submission, inline comments, thread resolution,
     check runs, and reactions
 - **Epic 2 — Pure-TS Diff Engine & Context Pack**

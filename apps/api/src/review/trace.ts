@@ -9,10 +9,12 @@
  * traces/<org>/<reviewId>/passes/<kind>/input.json     PR map / security digest
  * traces/<org>/<reviewId>/passes/<kind>/trace.json     side-pass calls and outcome
  * traces/<org>/<reviewId>/trace.json                   the whole stage trace (r2TraceKey)
+ * traces/<org>/<reviewId>/gates.json                   evidence-gate outcome of every draft
  * ```
  *
  * Everything is redacted before it is written: credentials never reach R2 even when a model echoes one back.
  */
+import type { GateSummary } from "@freecorps/prunae-core";
 import { redactSecrets as redactGitHub } from "../github/client.ts";
 import { redactSecrets as redactLlm } from "../llm/errors.ts";
 
@@ -129,6 +131,8 @@ export interface ReviewDiagnostics {
   fallbacks?: StageFallbacks;
   /** Deterministic secret-scanner hits drafted before any LLM call. */
   secretsDetected?: number;
+  /** Evidence gates between drafting and critique: drafts checked, dropped per reason, re-anchored, unanchored. */
+  gates?: GateSummary & { threadsResolved?: number; notices?: string[] };
 }
 
 /**

@@ -84,11 +84,21 @@ Costs & Models (or on the repository) only.
 | `comments.nits` | `off` \| `summary` \| `inline` | `summary` | `low` and `info` findings: `off` drops them (recorded as dismissed), `summary` lists them in the summary, `inline` treats them like any other finding (still subject to `min_severity`). |
 | `verify.min_confidence` | number 0–1 | `0.5` | Confidence a draft graded `likely` needs to be kept. `proven` drafts are always kept; `dismissed` never. |
 | `verify.unverified_min_confidence` | number 0–1 | `0.85` | Confidence a draft graded `unverified` needs to be kept. |
+| `gates.quote` | `required` \| `prefer` \| `off` | `required` | Quote gate. Each finding quotes the head-side code it is about and is re-anchored to where that quote occurs. `required`: a quote found nowhere in the file drops the finding (`quote_not_found`), and a quoted range outside the change (± 3 lines) drops it too (`unchanged_code`, except security findings). `prefer`: a quote that is not found keeps the finding, marked unanchored. `off`: no quote or change checks. Findings without a quote are always kept, marked unanchored. |
+| `gates.hedging` | boolean | `true` | Drops findings that only ask to verify, confirm, consider, document or test something, speculate ("might", "could potentially") or ask a question, when no clause states a concrete failure (`hedging`). Security findings are exempt. English and Portuguese. |
+| `gates.rejected_memory` | `same_pr` \| `repo` \| `off` | `repo` | Drops drafts that repeat a finding a maintainer rejected (dismissed, `-1`, `@prunae ignore`, a disputing reply): `same_pr` within the PR; `repo` also near-identical ones (same file, enclosing symbol and category, title tokens ≥ 0.8 Jaccard) from other PRs, never for `security` or `data-loss` (`previously_rejected`). |
 | `passes.system` | boolean | `true` | Whole-PR cross-file pass (runs when the PR has two or more parts). |
 | `passes.security` | boolean | `true` | Dedicated security pass (runs when the PR has two or more parts). |
 | `paths.ignore` | list of globs | `[]` | Extra exclusions on top of the built-in lockfile, generated, vendored, minified and binary rules. Adds up across layers. Excluded files are counted in the summary and listed in the trace. |
 | `incremental` | boolean | `true` | On a push after a completed review, review only the commits since the last reviewed head. `false` reviews the full PR diff every time. |
 | `instructions` | text, up to 4000 characters | empty | Free text added to the repository instructions (`AGENTS.md`, `REVIEW.md`) of every part and side pass. Adds up across layers. |
+
+The evidence gates run between drafting and self-critique, without a model (see ARCHITECTURE.md, Evidence Gates).
+Absence claims ("`x` does not exist / is not exported / is not imported", a missing module or file) are always
+checked against the head revision and dropped when the thing exists (`absence_refuted`). The review diagnostics
+show one line of counts, for example `evidence gates: 7 checked, 3 dropped (2 quote not found, 1 hedging), 1
+re-anchored`. Each finding row keeps its gate outcome and detail, and `traces/<org>/<reviewId>/gates.json` keeps all
+of them, so gate precision can be measured.
 
 `models.review`, `models.verify` and `models.mechanical` also accept a model id directly (`models: { review: gpt-5.2 }`).
 
@@ -133,6 +143,9 @@ review:
     nits: "off"            # quote it, or write `off` (YAML reads a bare off as false; both mean off)
   verify:
     min_confidence: 0.7
+  gates:
+    quote: prefer          # keep findings whose quote is not found, marked unanchored
+    rejected_memory: same_pr
   passes:
     security: true
   paths:
