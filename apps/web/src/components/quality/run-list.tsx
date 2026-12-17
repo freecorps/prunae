@@ -35,7 +35,7 @@ export function BacktestStatusChip({ run }: { run: Pick<BacktestRun, "status" | 
         STATUS_LABEL[run.status]
       )}
       {live ? (
-        <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
           {run.progress.done}/{run.progress.total}
         </span>
       ) : null}
@@ -71,7 +71,7 @@ export function RunList({ runs, selectedId, onSelect, now }: RunListProps) {
     <ul
       ref={listRef}
       aria-label="Backtest runs"
-      className="m-0 flex list-none flex-col gap-1 p-0"
+      className="m-0 flex list-none flex-col divide-y divide-border overflow-hidden rounded-xl border border-border bg-card p-0 self-start"
       onKeyDown={onKeyDown}
     >
       {runs.map((run) => {
@@ -87,8 +87,8 @@ export function RunList({ runs, selectedId, onSelect, now }: RunListProps) {
               tabIndex={selected || (selectedId === null && run === runs[0]) ? 0 : -1}
               onClick={() => onSelect(run.id)}
               className={cn(
-                "pressable flex w-full flex-col gap-1 rounded-lg border px-3 py-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/50",
-                selected ? "border-border bg-card" : "border-transparent hover:bg-accent/50",
+                "flex w-full flex-col gap-1 px-3 py-2.5 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+                selected ? "bg-accent/60 shadow-[inset_2px_0_0_var(--ember)]" : "hover:bg-accent/40",
               )}
             >
               <span className="flex w-full items-center gap-2">

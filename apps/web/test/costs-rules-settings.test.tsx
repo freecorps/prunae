@@ -157,7 +157,8 @@ describe("costs & models: allowance and spend", () => {
   it("breaks spend down by review stage and by model", async () => {
     openView("costs");
     const section = await screen.findByRole("region", { name: "Spend breakdown" });
-    expect(section.textContent).toContain("Last 7 days · $156.80 · 86.2 cr · 2,351 calls");
+    expect(section.textContent).toContain("$156.80");
+    expect(section.textContent).toContain("Last 7 days · 86.2 cr · 2,351 calls");
 
     const byStage = within(section).getByRole("table", { name: "Spend by stage table" });
     const stageRows = within(byStage)

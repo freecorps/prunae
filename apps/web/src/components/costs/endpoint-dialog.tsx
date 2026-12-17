@@ -1,8 +1,10 @@
-import { KeyRound, LoaderCircle } from "lucide-react";
+import { CalendarDays, KeyRound, LoaderCircle } from "lucide-react";
 import { motion } from "motion/react";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Calendar } from "@/components/ui/calendar";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Dialog,
   DialogContent,
@@ -280,7 +282,7 @@ export function EndpointDialog({ open, onOpenChange, endpoint, onSubmit }: Endpo
                             />
                           ) : null}
                           <span className="relative text-[12.5px] font-medium">{plan.label}</span>
-                          <span className="relative font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                          <span className="relative font-mono text-[11px] text-muted-foreground tabular-nums">
                             {plan.concurrency} slots
                           </span>
                         </ChoiceCard>
@@ -289,14 +291,11 @@ export function EndpointDialog({ open, onOpenChange, endpoint, onSubmit }: Endpo
                   </div>
                 </fieldset>
                 <FormField id={`${id}-start`} label="Plan started" error={errors.planStartedAt}>
-                  <Input
+                  <PlanStartPicker
                     id={`${id}-start`}
-                    data-field="planStartedAt"
-                    type="date"
                     value={draft.planStartedAt}
-                    onChange={(e) => update({ planStartedAt: e.target.value })}
-                    aria-invalid={errors.planStartedAt ? true : undefined}
-                    className="h-9 font-mono text-[12.5px] tabular-nums"
+                    invalid={Boolean(errors.planStartedAt)}
+                    onChange={(value) => update({ planStartedAt: value })}
                   />
                 </FormField>
               </div>
@@ -496,5 +495,68 @@ function ChoiceCard({
       <input type="radio" name={name} checked={checked} onChange={onSelect} aria-label={label} className="sr-only" />
       {children}
     </label>
+  );
+}
+
+/** `YYYY-MM-DD` (UTC day) ↔ a local `Date` at that calendar day, so the picker never shifts a day across zones. */
+function parseDay(value: string): Date | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return undefined;
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+}
+
+function formatDay(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+const DAY_LABEL = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+/** Plan start day: a button showing the chosen day that opens a calendar (no native date input chrome). */
+function PlanStartPicker({
+  id,
+  value,
+  invalid,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  invalid: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [today] = useState(() => new Date());
+  const selected = parseDay(value);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          id={id}
+          type="button"
+          variant="outline"
+          data-field="planStartedAt"
+          aria-invalid={invalid ? true : undefined}
+          className={cn(
+            "h-9 w-full justify-start gap-2 px-3 text-[13px] font-normal",
+            !selected && "text-muted-foreground",
+          )}
+        >
+          <CalendarDays className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          {selected ? DAY_LABEL.format(selected) : "Pick a day"}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-auto p-0" align="start">
+        <Calendar
+          mode="single"
+          selected={selected}
+          defaultMonth={selected}
+          disabled={{ after: today }}
+          onSelect={(date) => {
+            onChange(date ? formatDay(date) : "");
+            setOpen(false);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
   );
 }

@@ -9,7 +9,7 @@ import { useTheme } from "@/lib/theme-context";
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { GITHUB_APP_INSTALL_URL, VIEWS } from "@/lib/views";
 import { cn } from "@/lib/utils";
-import { ViewHeader } from "./placeholder-view";
+import { PageHeader } from "@/components/common/page-header";
 
 /* -------------------------------------------------------------------------------------------------------------------
  * Workspace defaults (kept per org in this browser until the API stores org settings)
@@ -116,7 +116,7 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
 
   return (
     <div className="space-y-6">
-      <ViewHeader
+      <PageHeader
         title="Settings"
         description={`${activeOrg?.name ?? "Workspace"} · GitHub App, review defaults and appearance.`}
       />
@@ -154,12 +154,10 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
 
           <Card
             title="Review defaults"
-            aside={<span className="text-[11px] text-muted-foreground">Saved in this browser</span>}
+            description="Set the review time budget for each project in Repositories."
+            aside={<span className="font-mono text-[11px] text-muted-foreground">Saved in this browser</span>}
           >
-            <p className="border-b border-border pb-3 text-[12px] text-muted-foreground">
-              Set the review time budget for each project in Repositories.
-            </p>
-            <ul className="m-0 list-none divide-y divide-border p-0">
+            <ul className="m-0 -mb-1 list-none divide-y divide-border border-t border-border p-0">
               {TOGGLES.map((toggle) => (
                 <li key={toggle.key} className="flex items-center justify-between gap-4 py-3 last:pb-0">
                   <div className="min-w-0">
@@ -266,20 +264,25 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
 
 function Card({
   title,
+  description,
   aside,
   className,
   children,
 }: {
   title: string;
+  description?: string;
   aside?: ReactNode;
   className?: string;
   children: ReactNode;
 }) {
   return (
     <section aria-label={title} className={cn("rounded-xl border border-border bg-card p-4", className)}>
-      <header className="mb-3 flex items-center gap-2">
-        <h2 className="text-[13px] font-medium">{title}</h2>
-        {aside ? <span className="ml-auto">{aside}</span> : null}
+      <header className="mb-3 flex items-start gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <h2 className="text-[13px] font-medium">{title}</h2>
+          {description ? <p className="text-[12px] text-muted-foreground">{description}</p> : null}
+        </div>
+        {aside ? <span className="ml-auto shrink-0 pt-px">{aside}</span> : null}
       </header>
       {children}
     </section>
@@ -371,7 +374,7 @@ function ShortcutsCard() {
               {row.keys.map((key) => (
                 <kbd
                   key={key}
-                  className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border bg-background px-1 font-mono text-[10.5px]"
+                  className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border bg-background px-1 font-mono text-[11px]"
                 >
                   {key}
                 </kbd>

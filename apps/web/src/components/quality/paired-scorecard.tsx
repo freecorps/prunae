@@ -1,4 +1,3 @@
-import { ArrowDownRight, ArrowUpRight, Minus } from "lucide-react";
 import { motion } from "motion/react";
 import { EASE_OUT } from "@/lib/motion";
 import { configSummary } from "./format";
@@ -93,12 +92,21 @@ const METRICS: readonly MetricDef[] = [
 ];
 
 const VERDICT_STYLE = {
-  improved: "text-success",
-  regressed: "text-destructive",
-  flat: "text-muted-foreground",
+  improved: "bg-success/12 text-success",
+  regressed: "bg-destructive/12 text-destructive",
+  flat: "bg-muted text-muted-foreground",
 } as const;
 
-const VERDICT_ICON = { improved: ArrowUpRight, regressed: ArrowDownRight, flat: Minus } as const;
+/**
+ * Says what a relative move means for that metric, so a delta never needs an arrow to be read: "+28% slower" is
+ * unambiguous where a red ↘ next to "+28%" was not. Ratio metrics read as percentage points and need no word.
+ */
+const DELTA_MEANING: Partial<Record<string, { improved: string; regressed: string }>> = {
+  p50: { improved: "faster", regressed: "slower" },
+  p90: { improved: "faster", regressed: "slower" },
+  usd: { improved: "cheaper", regressed: "costlier" },
+  credits: { improved: "cheaper", regressed: "costlier" },
+};
 
 export interface PairedScorecardProps {
   configA: BacktestConfig;
@@ -114,15 +122,15 @@ export interface PairedScorecardProps {
 export function PairedScorecard({ configA, configB, scoreA, scoreB }: PairedScorecardProps) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[560px] text-[13px]" aria-label="Paired scorecard">
+      <table className="w-full min-w-[640px] table-fixed text-[13px]" aria-label="Paired scorecard">
         <thead>
           <tr className="border-b border-border">
-            <th scope="col" className="w-[24%] py-2.5 pr-4 pl-4 text-left align-bottom">
+            <th scope="col" className="w-[32%] py-2.5 pr-4 pl-4 text-left align-bottom">
               <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Metric</span>
             </th>
             <ArmHeading arm="A" config={configA} />
             <ArmHeading arm="B" config={configB} />
-            <th scope="col" className="w-[16%] py-2.5 pr-4 text-right align-bottom whitespace-nowrap">
+            <th scope="col" className="w-[18%] py-2.5 pr-4 text-right align-bottom whitespace-nowrap">
               <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Δ B vs A</span>
             </th>
           </tr>
@@ -133,27 +141,27 @@ export function PairedScorecard({ configA, configB, scoreA, scoreB }: PairedScor
             const b = metric.value(scoreB);
             const scale = metric.ratio ? 1 : Math.max(a, b, 1e-9);
             const verdict = compareArms(a, b, metric.better);
-            const Icon = VERDICT_ICON[verdict];
             const delta = metric.ratio ? formatPointDelta(a, b) : formatRelativeDelta(a, b);
+            const meaning = verdict === "flat" ? undefined : DELTA_MEANING[metric.id]?.[verdict];
             return (
               <tr key={metric.id} className="border-b border-border/60 last:border-0" data-metric={metric.id}>
-                <th scope="row" className="py-2 pr-4 pl-4 text-left font-normal">
-                  <span className="block">{metric.label}</span>
-                  <span className="block text-[11px] text-muted-foreground">{metric.hint}</span>
+                <th scope="row" className="py-2.5 pr-4 pl-4 text-left font-normal" title={metric.hint}>
+                  <span className="block font-medium">{metric.label}</span>
+                  <span className="block truncate text-[11.5px] text-muted-foreground">{metric.hint}</span>
                 </th>
                 <ValueCell value={metric.format(a)} ratio={a / scale} tone="a" />
                 <ValueCell value={metric.format(b)} ratio={b / scale} tone="b" />
-                <td className="py-2 pr-4 text-right whitespace-nowrap">
+                <td className="py-2.5 pr-4 text-right whitespace-nowrap">
                   <span
                     className={cn(
-                      "inline-flex items-center gap-0.5 font-mono text-[12px] whitespace-nowrap tabular-nums",
+                      "relative inline-flex h-5 items-center gap-1 rounded-[5px] px-1.5 font-mono text-[11.5px] whitespace-nowrap tabular-nums",
                       VERDICT_STYLE[verdict],
                     )}
                     data-testid={`delta-${metric.id}`}
                     data-verdict={verdict}
                   >
-                    <Icon className="size-3 shrink-0" aria-hidden="true" />
                     {delta}
+                    {meaning ? <span className="font-sans">{meaning}</span> : null}
                     <span className="sr-only"> ({verdict})</span>
                   </span>
                 </td>
@@ -168,13 +176,10 @@ export function PairedScorecard({ configA, configB, scoreA, scoreB }: PairedScor
 
 function ArmHeading({ arm, config }: { arm: "A" | "B"; config: BacktestConfig }) {
   return (
-    <th scope="col" className="w-[30%] py-2.5 pr-4 text-left align-bottom font-normal">
+    <th scope="col" className="py-2.5 pr-4 text-left align-bottom font-normal" title={configSummary(config)}>
       <span className="flex items-center gap-1.5">
         <ArmBadge arm={arm} />
-        <span className="truncate text-[12.5px] font-medium">{config.label}</span>
-      </span>
-      <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground" title={configSummary(config)}>
-        {configSummary(config)}
+        <span className="truncate text-[12px] font-medium">{config.label}</span>
       </span>
     </th>
   );
@@ -197,9 +202,12 @@ export function ArmBadge({ arm, className }: { arm: "A" | "B"; className?: strin
 
 function ValueCell({ value, ratio, tone }: { value: string; ratio: number; tone: "a" | "b" }) {
   return (
-    <td className="py-2 pr-4">
-      <span className="block font-mono text-[13px] tabular-nums">{value}</span>
-      <span aria-hidden="true" className="relative mt-1 block h-1 overflow-hidden rounded-full bg-muted">
+    <td className="py-2.5 pr-4 whitespace-nowrap">
+      <span className="inline-block w-14 align-middle font-mono text-[12.5px] tabular-nums">{value}</span>
+      <span
+        aria-hidden="true"
+        className="relative ml-2.5 inline-block h-1 w-[calc(100%-4.125rem)] overflow-hidden rounded-full bg-muted align-middle"
+      >
         {/* scaleX keeps the fill on the compositor; it grows once on mount and retargets on later updates. */}
         <motion.span
           className={cn("absolute inset-0 origin-left rounded-full", tone === "a" ? "bg-foreground/45" : "bg-ember")}

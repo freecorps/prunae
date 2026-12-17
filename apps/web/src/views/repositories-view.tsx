@@ -1,9 +1,9 @@
 import { makeFunctionReference } from "@freecorps/ember-client";
-import { ArrowRight, GitBranch, RefreshCw } from "lucide-react";
+import { ArrowRight, ChevronDown, GitBranch, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { formatAgo, isRunning } from "@/components/reviews/format";
-import { ReviewStateBadge, Tag } from "@/components/reviews/review-badges";
+import { formatAgo, isRunning, reviewStateLabel } from "@/components/reviews/format";
+import { ReviewStatusGlyph, Tag } from "@/components/reviews/review-badges";
 import type { RepositoryRow, ReviewRow } from "@/components/reviews/types";
 import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useSession } from "@/lib/session";
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { cn } from "@/lib/utils";
-import { ViewHeader } from "./placeholder-view";
+import { PageHeader } from "@/components/common/page-header";
 
 const SYNC_FROM_GITHUB_REF = makeFunctionReference<
   "action",
@@ -96,30 +96,28 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-end justify-between gap-4">
-        <ViewHeader
-          title="Repositories"
-          description="Choose the time budget for each review stage. Changes apply to future reviews."
-        />
-        <div className="mb-0.5 flex shrink-0 items-center gap-3">
-          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-            {repositories.length} repos · {autoCount} auto-review
-          </span>
-          {mode === "live" ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="pressable h-7 gap-1.5 px-2.5 text-[12px]"
-              disabled={syncing}
-              onClick={() => void onSync()}
-            >
-              <RefreshCw className={cn("size-3", syncing && "animate-spin")} aria-hidden="true" />
-              {syncing ? "Syncing…" : "Sync from GitHub"}
-            </Button>
-          ) : null}
-        </div>
-      </div>
+      <PageHeader
+        title="Repositories"
+        description="Choose the review time budget for each repository. Changes apply to future reviews."
+        meta={`${repositories.length} repos · ${autoCount} auto-review`}
+        {...(mode === "live"
+          ? {
+              actions: (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="pressable h-7 gap-1.5 px-2.5 text-[12px]"
+                  disabled={syncing}
+                  onClick={() => void onSync()}
+                >
+                  <RefreshCw className={cn("size-3", syncing && "animate-spin")} aria-hidden="true" />
+                  {syncing ? "Syncing…" : "Sync from GitHub"}
+                </Button>
+              ),
+            }
+          : {})}
+      />
 
       <div className="overflow-hidden rounded-xl border border-border bg-card">
         <Table className="text-[13px]">
@@ -127,9 +125,9 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
             <TableRow className="hover:bg-transparent">
               <TableHead className="h-9 pl-4 text-[11px] font-medium tracking-wide uppercase">Repository</TableHead>
               <TableHead className="h-9 text-[11px] font-medium tracking-wide uppercase">Branch</TableHead>
-              <TableHead className="h-9 text-right text-[11px] font-medium tracking-wide uppercase">Budget</TableHead>
+              <TableHead className="h-9 w-28 text-[11px] font-medium tracking-wide uppercase">Budget</TableHead>
               <TableHead className="h-9 text-[11px] font-medium tracking-wide uppercase">Last review</TableHead>
-              <TableHead className="h-9 text-[11px] font-medium tracking-wide uppercase">Auto-review</TableHead>
+              <TableHead className="h-9 w-28 text-[11px] font-medium tracking-wide uppercase">Auto-review</TableHead>
               <TableHead className="h-9 pr-4">
                 <span className="sr-only">Actions</span>
               </TableHead>
@@ -178,13 +176,16 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
                         {repo.defaultBranch}
                       </span>
                     </TableCell>
-                    <TableCell className="text-right font-mono text-[12px] tabular-nums">
+                    <TableCell>
                       <ReviewBudget repo={repo} />
                     </TableCell>
                     <TableCell>
                       {latest ? (
-                        <span className="inline-flex items-center gap-2">
-                          <ReviewStateBadge review={latest} />
+                        <span className="inline-flex items-center gap-2 text-[12.5px]">
+                          <ReviewStatusGlyph review={latest} />
+                          <span className={cn(isRunning(latest.status) ? "text-ember" : "text-foreground")}>
+                            {reviewStateLabel(latest)}
+                          </span>
                           <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                             {isRunning(latest.status)
                               ? `#${latest.prNumber}`
@@ -195,8 +196,9 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
                         <span className="text-[12px] text-muted-foreground">—</span>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="align-middle">
                       <Switch
+                        className="align-middle"
                         size="sm"
                         checked={repo.enabled && auto}
                         disabled={!repo.enabled}
@@ -240,19 +242,27 @@ function ReviewBudget({ repo }: { repo: RepositoryRow }) {
       toast.error(`Couldn't save the review budget for ${repo.fullName}`);
     }
   };
+  // A native select (keyboard, mobile pickers and form semantics for free) dressed like the shadcn trigger: no OS
+  // chrome on the closed control, our own chevron.
   return (
-    <select
-      className="h-7 rounded-md border border-border bg-background px-1.5 font-mono text-xs tabular-nums outline-none hover:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-      aria-label={`Review budget for ${repo.fullName}`}
-      value={repo.timeBudgetSeconds}
-      disabled={!repo.enabled || saving}
-      onChange={(event) => void change(Number(event.target.value))}
-    >
-      {options.map((seconds) => (
-        <option key={seconds} value={seconds}>
-          {seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds}s`}
-        </option>
-      ))}
-    </select>
+    <span className="relative inline-flex">
+      <select
+        className="h-7 w-24 cursor-pointer appearance-none rounded-md border border-border bg-transparent pr-7 pl-2.5 font-mono text-[12px] tabular-nums shadow-xs outline-none transition-colors duration-150 hover:bg-accent/50 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
+        aria-label={`Review budget for ${repo.fullName}`}
+        value={repo.timeBudgetSeconds}
+        disabled={!repo.enabled || saving}
+        onChange={(event) => void change(Number(event.target.value))}
+      >
+        {options.map((seconds) => (
+          <option key={seconds} value={seconds}>
+            {seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds}s`}
+          </option>
+        ))}
+      </select>
+      <ChevronDown
+        className="pointer-events-none absolute top-1/2 right-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+        aria-hidden="true"
+      />
+    </span>
   );
 }
