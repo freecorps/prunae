@@ -247,7 +247,8 @@ export interface EndpointInput {
 
 export const MODEL_ROLES = ["review", "critique", "chat", "mechanical"] as const;
 export type ModelRole = (typeof MODEL_ROLES)[number];
-export type ReasoningEffort = "high" | "medium" | "low" | "none";
+/** `auto` uses the model preset's recommendation for the role (DeepSeek: review none, critique high). */
+export type ReasoningEffort = "auto" | "high" | "medium" | "low" | "none";
 
 export interface RoleAssignment {
   role: ModelRole;
@@ -257,8 +258,8 @@ export interface RoleAssignment {
 }
 
 export const ROLE_META: Record<ModelRole, { label: string; description: string; reasoning: ReasoningEffort }> = {
-  review: { label: "Review", description: "Per-part judgement with lookups", reasoning: "high" },
-  critique: { label: "Critique", description: "Verifies each drafted finding", reasoning: "medium" },
+  review: { label: "Review", description: "Per-part judgement with lookups", reasoning: "auto" },
+  critique: { label: "Critique", description: "Verifies each drafted finding", reasoning: "auto" },
   chat: { label: "Chat", description: "@prunae threads and replies", reasoning: "low" },
   mechanical: { label: "Mechanical", description: "Walkthrough, grouping, summaries", reasoning: "none" },
 };

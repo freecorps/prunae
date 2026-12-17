@@ -45,6 +45,7 @@ interface ModelCatalogState {
 }
 
 const REASONING_OPTIONS: readonly { value: ReasoningEffort; label: string }[] = [
+  { value: "auto", label: "auto (model preset)" },
   { value: "high", label: "thinking · high" },
   { value: "medium", label: "thinking · medium" },
   { value: "low", label: "thinking · low" },
@@ -406,7 +407,7 @@ function RoleRow({
               size="sm"
               className={cn(
                 "h-7 w-auto min-w-40 gap-2 font-mono text-[11px] whitespace-nowrap",
-                assignment.reasoning !== "none"
+                assignment.reasoning !== "none" && assignment.reasoning !== "auto"
                   ? "border-ember/35 bg-ember-soft text-foreground"
                   : "text-muted-foreground",
               )}

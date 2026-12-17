@@ -190,7 +190,7 @@ describe("costs & models: allowance and spend", () => {
     expect(mechanical?.textContent).toContain('reasoning_effort: "none"');
     expect(within(roles).getByLabelText("Mechanical model").textContent).toContain("deepseek-v4.1-flash-eco");
     expect(mechanical?.textContent).toContain("0.27×");
-    expect(roles.querySelector('[data-role="review"]')?.textContent).toContain("thinking · high");
+    expect(roles.querySelector('[data-role="review"]')?.textContent).toContain("auto (model preset)");
   });
 
   it("computes gauges and countdowns from ledger windows", () => {
@@ -377,7 +377,7 @@ describe("workspace settings", () => {
   const stored = () =>
     JSON.parse(localStorage.getItem("prunae-workspace-settings:org_freecorps") ?? "{}") as Record<string, unknown>;
 
-  it("renders the GitHub App summary, shortcuts and toggles review defaults", async () => {
+  it("renders the GitHub App summary, shortcuts and toggles workspace preferences", async () => {
     openView("settings");
     expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
 
@@ -391,8 +391,10 @@ describe("workspace settings", () => {
     expect(shortcuts.textContent).toContain("Command palette");
     expect(shortcuts.textContent).toContain("Costs & Models");
 
-    expect(screen.getByText(/Set the review time budget for each project in Repositories/)).toBeTruthy();
-    const drafts = screen.getByRole("switch", { name: "Review draft pull requests" });
+    const prefs = screen.getByRole("region", { name: "Workspace preferences" });
+    // Incremental follow-ups moved to the review profile (`incremental`).
+    expect(within(prefs).queryByRole("switch", { name: "Incremental follow-up reviews" })).toBeNull();
+    const drafts = within(prefs).getByRole("switch", { name: "Review draft pull requests" });
     expect(drafts.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(drafts);
     expect(screen.getByRole("switch", { name: "Review draft pull requests" }).getAttribute("aria-checked")).toBe(
@@ -401,11 +403,58 @@ describe("workspace settings", () => {
     expect(stored().reviewDrafts).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    expect(await screen.findByText("Review defaults reset")).toBeTruthy();
+    expect(await screen.findByText("Workspace preferences reset")).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Review draft pull requests" }).getAttribute("aria-checked")).toBe(
       "false",
     );
     expect(localStorage.getItem("prunae-workspace-settings:org_freecorps")).toBeNull();
+  });
+
+  it("edits the org review defaults from the settings descriptor, with inherited values and sources", async () => {
+    openView("settings");
+    const card = await screen.findByRole("region", { name: "Review defaults" });
+    // Inherited from the balanced preset, with its source.
+    expect(within(card).getByLabelText("Max inline comments: 15 (inherited)")).toBeTruthy();
+    expect(within(card).getAllByText("balanced preset").length).toBeGreaterThan(0);
+    // Set by the preview org (models live in the model roles).
+    expect(within(card).queryByRole("button", { name: "Override Review model" })).toBeNull();
+    expect(within(card).getByRole("button", { name: "Reset Review model to inherited" })).toBeTruthy();
+    // Cost keys are dashboard-only under the default guard.
+    expect(within(card).getAllByText("Dashboard only")).toHaveLength(6);
+
+    const save = within(card).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(within(card).getByRole("button", { name: "Override Level" }));
+    fireEvent.click(within(card).getByRole("combobox", { name: "Level" }));
+    fireEvent.click(await screen.findByRole("option", { name: "quiet" }));
+    // The other knobs now inherit the quiet preset.
+    await waitFor(() => expect(within(card).getByLabelText("Max inline comments: 5 (inherited)")).toBeTruthy());
+
+    fireEvent.click(within(card).getByRole("button", { name: "Override Max inline comments" }));
+    fireEvent.change(within(card).getByRole("spinbutton", { name: "Max inline comments" }), {
+      target: { value: "99" },
+    });
+    expect(await within(card).findByRole("alert")).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    fireEvent.change(within(card).getByRole("spinbutton", { name: "Max inline comments" }), { target: { value: "7" } });
+    await waitFor(() => expect(save.disabled).toBe(false));
+
+    fireEvent.click(
+      within(within(card).getByRole("group", { name: ".prunae.yaml may change" })).getByRole("button", {
+        name: "Everything",
+      }),
+    );
+    await waitFor(() => expect(within(card).queryAllByText("Dashboard only")).toHaveLength(0));
+    fireEvent.click(save);
+    expect(await screen.findByText("Review defaults saved")).toBeTruthy();
+    // The saved layer is the new baseline.
+    const after = screen.getByRole("region", { name: "Review defaults" });
+    await waitFor(() =>
+      expect((within(after).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true),
+    );
+    expect((within(after).getByRole("spinbutton", { name: "Max inline comments" }) as HTMLInputElement).value).toBe(
+      "7",
+    );
   });
 
   it("switches between light and dark appearance", async () => {

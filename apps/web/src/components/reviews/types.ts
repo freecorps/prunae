@@ -1,3 +1,5 @@
+import type { ProfileLayer } from "@freecorps/prunae-core/profile";
+
 /**
  * Web-side shapes of a review as the dashboard renders it. Mirrors the tenant tables in `apps/api/ember/schema.ts`
  * (`repositories`, `reviews`, `reviewParts`, `findings`) with ids as strings, plus a few read-only extras the trace
@@ -44,7 +46,10 @@ export interface RepositoryRow {
   defaultBranch: string;
   enabled: boolean;
   autoReview: boolean;
+  /** Legacy mirror of the repository layer's budget (300 when the repository inherits). */
   timeBudgetSeconds: number;
+  /** Review-profile overrides of this repository (legacy columns folded in). */
+  reviewLayer: ProfileLayer;
   updatedAt: number;
 }
 

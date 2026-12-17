@@ -1,4 +1,5 @@
 import { makeFunctionReference } from "@freecorps/ember-client";
+import { repoLayerFromRow, type ProfileLayer, type RepoFileOverrides } from "@freecorps/prunae-core/profile";
 import { createContext, useContext, useEffect } from "react";
 import type {
   FindingFeedback,
@@ -27,7 +28,17 @@ export interface LiveRepositoryDoc {
   enabled: boolean;
   autoReview: boolean;
   timeBudgetSeconds: number;
+  reviewProfile?: unknown;
+  reviewModel?: string;
+  mechanicalModel?: string;
+  reviewInstructions?: string;
   updatedAt: number;
+}
+
+/** The org layer of review profiles (`profiles:getOrgDefaults`). */
+export interface OrgProfile {
+  values: ProfileLayer;
+  repoFileOverrides: RepoFileOverrides;
 }
 
 export interface LiveReviewDoc {
@@ -106,6 +117,15 @@ export const LIVE_REFS = {
   findingFeedback: makeFunctionReference<"mutation", { findingId: string; feedback: FindingFeedback }, null>(
     "findings:feedback",
   ),
+  orgDefaults: makeFunctionReference<"query", Record<string, never>, OrgProfile>("profiles:getOrgDefaults"),
+  setOrgDefaults: makeFunctionReference<
+    "mutation",
+    { values: ProfileLayer; repoFileOverrides?: RepoFileOverrides },
+    null
+  >("profiles:setOrgDefaults"),
+  setRepoProfile: makeFunctionReference<"mutation", { repoId: string; values: ProfileLayer }, null>(
+    "profiles:setRepoProfile",
+  ),
 } as const;
 
 /* -------------------------------------------------------------------------------------------------------------------
@@ -123,6 +143,7 @@ export function toRepositoryRow(doc: LiveRepositoryDoc): RepositoryRow {
     enabled: doc.enabled,
     autoReview: doc.autoReview,
     timeBudgetSeconds: doc.timeBudgetSeconds,
+    reviewLayer: repoLayerFromRow(doc).layer,
     updatedAt: doc.updatedAt,
   };
 }
@@ -188,6 +209,12 @@ export interface ReviewsDataValue {
   watch: (reviewId: string | null) => void;
   updateReviewSettings: (updates: ReviewSettingsUpdate[]) => Promise<boolean>;
   sendFeedback: (findingId: string, feedback: FindingFeedback) => Promise<boolean>;
+  /** The org's review defaults: `undefined` while loading, `null` when unavailable. */
+  orgProfile: OrgProfile | null | undefined;
+  /** Replaces the org layer (and, when given, the `.prunae.yaml` cost guard). */
+  saveOrgProfile: (values: ProfileLayer, repoFileOverrides?: RepoFileOverrides) => Promise<boolean>;
+  /** Replaces one repository's layer. */
+  saveRepoProfile: (repoId: string, values: ProfileLayer) => Promise<boolean>;
 }
 
 export const ReviewsDataContext = createContext<ReviewsDataValue | null>(null);

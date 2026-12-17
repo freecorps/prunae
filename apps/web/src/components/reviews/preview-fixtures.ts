@@ -1,3 +1,5 @@
+import { repoLayerFromRow, type ProfileLayer } from "@freecorps/prunae-core/profile";
+import type { OrgProfile } from "@/lib/use-reviews-data";
 import type {
   FindingRow,
   RepositoryRow,
@@ -22,6 +24,34 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 
 const NO_DIAGNOSTICS: ReviewDiagnostics = { skipped: [], notices: [] };
+
+/** The preview workspace's org review defaults (models mirror the preview Costs & Models roles). */
+export const PREVIEW_ORG_PROFILE: OrgProfile = {
+  values: {
+    "models.review.model": "deepseek-v4.1-flash",
+    "paths.ignore": ["**/__snapshots__/**"],
+  },
+  repoFileOverrides: "behavior",
+};
+
+/** Per-repository review-profile overrides of the preview workspace. */
+const PREVIEW_REPO_PROFILES: Readonly<Record<string, ProfileLayer>> = {
+  repo_prunae: { level: "thorough", instructions: "Every pipeline stage must stay within its time budget." },
+  repo_opendesign: { "comments.nits": "off", "paths.ignore": ["generated/**"] },
+  repo_infra: { level: "quiet", "passes.system": false },
+};
+
+/** A repository row with its review layer (legacy budget folded in, as the live adapter does). */
+function repository(row: Omit<RepositoryRow, "reviewLayer">): RepositoryRow {
+  const reviewProfile = PREVIEW_REPO_PROFILES[row.id];
+  return {
+    ...row,
+    reviewLayer: repoLayerFromRow({
+      timeBudgetSeconds: row.timeBudgetSeconds,
+      ...(reviewProfile ? { reviewProfile } : {}),
+    }).layer,
+  };
+}
 
 function tokens(input: number, cached: number, output: number, reasoning: number): TokenTotals {
   return { input, cached, output, reasoning };
@@ -48,7 +78,7 @@ function part(
 
 export function createPreviewState(now: number): PreviewState {
   const repositories: RepositoryRow[] = [
-    {
+    repository({
       id: "repo_prunae",
       githubRepoId: 901_201,
       owner: "freecorps",
@@ -59,8 +89,8 @@ export function createPreviewState(now: number): PreviewState {
       autoReview: true,
       timeBudgetSeconds: 300,
       updatedAt: now - 2 * HOUR,
-    },
-    {
+    }),
+    repository({
       id: "repo_ember",
       githubRepoId: 901_202,
       owner: "freecorps",
@@ -71,8 +101,8 @@ export function createPreviewState(now: number): PreviewState {
       autoReview: true,
       timeBudgetSeconds: 300,
       updatedAt: now - 26 * HOUR,
-    },
-    {
+    }),
+    repository({
       id: "repo_opendesign",
       githubRepoId: 901_203,
       owner: "freecorps",
@@ -83,8 +113,8 @@ export function createPreviewState(now: number): PreviewState {
       autoReview: true,
       timeBudgetSeconds: 240,
       updatedAt: now - 3 * 24 * HOUR,
-    },
-    {
+    }),
+    repository({
       id: "repo_infra",
       githubRepoId: 901_204,
       owner: "freecorps",
@@ -95,8 +125,8 @@ export function createPreviewState(now: number): PreviewState {
       autoReview: false,
       timeBudgetSeconds: 180,
       updatedAt: now - 9 * 24 * HOUR,
-    },
-    {
+    }),
+    repository({
       id: "repo_site",
       githubRepoId: 901_205,
       owner: "freecorps",
@@ -107,7 +137,7 @@ export function createPreviewState(now: number): PreviewState {
       autoReview: false,
       timeBudgetSeconds: 300,
       updatedAt: now - 40 * 24 * HOUR,
-    },
+    }),
   ];
 
   /* ── 1. Live: freecorps/prunae #142, parts streaming in ──────────────────────────────────────────────────────── */
