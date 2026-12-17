@@ -1815,7 +1815,11 @@ async function afterReviewing(
   reviewed: ReviewingResult,
 ): Promise<ReviewWorkflowResult> {
   // Evidence gates (ember/gates.ts): deterministic checks between the drafts and critique. Never fails the review.
-  await step.runAction(internal.gates.run, { reviewId }, { name: "gates" }).catch(() => null);
+  // `gates.run` reports its own failures as notices; this only catches the step itself failing (e.g. infrastructure).
+  await step.runAction(internal.gates.run, { reviewId }, { name: "gates" }).catch((error: unknown) => {
+    console.error(`prunae: evidence gates step of review ${reviewId} failed, drafts go to critique ungated: ${describe(error)}`);
+    return null;
+  });
   await step.runMutation(internal.reviews.markStatus, { reviewId, status: "critiquing" });
   let critiqued: CritiqueStepSummary;
   try {

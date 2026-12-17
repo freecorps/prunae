@@ -310,7 +310,8 @@ async function archiveDiagnostics(bucket: ReturnType<typeof bucketOf>, traceKey:
   if (traceKey === undefined) return;
   try {
     const trace = await getJson<{ diagnostics?: Record<string, unknown> }>(bucket, traceKey);
-    if (trace?.diagnostics) await putJson(bucket, traceKey, { ...trace, diagnostics: { ...trace.diagnostics, gates: step } });
+    // The workflow runs this step alone, after the reviewing trace is written and before critique: no concurrent writer.
+    if (trace) await putJson(bucket, traceKey, { ...trace, diagnostics: { ...(trace.diagnostics ?? {}), gates: step } });
   } catch (error) {
     console.warn(`prunae: gate diagnostics not archived: ${describe(error)}`);
   }
