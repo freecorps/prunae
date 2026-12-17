@@ -163,6 +163,12 @@ export default defineSchema({
       reviewModel: v.optional(v.string()),
       mechanicalModel: v.optional(v.string()),
       timeBudgetSeconds: v.number(),
+      /**
+       * Repository layer of the review profile (`@freecorps/prunae-core` `ProfileLayer`: flat setting keys → values),
+       * validated against the settings descriptor on write and on read. `reviewModel`, `mechanicalModel`,
+       * `reviewInstructions` and `timeBudgetSeconds` mirror it (rows without it read those columns as the layer).
+       */
+      reviewProfile: v.optional(v.any()),
       updatedAt: v.number(),
     })
       .index("by_full_name", ["fullName"])
@@ -591,16 +597,23 @@ export default defineSchema({
       .index("by_endpoint_time", ["endpointId", "createdAt"])
       .index("by_review", ["reviewId"]),
 
-    /** Per-org workspace configuration (one row per org shard): model roles & reasoning preferences. */
+    /**
+     * Per-org workspace configuration (one row per org shard): model roles & reasoning preferences, and the org layer
+     * of review profiles (models and reasoning live in `modelRoles`, every other setting in `reviewDefaults`).
+     */
     orgSettings: defineTable({
       modelRoles: v.array(
         v.object({
           role: v.union(v.literal("review"), v.literal("critique"), v.literal("chat"), v.literal("mechanical")),
           endpointId: v.optional(v.id("llmEndpoints")),
           model: v.string(),
-          reasoning: v.union(v.literal("high"), v.literal("medium"), v.literal("low"), v.literal("none")),
+          reasoning: v.union(v.literal("auto"), v.literal("high"), v.literal("medium"), v.literal("low"), v.literal("none")),
         }),
       ),
+      /** Org review defaults (`ProfileLayer` without the model keys). */
+      reviewDefaults: v.optional(v.any()),
+      /** Which `.prunae.yaml` `review:` keys repositories may set (default `behavior`: no models, reasoning, budget). */
+      repoFileOverrides: v.optional(v.union(v.literal("all"), v.literal("behavior"))),
       updatedAt: v.number(),
     }),
   },

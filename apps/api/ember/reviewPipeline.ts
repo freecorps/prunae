@@ -33,22 +33,32 @@ import { WorkflowManager, type WorkflowStep } from "@freecorps/ember-workflows";
 import { vOnCompleteArgs, type WorkResult } from "@freecorps/ember-workpool";
 import {
   chunkDiffFiles,
+  DEFAULT_REPO_FILE_OVERRIDES,
   detectLanguage,
   diffFilePath,
   filterDiffFiles,
+  formatProfileLine,
+  orgLayerFromSettings,
   parseUnifiedDiff,
   renderBlastRadiusWalkthrough,
   renderReviewPart,
+  repoLayerFromRow,
   resolveImports,
+  resolveReviewProfile,
+  reviveReviewProfile,
   scanDiffForSecrets,
   type DiffFile,
+  type FilterOptions,
+  type LayerResult,
   type ReviewPart,
+  type ReviewProfile,
 } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { components, internalAction, internalMutation, type ActionCtx } from "./_generated/server";
 import { runPremergeChecks, type PremergeSummary } from "./checks";
 import { laneCapacity } from "./endpoints";
+import { loadPrunaeConfig } from "./githubAccess";
 import { cancelLaneItem, enqueueLaneAction, estimateCallCost, resolveApiKey } from "./llm";
 import { pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
@@ -64,6 +74,7 @@ import { streamLlm } from "../src/llm/client.ts";
 import { LlmError } from "../src/llm/errors.ts";
 import type { LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { ReasoningLevel } from "../src/llm/types.ts";
+import { resolveRoleReasoning } from "../src/review/roleReasoning.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings, STAGE_WAIT_GRACE_MS, type ReviewBudgetPlan } from "../src/review/budget.ts";
 import {
   hunkExcerpt,
@@ -221,6 +232,10 @@ interface PrepareRecord {
   sidePasses: SidePassKind[];
   checkRun: { id?: number; error?: string };
   warnings: string[];
+  /** The resolved review profile (org < repo < `.prunae.yaml` at the PR base), with provenance and warnings. */
+  profile?: ReviewProfile;
+  /** Models and reasoning the profile resolved to (`auto` reasoning already replaced by the model recommendation). */
+  models?: { review: string; verify: string; reviewReasoning?: ReasoningLevel; verifyReasoning?: ReasoningLevel };
 }
 
 interface ContextPackSummary {
@@ -321,16 +336,48 @@ interface ResolvedPipelineModels {
   critiqueReasoning?: ReasoningLevel;
 }
 
-function requireModels(context: PipelineContext): ResolvedPipelineModels {
+// ---------------------------------------------------------------------------------------------------------------
+// Review profile (docs/CONFIG.md)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Resolves the review profile from the dashboard layers (org, repository) and, when given, `.prunae.yaml`. */
+function resolveProfile(context: PipelineContext, file?: LayerResult): ReviewProfile {
+  const org = orgLayerFromSettings({ modelRoles: context.modelRoles ?? [], reviewDefaults: context.orgProfile?.reviewDefaults });
+  const repo = repoLayerFromRow(context.repo);
+  return resolveReviewProfile({
+    org: org.layer,
+    repo: repo.layer,
+    ...(file ? { file: file.layer } : {}),
+    repoFileOverrides: context.orgProfile?.repoFileOverrides ?? DEFAULT_REPO_FILE_OVERRIDES,
+    warnings: [...org.warnings, ...repo.warnings, ...(file?.warnings ?? [])],
+  });
+}
+
+/** The profile `prepare` resolved for this review, else (a record from before profiles) the dashboard layers. */
+function profileOf(context: PipelineContext, record: Pick<PrepareRecord, "profile"> | null | undefined): ReviewProfile {
+  return reviveReviewProfile(record?.profile) ?? resolveProfile(context);
+}
+
+const SIDE_PASS_SETTING = { system_pass: "passes.system", security_pass: "passes.security" } as const;
+
+/** Profile instructions, prepended to a part's Context Pack (and a side pass's material). */
+function withInstructions(profile: ReviewProfile, text: string): string {
+  const instructions = profile.values.instructions.trim();
+  if (instructions === "") return text;
+  return `## Review instructions (review profile)\n\n${instructions}\n\n${text}`;
+}
+
+function requireModels(context: PipelineContext, profile: ReviewProfile): ResolvedPipelineModels {
   const roles = context.modelRoles ?? [];
   const enabled = context.enabledEndpoints ?? [];
   const roleOf = (role: "review" | "critique" | "chat" | "mechanical") => roles.find((r) => r.role === role);
   const endpointById = (id: Id<"llmEndpoints"> | undefined) =>
     id !== undefined ? enabled.find((e) => e._id === id) : undefined;
 
+  // Endpoints stay dashboard-only (role assignments); models and reasoning come from the profile.
   const reviewRole = roleOf("review");
   const critiqueRole = roleOf("critique");
-  const mechanicalRole = roleOf("mechanical");
+  const settings = profile.values;
 
   const endpoint =
     (context.repo.endpointId !== undefined ? context.endpoint : null) ??
@@ -338,23 +385,32 @@ function requireModels(context: PipelineContext): ResolvedPipelineModels {
     context.endpoint;
   if (!endpoint) throw new ReviewSetupError("no_llm_endpoint", "no enabled LLM endpoint is configured for this repository");
 
-  const review =
-    context.repo.reviewModel?.trim() ||
-    reviewRole?.model.trim() ||
-    PROVIDER_DEFAULT_REVIEW_MODEL[endpoint.provider];
+  const review = settings["models.review.model"] || PROVIDER_DEFAULT_REVIEW_MODEL[endpoint.provider];
   if (!review) throw new ReviewSetupError("no_review_model", "the repository has no review model configured");
 
   const critiqueEndpoint = endpointById(critiqueRole?.endpointId) ?? endpoint;
-  const critique = critiqueRole?.model.trim() || review;
-  const degraded = context.repo.mechanicalModel?.trim() || mechanicalRole?.model.trim() || review;
+  const critique = settings["models.verify.model"] || review;
+  const degraded = settings["models.mechanical.model"] || review;
+  // `auto` (the default) defers to the model's per-role recommendation (DeepSeek: review none, verify high).
+  const reviewReasoning = resolveRoleReasoning(settings["models.review.reasoning"], review, "review");
+  const critiqueReasoning = resolveRoleReasoning(settings["models.verify.reasoning"], critique, "verify");
   return {
     endpoint,
     critiqueEndpoint,
     review,
     critique,
     degraded,
-    ...(reviewRole?.reasoning ? { reviewReasoning: reviewRole.reasoning } : {}),
-    ...(critiqueRole?.reasoning ? { critiqueReasoning: critiqueRole.reasoning } : {}),
+    ...(reviewReasoning !== undefined ? { reviewReasoning } : {}),
+    ...(critiqueReasoning !== undefined ? { critiqueReasoning } : {}),
+  };
+}
+
+function modelsTrace(models: ResolvedPipelineModels): NonNullable<PrepareRecord["models"]> {
+  return {
+    review: models.review,
+    verify: models.critique,
+    ...(models.reviewReasoning !== undefined ? { reviewReasoning: models.reviewReasoning } : {}),
+    ...(models.critiqueReasoning !== undefined ? { verifyReasoning: models.critiqueReasoning } : {}),
   };
 }
 
@@ -469,10 +525,15 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   const { review, repo } = context;
   const bucket = bucketOf(ctx);
   // Fail before any GitHub or LLM traffic when the endpoint cannot be called at all.
-  const { endpoint } = requireModels(context);
+  const { endpoint } = requireModels(context, resolveProfile(context));
   resolveApiKey(ctx.env, endpoint.secretRef);
   const github = await githubFor(ctx, repo);
   const warnings: string[] = [];
+
+  // Review profile: dashboard layers, then `.prunae.yaml` `review:` from the PR base (policy never comes from the
+  // head). A bad or unreadable file only adds warnings: its values fall back to the lower layers.
+  const policy = await loadPrunaeConfig(bucket, github, repo, review.baseSha);
+  const profile = resolveProfile(context, policy.review);
 
   // PR metadata + diff at exactly the reviewed head: on a follow-up round only the commits pushed since the last
   // reviewed head, when that head is still an ancestor.
@@ -483,7 +544,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   let diffBaseSha = review.baseSha;
   let incremental: PrepareRecord["incremental"];
   let incrementalFallback: IncrementalFallback | undefined;
-  if (review.priorHeadSha !== undefined && review.priorHeadSha !== review.headSha) {
+  if (profile.values.incremental && review.priorHeadSha !== undefined && review.priorHeadSha !== review.headSha) {
     const delta = await incrementalDiff(github, repo.owner, repo.name, review.priorHeadSha, review.headSha);
     if (delta.ok) {
       diff = delta.diff;
@@ -517,7 +578,11 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     expected = await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
     if (!expected) warnings.push("GitHub file manifest unavailable. Coverage is unknown.");
   }
-  const coverage = reconcileCoverage(files, expected, incremental ? expected?.length ?? 0 : pull.changedFiles, runtime.filter);
+  const ignored = profile.values["paths.ignore"];
+  const filter: FilterOptions = ignored.length > 0
+    ? { ...runtime.filter, exclude: [...(runtime.filter?.exclude ?? []), ...ignored] }
+    : (runtime.filter ?? {});
+  const coverage = reconcileCoverage(files, expected, incremental ? expected?.length ?? 0 : pull.changedFiles, filter);
   if ((incremental && (expected?.length ?? 0) >= 300) || pull.head.sha !== review.headSha) coverage.unknown = true;
   // Recompute missing patches from the fresh response. Recovered patches can now join failed parts.
   const pending = new Set(coverage.missing);
@@ -544,7 +609,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     });
   }
 
-  const filtered = filterDiffFiles(files, runtime.filter ?? {});
+  const filtered = filterDiffFiles(files, filter);
   // An inconsistent manifest cannot veto a usable diff. Review every available hunk,
   // keep genuinely absent files pending, and leave the overall verdict partial.
   if (coverage.unknown) {
@@ -559,7 +624,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   const parts: ReviewPart[] = kept.length > 0 ? chunkDiffFiles(kept, runtime.chunk ?? {}) : [];
   const reviewedPaths = [...new Set(kept.map(diffFilePath))];
   const excluded = skipped.map((s) => ({ path: diffFilePath(s.file), reason: s.reason, ...(s.detail ? { detail: s.detail } : {}) }));
-  const plan = planReviewBudget(review.startedAt, resolveBudgetSettings({ timeBudgetSeconds: repo.timeBudgetSeconds }, runtime.budget));
+  const plan = planReviewBudget(review.startedAt, resolveBudgetSettings({ timeBudgetSeconds: profile.values["budget.time_seconds"] }, runtime.budget));
   const pr: PullRequestFacts = {
     owner: repo.owner,
     repo: repo.name,
@@ -627,7 +692,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
         totalParts: parts.length,
         files: [...new Set(part.files.map((f) => f.path))],
         diff: renderReviewPart(part),
-        context: packs[i]?.text ?? "",
+        context: withInstructions(profile, packs[i]?.text ?? ""),
       } satisfies PartInputRecord),
     ),
   );
@@ -654,12 +719,12 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     if (!scanned.ok) warnings.push(`blast-radius imports incomplete: ${scanned.error}`);
   }
 
-  const sidePasses: SidePassKind[] = parts.length >= 2 ? [...SIDE_PASSES] : [];
+  const sidePasses: SidePassKind[] = parts.length >= 2 ? SIDE_PASSES.filter((kind) => profile.values[SIDE_PASS_SETTING[kind]]) : [];
   if (sidePasses.includes("system_pass")) {
-    await putJson(bucket, passInputKey(org, reviewId, "system_pass"), { material: buildPrMap(kept, skipped) });
+    await putJson(bucket, passInputKey(org, reviewId, "system_pass"), { material: withInstructions(profile, buildPrMap(kept, skipped)) });
   }
   if (sidePasses.includes("security_pass")) {
-    await putJson(bucket, passInputKey(org, reviewId, "security_pass"), { material: buildSecurityDigest(kept) });
+    await putJson(bucket, passInputKey(org, reviewId, "security_pass"), { material: withInstructions(profile, buildSecurityDigest(kept)) });
   }
 
   // Check run: best effort, only with an adapter that can create one.
@@ -709,6 +774,8 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     sidePasses,
     checkRun,
     warnings,
+    profile,
+    models: modelsTrace(requireModels(context, profile)),
   };
   await putJson(bucket, prepareTraceKey(org, reviewId), record);
   const appliedRuleIds = [...new Set(packs.flatMap(pack => pack.rules ?? []))];
@@ -817,8 +884,8 @@ export const reviewPart = internalAction({
         outcome = failedOutcome(partIndex, "review canceled", now() - started);
       } else {
         const bucket = bucketOf(ctx);
-        const models = requireModels(context);
         const record = await loadPrepareRecord(ctx, bucket, reviewId);
+        const models = requireModels(context, profileOf(context, record));
         const input = await getJson<PartInputRecord>(bucket, partInputKey(org, reviewId, partIndex));
         if (!input) throw new Error(`part ${partIndex} input missing from R2`);
         files = input.files;
@@ -944,8 +1011,8 @@ export const sidePass = internalAction({
       if (!context) throw new Error("review not found");
       if (context.review.status === "canceled") throw new Error("review canceled");
       const bucket = bucketOf(ctx);
-      const models = requireModels(context);
       const record = await loadPrepareRecord(ctx, bucket, reviewId);
+      const models = requireModels(context, profileOf(context, record));
       const input = await getJson<{ material: string }>(bucket, passInputKey(org, reviewId, kind));
       if (!input) throw new Error(`${kind} input missing from R2`);
       outcome = await runSidePass(
@@ -1032,7 +1099,10 @@ export const finalizeReviewing = internalAction({
       stageLeftOut,
       sidePasses: SIDE_PASSES.map((stage) => {
         const ran = sidePasses.find((p) => p.kind === stage);
-        if (!ran) return { stage, status: "not_run" as const, reason: "fewer than 2 parts" };
+        if (!ran) {
+          const disabled = record?.profile !== undefined && !record.profile.values[SIDE_PASS_SETTING[stage]];
+          return { stage, status: "not_run" as const, reason: disabled ? "disabled by the review profile" : "fewer than 2 parts" };
+        }
         return { stage, status: ran.status, ...(ran.reason !== undefined ? { reason: ran.reason } : {}) };
       }),
       warnings: [...(record?.warnings ?? []), ...parts.flatMap((p) => p?.outcome.warnings ?? [])],
@@ -1140,8 +1210,9 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
 
   const org = orgKeyOfShard(ctx.shard);
   const bucket = bucketOf(ctx);
-  const models = requireModels(context);
   const record = await loadPrepareRecord(ctx, bucket, reviewId);
+  const profile = profileOf(context, record);
+  const models = requireModels(context, profile);
   const budget = BudgetTracker.forStage(plan, now);
   const diffFiles = filesByPath(await readDiffFiles(bucket, context.review.r2DiffKey));
 
@@ -1270,7 +1341,11 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     }
   }
 
-  const policy = { minConfidence: 0.5, highConfidence: 0.85, ...runtime.critiquePolicy };
+  const policy = {
+    minConfidence: profile.values["verify.min_confidence"],
+    highConfidence: profile.values["verify.unverified_min_confidence"],
+    ...runtime.critiquePolicy,
+  };
   const decisions = drafts.map((d, index) => {
     const claims = absentClaims[index] ?? [];
     const disproved = claims.some(path => present.has(path));
@@ -1439,6 +1514,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     if (f.groupKey !== undefined) out.groupKey = f.groupKey;
     return out;
   });
+  const profile = profileOf(context, prepared);
   const reused = trace?.parts?.filter(p => "outcome" in p && p.outcome?.path === "reused").length ?? 0;
   const walkthrough = walkthroughOf(trace);
   const filesExcluded = prepared?.excluded.length ?? 0;
@@ -1459,6 +1535,8 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     skippedFiles: [...failedFiles].sort(),
     ...(walkthrough !== undefined ? { walkthrough } : {}),
     diagnostics: [
+      formatProfileLine(profile),
+      ...profile.warnings.map((w) => `review profile: ${w}`),
       ...(reused ? [`${reused} clean part(s) reused after checking the diff and context. Checks ran for this commit.`] : []),
       ...(unknown ? ["GitHub file coverage could not be confirmed. Run @prunae review."] : []),
       ...(!unknown && failedFiles.size ? ["Run @prunae review-rest to retry incomplete coverage."] : []),
@@ -1469,7 +1547,9 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
       critiqueNotices: critiqued.notices,
       critique: { graded: critiqued.graded, dismissed: critiqued.dismissed, filtered: critiqued.filtered },
     })],
-    ...(runtime.maxInlineComments !== undefined ? { maxInlineComments: runtime.maxInlineComments } : {}),
+    maxInlineComments: runtime.maxInlineComments ?? profile.values["comments.max_inline"],
+    minInlineSeverity: profile.values["comments.min_severity"],
+    nits: profile.values["comments.nits"],
   });
   if (publication.duplicates.length > 0) warnings.push(`${publication.duplicates.length} duplicate draft(s) merged`);
   if (publication.repeats.length > 0) warnings.push(`${publication.repeats.length} finding(s) already open from an earlier round not re-posted`);

@@ -443,6 +443,8 @@ export const pipelineContext = internalQuery({
     const endpoint = pipelineEndpoint(ctx, repo);
     const settings = ctx.db.query("orgSettings").first();
     const modelRoles = settings?.modelRoles ?? [];
+    // The org layer of the review profile (models and reasoning come from `modelRoles`).
+    const orgProfile = { reviewDefaults: settings?.reviewDefaults ?? null, repoFileOverrides: settings?.repoFileOverrides ?? null };
     const enabledEndpoints = ctx.db
       .query("llmEndpoints")
       .collect()
@@ -465,7 +467,7 @@ export const pipelineContext = internalQuery({
             .query("reviewParts")
             .withIndex("by_review", (q) => q.eq("reviewId", reviewId).eq("partIndex", partIndex))
             .first() ?? null);
-    return { review, repo, endpoint, enabledEndpoints, modelRoles, learnedRules, part };
+    return { review, repo, endpoint, enabledEndpoints, modelRoles, orgProfile, learnedRules, part };
   },
 });
 

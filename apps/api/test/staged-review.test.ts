@@ -491,11 +491,13 @@ describe("staged review workflow", () => {
       r2EvidenceKey: `traces/staged-one-turn/${reviewId}/parts/0/trace.json`,
     });
 
-    // Turn 1: thinking, all lookup tools plus submit_review; hedged once. No whole-PR or security pass for 1 part.
+    // Turn 1: all lookup tools plus submit_review; hedged once. No whole-PR or security pass for 1 part.
+    // Reasoning is `auto`: DeepSeek reviews without thinking and verifies with it.
     const turn1 = llm.of("turn1", "billing");
     expect(turn1).toHaveLength(2);
-    expect(turn1[0]).toMatchObject({ reasoningEffort: "high", tools: ["read_file", "search_files", "find_usages", "submit_review"] });
+    expect(turn1[0]).toMatchObject({ reasoningEffort: "none", tools: ["read_file", "search_files", "find_usages", "submit_review"] });
     expect(llm.calls.map((c) => c.kind)).toEqual(["turn1", "turn1", "critique"]);
+    expect(llm.calls.find((c) => c.kind === "critique")?.reasoningEffort).toBe("high");
     // The prompt carried the numbered diff and the Context Pack (the tax helper's definition).
     const user = turn1[0]!.messages[1]!.content!;
     expect(user).toContain("+import { computeTax }");
@@ -599,7 +601,7 @@ describe("staged review workflow", () => {
     const [turn2] = llm.of("turn2", "billing");
     expect(llm.of("turn2", "billing")).toHaveLength(1);
     expect(turn2!.tools).toEqual(["submit_review"]);
-    expect(turn2!.reasoningEffort).toBe("high");
+    expect(turn2!.reasoningEffort).toBe("none");
     const assistant = turn2!.messages.find((m) => m.role === "assistant")!;
     expect(assistant.tool_calls).toHaveLength(2);
     const toolMessages = turn2!.messages.filter((m) => m.role === "tool");
