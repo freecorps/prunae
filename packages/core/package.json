@@ -10,6 +10,11 @@
       "@freecorps/ember-source": "./src/index.ts",
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./profile": {
+      "@freecorps/ember-source": "./src/profile.ts",
+      "types": "./src/profile.ts",
+      "default": "./src/profile.ts"
     }
   },
   "scripts": {

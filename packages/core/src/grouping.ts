@@ -224,12 +224,14 @@ export interface PartitionOptions<G> {
   maxInlineComments?: number;
   /** Whether a group can be posted as an inline comment (its location maps onto the diff). */
   isAnchored: (group: G) => boolean;
+  /** Whether an anchored group may be inline at all (e.g. above the severity floor); others go to `overflow`. */
+  inlineEligible?: (group: G) => boolean;
 }
 
 export interface PublicationPartition<G> {
   /** Posted as inline review comments (strongest first, at most `maxInlineComments`). */
   inline: G[];
-  /** Anchored, but over the cap: listed in the summary. */
+  /** Anchored, but over the cap or not eligible inline: listed in the summary. */
   overflow: G[];
   /** Could not be anchored to the diff: listed in the summary. */
   unanchored: G[];
@@ -241,7 +243,7 @@ export function partitionForPublishing<G>(groups: readonly G[], options: Partiti
   const out: PublicationPartition<G> = { inline: [], overflow: [], unanchored: [] };
   for (const group of groups) {
     if (!options.isAnchored(group)) out.unanchored.push(group);
-    else if (out.inline.length < max) out.inline.push(group);
+    else if (out.inline.length < max && (options.inlineEligible?.(group) ?? true)) out.inline.push(group);
     else out.overflow.push(group);
   }
   return out;

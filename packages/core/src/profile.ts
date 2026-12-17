@@ -1,0 +1,746 @@
+/**
+ * Review profiles: how a review behaves (models, budget, comment volume, verification bars, passes, scope), resolved
+ * from layered settings with per-key provenance.
+ *
+ * ```text
+ * field default ─► level preset ─► org defaults ─► repository (dashboard) ─► .prunae.yaml `review:` (PR base)
+ *    "default"        "default"         "org"              "repo"                       "file"
+ * ```
+ *
+ * One declarative descriptor ({@link REVIEW_SETTINGS}) drives everything: validation of dashboard input and stored
+ * layers, the `.prunae.yaml` `review:` reader, level presets, the merge and its provenance, the dashboard editors, the
+ * diagnostics line and the "Copy as .prunae.yaml" export. A new knob is one entry in that list (plus the code that
+ * reads `profile.values["<key>"]`).
+ *
+ * The level is itself a setting: the highest layer that sets `level` picks the preset, then every layer's explicit
+ * values override it in precedence order. Invalid values never fail a review: they become warnings and the lower layer
+ * wins. Cost keys (models, reasoning, the time budget) are only read from `.prunae.yaml` when the org allows it
+ * (`repoFileOverrides: "all"`). Endpoints and credentials are never settings.
+ *
+ * Pure: no I/O, no runtime-specific imports.
+ */
+import { SEVERITIES } from "./types.ts";
+
+// ---------------------------------------------------------------------------------------------------------------
+// Vocabulary
+// ---------------------------------------------------------------------------------------------------------------
+
+export const REVIEW_LEVELS = ["quiet", "balanced", "thorough"] as const;
+export type ReviewLevel = (typeof REVIEW_LEVELS)[number];
+export const DEFAULT_REVIEW_LEVEL: ReviewLevel = "balanced";
+
+export const REASONING_EFFORTS = ["none", "low", "medium", "high"] as const;
+/**
+ * A role's reasoning setting. `auto`: the model preset's recommendation for the role (e.g. DeepSeek: no thinking for
+ * open-ended review turns, thinking for closed per-finding verification), else the provider default.
+ */
+export const REASONING_SETTINGS = ["auto", ...REASONING_EFFORTS] as const;
+export type ReasoningEffortSetting = (typeof REASONING_SETTINGS)[number];
+
+/** What happens to `low` / `info` findings. */
+export const NIT_MODES = ["off", "summary", "inline"] as const;
+export type NitMode = (typeof NIT_MODES)[number];
+
+/** Which `.prunae.yaml` `review:` keys the org lets a repository change: everything, or behaviour only. */
+export const REPO_FILE_OVERRIDES = ["all", "behavior"] as const;
+export type RepoFileOverrides = (typeof REPO_FILE_OVERRIDES)[number];
+export const DEFAULT_REPO_FILE_OVERRIDES: RepoFileOverrides = "behavior";
+
+/** Where an effective value came from. Level presets count as `default`. */
+export const PROFILE_SOURCES = ["default", "org", "repo", "file"] as const;
+export type ProfileSource = (typeof PROFILE_SOURCES)[number];
+export type ProfileLayerName = Exclude<ProfileSource, "default">;
+/** Precedence order, lowest first. */
+export const PROFILE_LAYERS: readonly ProfileLayerName[] = ["org", "repo", "file"];
+
+export const PROFILE_SOURCE_LABELS: Readonly<Record<ProfileSource, string>> = {
+  default: "default",
+  org: "org",
+  repo: "repo",
+  file: ".prunae.yaml",
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Descriptor
+// ---------------------------------------------------------------------------------------------------------------
+
+export type SettingKind =
+  | { readonly type: "enum"; readonly options: readonly string[] }
+  | { readonly type: "boolean" }
+  | { readonly type: "integer"; readonly min: number; readonly max: number; readonly unit?: string }
+  /** A number from 0 to 1. */
+  | { readonly type: "ratio" }
+  /** `token`: one word without whitespace (a model id). */
+  | { readonly type: "text"; readonly maxLength: number; readonly multiline?: boolean; readonly token?: boolean }
+  | { readonly type: "globs"; readonly maxItems: number; readonly maxLength: number };
+
+export const SETTING_GROUPS = [
+  { id: "general", label: "General" },
+  { id: "models", label: "Models" },
+  { id: "budget", label: "Budget" },
+  { id: "comments", label: "Comments" },
+  { id: "verify", label: "Verification" },
+  { id: "passes", label: "Passes" },
+  { id: "scope", label: "Scope" },
+] as const;
+export type SettingGroup = (typeof SETTING_GROUPS)[number]["id"];
+
+export interface SettingField {
+  /** Dotted path under `.prunae.yaml` `review:` (also the key of stored layers). */
+  readonly key: string;
+  readonly label: string;
+  readonly description: string;
+  readonly group: SettingGroup;
+  readonly kind: SettingKind;
+  /** The `balanced` value. Absent: unset unless a layer sets it (the pipeline picks its own fallback). */
+  readonly default?: unknown;
+  /** Per-level values that differ from `default`. */
+  readonly presets?: Partial<Readonly<Record<ReviewLevel, unknown>>>;
+  /** Spends money or time: `.prunae.yaml` may only set it under `repoFileOverrides: "all"`. */
+  readonly cost?: boolean;
+  /** `append`: every layer adds to the lower ones (globs are unioned, text is joined) instead of replacing them. */
+  readonly combine?: "append";
+  /** Other `.prunae.yaml` paths accepted for this key (shorthands). */
+  readonly aliases?: readonly string[];
+}
+
+/**
+ * Every review setting. Order is display and export order. To add a knob: add an entry here, then read
+ * `profile.values["<key>"]` where it takes effect.
+ */
+export const REVIEW_SETTINGS = [
+  {
+    key: "level",
+    label: "Level",
+    description: "Preset for every behaviour knob: quiet posts less, thorough posts more.",
+    group: "general",
+    kind: { type: "enum", options: REVIEW_LEVELS },
+    default: DEFAULT_REVIEW_LEVEL,
+  },
+  {
+    key: "models.review.model",
+    label: "Review model",
+    description: "Model of the review parts and side passes. Empty: the provider default.",
+    group: "models",
+    kind: { type: "text", maxLength: 200, token: true },
+    cost: true,
+    aliases: ["models.review"],
+  },
+  {
+    key: "models.review.reasoning",
+    label: "Review reasoning",
+    description: "Thinking effort of review turns. auto: the model preset's choice for reviews; none disables thinking.",
+    group: "models",
+    kind: { type: "enum", options: REASONING_SETTINGS },
+    default: "auto",
+    cost: true,
+  },
+  {
+    key: "models.verify.model",
+    label: "Verify model",
+    description: "Model of the self-critique that grades every draft. Empty: the review model.",
+    group: "models",
+    kind: { type: "text", maxLength: 200, token: true },
+    cost: true,
+    aliases: ["models.verify"],
+  },
+  {
+    key: "models.verify.reasoning",
+    label: "Verify reasoning",
+    description: "Thinking effort of self-critique batches. auto: the model preset's choice for verification.",
+    group: "models",
+    kind: { type: "enum", options: REASONING_SETTINGS },
+    default: "auto",
+    cost: true,
+  },
+  {
+    key: "models.mechanical.model",
+    label: "Mechanical model",
+    description: "Model of the non-thinking fallback call. Empty: the review model.",
+    group: "models",
+    kind: { type: "text", maxLength: 200, token: true },
+    cost: true,
+    aliases: ["models.mechanical"],
+  },
+  {
+    key: "budget.time_seconds",
+    label: "Time budget",
+    description: "Seconds of model work per review stage.",
+    group: "budget",
+    kind: { type: "integer", min: 1, max: 900, unit: "s" },
+    default: 300,
+    cost: true,
+  },
+  {
+    key: "comments.max_inline",
+    label: "Max inline comments",
+    description: "Inline comments per review; the rest are listed in the summary.",
+    group: "comments",
+    kind: { type: "integer", min: 0, max: 50 },
+    default: 15,
+    presets: { quiet: 5, thorough: 30 },
+  },
+  {
+    key: "comments.min_severity",
+    label: "Inline severity floor",
+    description: "Findings below this severity are listed in the summary instead of posted inline.",
+    group: "comments",
+    kind: { type: "enum", options: SEVERITIES },
+    default: "medium",
+    presets: { quiet: "high", thorough: "low" },
+  },
+  {
+    key: "comments.nits",
+    label: "Nits",
+    description: "Low and info findings: off drops them, summary lists them, inline posts them like any other.",
+    group: "comments",
+    kind: { type: "enum", options: NIT_MODES },
+    default: "summary",
+    presets: { quiet: "off", thorough: "inline" },
+  },
+  {
+    key: "verify.min_confidence",
+    label: "Min confidence",
+    description: "Confidence a draft graded likely needs to be kept.",
+    group: "verify",
+    kind: { type: "ratio" },
+    default: 0.5,
+    presets: { quiet: 0.6, thorough: 0.4 },
+  },
+  {
+    key: "verify.unverified_min_confidence",
+    label: "Unverified min confidence",
+    description: "Confidence a draft the critic could not verify needs to be kept.",
+    group: "verify",
+    kind: { type: "ratio" },
+    default: 0.85,
+    presets: { quiet: 0.9, thorough: 0.75 },
+  },
+  {
+    key: "passes.system",
+    label: "Whole-PR pass",
+    description: "Cross-file review of the whole pull request (runs with two or more parts).",
+    group: "passes",
+    kind: { type: "boolean" },
+    default: true,
+  },
+  {
+    key: "passes.security",
+    label: "Security pass",
+    description: "Dedicated security review of the pull request (runs with two or more parts).",
+    group: "passes",
+    kind: { type: "boolean" },
+    default: true,
+  },
+  {
+    key: "paths.ignore",
+    label: "Ignored paths",
+    description: "Extra globs left out of review, on top of lockfiles, generated and vendored files. Layers add up.",
+    group: "scope",
+    kind: { type: "globs", maxItems: 50, maxLength: 200 },
+    default: [],
+    combine: "append",
+  },
+  {
+    key: "incremental",
+    label: "Incremental follow-ups",
+    description: "On a push, review only the commits since the last reviewed head (off: the full PR diff).",
+    group: "scope",
+    kind: { type: "boolean" },
+    default: true,
+  },
+  {
+    key: "instructions",
+    label: "Instructions",
+    description: "Free text appended to the repository instructions of every part. Layers add up.",
+    group: "scope",
+    kind: { type: "text", maxLength: 4_000, multiline: true },
+    default: "",
+    combine: "append",
+  },
+] as const satisfies readonly SettingField[];
+
+type Fields = (typeof REVIEW_SETTINGS)[number];
+export type SettingKey = Fields["key"];
+type FieldOf<K extends SettingKey> = Extract<Fields, { key: K }>;
+type KindValue<T> = T extends { type: "enum"; options: readonly (infer O)[] }
+  ? O
+  : T extends { type: "boolean" }
+    ? boolean
+    : T extends { type: "integer" } | { type: "ratio" }
+      ? number
+      : T extends { type: "text" }
+        ? string
+        : T extends { type: "globs" }
+          ? readonly string[]
+          : never;
+export type SettingValue<K extends SettingKey> = KindValue<FieldOf<K>["kind"]>;
+
+/** The effective value of every key (keys without a default may be unset). */
+export type ProfileValues = {
+  [K in SettingKey]: FieldOf<K> extends { default: unknown } ? SettingValue<K> : SettingValue<K> | undefined;
+};
+
+/** One layer's explicit values. Absent keys inherit. */
+export type ProfileLayer = { [K in SettingKey]?: SettingValue<K> };
+
+const FIELDS: readonly SettingField[] = REVIEW_SETTINGS;
+const BY_KEY = new Map<string, SettingField>(FIELDS.map((f) => [f.key, f]));
+const BY_PATH = new Map<string, SettingField>(FIELDS.flatMap((f) => [[f.key, f] as const, ...(f.aliases ?? []).map((a) => [a, f] as const)]));
+
+export function settingField(key: string): SettingField | undefined {
+  return BY_KEY.get(key);
+}
+
+export function isSettingKey(key: string): key is SettingKey {
+  return BY_KEY.has(key);
+}
+
+export const SETTING_KEYS: readonly SettingKey[] = REVIEW_SETTINGS.map((f) => f.key);
+/** Keys `.prunae.yaml` may only set under `repoFileOverrides: "all"`. */
+export const COST_SETTING_KEYS: readonly SettingKey[] = REVIEW_SETTINGS.filter((f) => "cost" in f && f.cost).map((f) => f.key);
+
+/** Whether a `.prunae.yaml` value for `key` is honoured under `guard`. */
+export function fileMayOverride(key: SettingKey, guard: RepoFileOverrides): boolean {
+  return guard === "all" || !BY_KEY.get(key)?.cost;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------------------------------------------
+
+type Checked = { ok: true; value: unknown } | { ok: false; error: string } | { ok: "unset" };
+
+function describeKind(kind: SettingKind): string {
+  switch (kind.type) {
+    case "enum":
+      return `one of ${kind.options.join(", ")}`;
+    case "boolean":
+      return "true or false";
+    case "integer":
+      return `an integer from ${kind.min} to ${kind.max}`;
+    case "ratio":
+      return "a number from 0 to 1";
+    case "text":
+      return kind.token ? `a single word up to ${kind.maxLength} characters` : `text up to ${kind.maxLength} characters`;
+    case "globs":
+      return `a list of up to ${kind.maxItems} globs`;
+  }
+}
+
+/** Validates and normalizes one value. `unset`: empty input that means "inherit". */
+function check(field: SettingField, raw: unknown): Checked {
+  const kind = field.kind;
+  const bad = (): Checked => ({ ok: false, error: `expected ${describeKind(kind)}` });
+  if (raw === null || raw === undefined) return { ok: "unset" };
+  switch (kind.type) {
+    case "enum": {
+      // YAML 1.1 reads a bare `off` / `no` as `false`.
+      if (raw === false && kind.options.includes("off")) return { ok: true, value: "off" };
+      if (typeof raw !== "string") return bad();
+      const value = raw.trim().toLowerCase();
+      if (value === "") return { ok: "unset" };
+      return kind.options.includes(value) ? { ok: true, value } : bad();
+    }
+    case "boolean":
+      return typeof raw === "boolean" ? { ok: true, value: raw } : bad();
+    case "integer":
+      return typeof raw === "number" && Number.isInteger(raw) && raw >= kind.min && raw <= kind.max ? { ok: true, value: raw } : bad();
+    case "ratio":
+      return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= 1 ? { ok: true, value: raw } : bad();
+    case "text": {
+      if (typeof raw !== "string") return bad();
+      const value = kind.multiline ? raw.replace(/\r\n?/g, "\n").trim() : raw.trim();
+      if (value === "") return { ok: "unset" };
+      if (value.length > kind.maxLength) return bad();
+      if (kind.token && /\s/.test(value)) return bad();
+      if (!kind.multiline && /\n/.test(value)) return bad();
+      return { ok: true, value };
+    }
+    case "globs": {
+      const list = typeof raw === "string" ? [raw] : raw;
+      if (!Array.isArray(list)) return bad();
+      const out: string[] = [];
+      for (const item of list) {
+        if (typeof item !== "string") return bad();
+        const glob = item.trim();
+        if (glob === "") continue;
+        if (glob.length > kind.maxLength) return bad();
+        if (!out.includes(glob)) out.push(glob);
+      }
+      if (out.length === 0) return { ok: "unset" };
+      if (out.length > kind.maxItems) return bad();
+      return { ok: true, value: out };
+    }
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export interface LayerResult {
+  layer: ProfileLayer;
+  warnings: string[];
+}
+
+/**
+ * Validates a flat layer (`{ "comments.max_inline": 10 }`): dashboard input and stored rows. Unknown keys and invalid
+ * values are dropped with a warning; empty values mean "inherit" and are dropped silently.
+ */
+export function sanitizeLayer(raw: unknown, label: string): LayerResult {
+  const out: Record<string, unknown> = {};
+  const warnings: string[] = [];
+  if (raw === undefined || raw === null) return { layer: {}, warnings };
+  if (!isPlainObject(raw)) return { layer: {}, warnings: [`${label}: settings must be a mapping`] };
+  for (const [key, value] of Object.entries(raw)) {
+    const field = BY_KEY.get(key);
+    if (!field) {
+      warnings.push(`${label}: unknown setting "${key}"`);
+      continue;
+    }
+    const checked = check(field, value);
+    if (checked.ok === true) out[key] = checked.value;
+    else if (checked.ok === false) warnings.push(`${label}: ${key} ${checked.error}`);
+  }
+  return { layer: out as ProfileLayer, warnings };
+}
+
+const FILE_LABEL = ".prunae.yaml review";
+
+/**
+ * Reads the `review:` section of `.prunae.yaml` (already parsed into plain values) into a layer. Nested mappings map
+ * onto dotted keys (`comments: { max_inline: 10 }` → `comments.max_inline`); shorthands such as
+ * `models: { review: gpt-5.2 }` are accepted. Anything it does not understand is a warning, never an error.
+ */
+export function fileLayerFromYaml(review: unknown): LayerResult {
+  if (review === undefined || review === null) return { layer: {}, warnings: [] };
+  if (!isPlainObject(review)) return { layer: {}, warnings: [`${FILE_LABEL}: must be a mapping; ignored`] };
+  const flat: Record<string, unknown> = {};
+  const warnings: string[] = [];
+  const walk = (node: Record<string, unknown>, prefix: string) => {
+    for (const [name, value] of Object.entries(node)) {
+      const path = prefix === "" ? name : `${prefix}.${name}`;
+      const nested = isPlainObject(value) && FIELDS.some((f) => f.key.startsWith(`${path}.`));
+      if (nested) {
+        walk(value, path);
+        continue;
+      }
+      const field = BY_PATH.get(path);
+      if (!field) {
+        warnings.push(`${FILE_LABEL}.${path}: unknown setting; ignored`);
+        continue;
+      }
+      if (Object.hasOwn(flat, field.key)) {
+        warnings.push(`${FILE_LABEL}.${path}: ${field.key} is set twice; the first value is used`);
+        continue;
+      }
+      flat[field.key] = value;
+    }
+  };
+  walk(review, "");
+  const sanitized = sanitizeLayer(flat, FILE_LABEL);
+  return {
+    layer: sanitized.layer,
+    warnings: [...warnings, ...sanitized.warnings.map((w) => `${w.replace(`${FILE_LABEL}: `, `${FILE_LABEL}.`)}; using the lower layer`)],
+  };
+}
+
+/** Validates a dashboard edit: every problem, so the mutation can reject it as a whole. */
+export function validateLayerInput(raw: unknown): { layer: ProfileLayer; errors: string[] } {
+  const { layer, warnings } = sanitizeLayer(raw, "review settings");
+  return { layer, errors: warnings.map((w) => w.replace(/^review settings: /, "")) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Stored layers (dashboard rows)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The repository budget a row gets when nothing chose one (`REPO_DEFAULTS.timeBudgetSeconds`). */
+export const LEGACY_DEFAULT_BUDGET_SECONDS = 300;
+
+export interface RepoProfileRow {
+  reviewProfile?: unknown;
+  reviewModel?: string;
+  mechanicalModel?: string;
+  reviewInstructions?: string;
+  timeBudgetSeconds?: number;
+}
+
+/**
+ * The repository layer of a `repositories` row. Rows written before review profiles existed carry their settings in
+ * `reviewModel`, `mechanicalModel`, `reviewInstructions` and `timeBudgetSeconds` (the untouched default 300 reads as
+ * "inherit"); `reviewProfile` overrides them key by key.
+ */
+export function repoLayerFromRow(row: RepoProfileRow): LayerResult {
+  const legacy: Record<string, unknown> = {};
+  if (row.reviewModel?.trim()) legacy["models.review.model"] = row.reviewModel;
+  if (row.mechanicalModel?.trim()) legacy["models.mechanical.model"] = row.mechanicalModel;
+  if (row.reviewInstructions?.trim()) legacy.instructions = row.reviewInstructions;
+  if (row.timeBudgetSeconds !== undefined && row.timeBudgetSeconds !== LEGACY_DEFAULT_BUDGET_SECONDS) {
+    legacy["budget.time_seconds"] = row.timeBudgetSeconds;
+  }
+  const merged = isPlainObject(row.reviewProfile) ? { ...legacy, ...row.reviewProfile } : legacy;
+  return sanitizeLayer(merged, "repository review profile");
+}
+
+/** The legacy columns a repository layer mirrors, so readers of the old fields keep working. */
+export function legacyRepoColumns(layer: ProfileLayer): {
+  reviewModel: string | undefined;
+  mechanicalModel: string | undefined;
+  reviewInstructions: string | undefined;
+  timeBudgetSeconds: number;
+} {
+  return {
+    reviewModel: layer["models.review.model"],
+    mechanicalModel: layer["models.mechanical.model"],
+    reviewInstructions: layer.instructions,
+    timeBudgetSeconds: layer["budget.time_seconds"] ?? LEGACY_DEFAULT_BUDGET_SECONDS,
+  };
+}
+
+/** Org model roles (`orgSettings.modelRoles`) as the review settings they carry. */
+export interface ModelRoleSetting {
+  role: "review" | "critique" | "chat" | "mechanical";
+  model: string;
+  reasoning: ReasoningEffortSetting;
+  endpointId?: string;
+}
+
+const ROLE_KEYS = {
+  review: { model: "models.review.model", reasoning: "models.review.reasoning" },
+  critique: { model: "models.verify.model", reasoning: "models.verify.reasoning" },
+  mechanical: { model: "models.mechanical.model", reasoning: undefined },
+} as const satisfies Partial<Record<ModelRoleSetting["role"], { model: SettingKey; reasoning: SettingKey | undefined }>>;
+
+/** Keys the org layer keeps in `modelRoles` (with the role's endpoint) instead of `reviewDefaults`. */
+export const MODEL_ROLE_KEYS: readonly SettingKey[] = Object.values(ROLE_KEYS).flatMap((k) => [k.model, ...(k.reasoning ? [k.reasoning] : [])]);
+
+/** The org layer: model roles (models and reasoning) plus `orgSettings.reviewDefaults`. */
+export function orgLayerFromSettings(settings: { reviewDefaults?: unknown; modelRoles?: readonly ModelRoleSetting[] } | null | undefined): LayerResult {
+  const fromRoles: Record<string, unknown> = {};
+  for (const role of settings?.modelRoles ?? []) {
+    const keys = role.role === "chat" ? undefined : ROLE_KEYS[role.role];
+    if (!keys) continue;
+    if (role.model.trim()) fromRoles[keys.model] = role.model;
+    // `auto` is the field default: a role row always carries a reasoning value, so `auto` means "not pinned".
+    if (keys.reasoning && role.reasoning !== "auto") fromRoles[keys.reasoning] = role.reasoning;
+  }
+  const stored = isPlainObject(settings?.reviewDefaults) ? settings.reviewDefaults : {};
+  const fromDefaults = Object.fromEntries(Object.entries(stored).filter(([key]) => !(MODEL_ROLE_KEYS as readonly string[]).includes(key)));
+  return sanitizeLayer({ ...fromRoles, ...fromDefaults }, "org review defaults");
+}
+
+/**
+ * Folds an org layer back into `modelRoles` (keeping each role's endpoint and the chat role) and the rest of the
+ * layer (`reviewDefaults`). A role with no model, no reasoning and no endpoint is removed.
+ */
+export function splitOrgLayer(
+  layer: ProfileLayer,
+  roles: readonly ModelRoleSetting[],
+): { modelRoles: ModelRoleSetting[]; reviewDefaults: ProfileLayer } {
+  const reviewDefaults: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(layer)) if (!(MODEL_ROLE_KEYS as readonly string[]).includes(key)) reviewDefaults[key] = value;
+  const out: ModelRoleSetting[] = roles.filter((r) => r.role === "chat").map((r) => ({ ...r }));
+  for (const [role, keys] of Object.entries(ROLE_KEYS) as [keyof typeof ROLE_KEYS, (typeof ROLE_KEYS)[keyof typeof ROLE_KEYS]][]) {
+    const existing = roles.find((r) => r.role === role);
+    const model = (layer[keys.model] as string | undefined) ?? "";
+    const reasoning = keys.reasoning ? (layer[keys.reasoning] as ReasoningEffortSetting | undefined) : undefined;
+    if (model === "" && reasoning === undefined && existing?.endpointId === undefined) continue;
+    out.push({
+      role,
+      ...(existing?.endpointId !== undefined ? { endpointId: existing.endpointId } : {}),
+      model,
+      // A role row always carries a reasoning value: `auto` for review and verify; the mechanical role keeps its own
+      // (its calls never think).
+      reasoning: reasoning ?? (role === "mechanical" ? (existing?.reasoning ?? "none") : "auto"),
+    });
+  }
+  return { modelRoles: out, reviewDefaults: reviewDefaults as ProfileLayer };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Resolution
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface ReviewProfile {
+  version: 1;
+  level: ReviewLevel;
+  values: ProfileValues;
+  /** Which layer each effective value came from. */
+  sources: Record<SettingKey, ProfileSource>;
+  repoFileOverrides: RepoFileOverrides;
+  /** Invalid or ignored values (each fell back to the lower layer). */
+  warnings: string[];
+}
+
+export interface ResolveProfileInput {
+  org?: ProfileLayer;
+  repo?: ProfileLayer;
+  file?: ProfileLayer;
+  repoFileOverrides?: RepoFileOverrides;
+  /** Warnings gathered while reading the layers, carried into the profile. */
+  warnings?: readonly string[];
+}
+
+/** The values of a level preset (defaults with the level's overrides), every key included. */
+export function presetValues(level: ReviewLevel): ProfileValues {
+  const values: Record<string, unknown> = {};
+  for (const field of FIELDS) {
+    const preset = field.presets?.[level];
+    const value = preset !== undefined ? preset : field.default;
+    values[field.key] = Array.isArray(value) ? [...(value as unknown[])] : value;
+  }
+  values.level = level;
+  return values as ProfileValues;
+}
+
+function combine(field: SettingField, lower: unknown, upper: unknown): unknown {
+  if (field.combine !== "append") return upper;
+  if (field.kind.type === "globs") return [...new Set([...((lower as string[] | undefined) ?? []), ...(upper as string[])])];
+  const parts = [lower, upper].filter((p): p is string => typeof p === "string" && p.trim() !== "");
+  return parts.join("\n\n");
+}
+
+/** Merges the layers over the effective level's preset, recording each key's source. */
+export function resolveReviewProfile(input: ResolveProfileInput = {}): ReviewProfile {
+  const guard = input.repoFileOverrides ?? DEFAULT_REPO_FILE_OVERRIDES;
+  const warnings = [...(input.warnings ?? [])];
+  let level: ReviewLevel = DEFAULT_REVIEW_LEVEL;
+  for (const name of PROFILE_LAYERS) level = input[name]?.level ?? level;
+
+  const values = presetValues(level) as Record<string, unknown>;
+  const sources = Object.fromEntries(FIELDS.map((f) => [f.key, "default"])) as Record<SettingKey, ProfileSource>;
+  for (const name of PROFILE_LAYERS) {
+    const layer = input[name];
+    if (!layer) continue;
+    for (const [key, value] of Object.entries(layer)) {
+      const field = BY_KEY.get(key);
+      if (!field || value === undefined) continue;
+      if (name === "file" && !fileMayOverride(key as SettingKey, guard)) {
+        warnings.push(`${FILE_LABEL}.${key}: ignored; models, reasoning and the time budget are set in the dashboard (repoFileOverrides: behavior)`);
+        continue;
+      }
+      values[key] = combine(field, values[key], value);
+      sources[key as SettingKey] = name;
+    }
+  }
+  return { version: 1, level, values: values as ProfileValues, sources, repoFileOverrides: guard, warnings };
+}
+
+/** Re-validates a profile read back from storage (an R2 trace), or `null` when it is not one. */
+export function reviveReviewProfile(raw: unknown): ReviewProfile | null {
+  if (!isPlainObject(raw) || raw.version !== 1 || !isPlainObject(raw.values) || !isPlainObject(raw.sources)) return null;
+  const level = typeof raw.level === "string" && (REVIEW_LEVELS as readonly string[]).includes(raw.level) ? (raw.level as ReviewLevel) : null;
+  if (!level) return null;
+  const { layer } = sanitizeLayer(raw.values, "stored profile");
+  const values = { ...presetValues(level), ...layer } as Record<string, unknown>;
+  for (const field of FIELDS) if (!(field.key in layer) && field.default === undefined) delete values[field.key];
+  const sources = Object.fromEntries(
+    FIELDS.map((f) => {
+      const s = (raw.sources as Record<string, unknown>)[f.key];
+      return [f.key, typeof s === "string" && (PROFILE_SOURCES as readonly string[]).includes(s) ? s : "default"];
+    }),
+  ) as Record<SettingKey, ProfileSource>;
+  const guard = raw.repoFileOverrides === "all" ? "all" : "behavior";
+  const warnings = Array.isArray(raw.warnings) ? raw.warnings.filter((w): w is string => typeof w === "string") : [];
+  return { version: 1, level, values: values as ProfileValues, sources, repoFileOverrides: guard, warnings };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Presentation
+// ---------------------------------------------------------------------------------------------------------------
+
+/** A short human rendering of one value (`—` when unset). */
+export function formatSettingValue(key: SettingKey | string, value: unknown): string {
+  const field = BY_KEY.get(key);
+  if (value === undefined || value === null || value === "") return "—";
+  if (!field) return String(value);
+  switch (field.kind.type) {
+    case "boolean":
+      return value ? "on" : "off";
+    case "integer":
+      return field.kind.unit ? `${String(value)} ${field.kind.unit}` : String(value);
+    case "ratio":
+      return typeof value === "number" ? value.toFixed(2) : String(value);
+    case "globs":
+      return Array.isArray(value) && value.length > 0 ? value.join(", ") : "none";
+    case "text":
+      return typeof value === "string" && value.length > 60 ? `${value.slice(0, 59)}…` : String(value);
+    default:
+      return String(value);
+  }
+}
+
+/** One diagnostics line: `profile: balanced (repo) · max 15 inline · floor medium · nits summary`. */
+export function formatProfileLine(profile: ReviewProfile): string {
+  const v = profile.values;
+  const parts = [
+    `profile: ${profile.level} (${PROFILE_SOURCE_LABELS[profile.sources.level]})`,
+    `max ${v["comments.max_inline"]} inline`,
+    `floor ${v["comments.min_severity"]}`,
+    `nits ${v["comments.nits"]}`,
+  ];
+  if (!v["passes.system"]) parts.push("whole-PR pass off");
+  if (!v["passes.security"]) parts.push("security pass off");
+  if (!v.incremental) parts.push("incremental off");
+  if (v["paths.ignore"].length > 0) parts.push(`${v["paths.ignore"].length} ignored glob${v["paths.ignore"].length === 1 ? "" : "s"}`);
+  return parts.join(" · ");
+}
+
+const YAML_RESERVED = /^(?:true|false|yes|no|on|off|null|~|y|n)$/i;
+
+function yamlScalar(value: unknown): string {
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  const text = String(value);
+  if (/^[A-Za-z][\w./-]*$/.test(text) && !YAML_RESERVED.test(text)) return text;
+  return JSON.stringify(text);
+}
+
+/**
+ * The profile's effective values as a `.prunae.yaml` `review:` section (readable by Prunae's YAML subset). Unset keys
+ * are left out; cost keys only appear when `.prunae.yaml` may set them.
+ */
+export function renderProfileYaml(values: Partial<ProfileValues>, options: { repoFileOverrides?: RepoFileOverrides; header?: string } = {}): string {
+  const guard = options.repoFileOverrides ?? DEFAULT_REPO_FILE_OVERRIDES;
+  type Node = Map<string, Node | unknown>;
+  const root: Node = new Map();
+  for (const field of FIELDS) {
+    const value = (values as Record<string, unknown>)[field.key];
+    if (value === undefined || value === "") continue;
+    if (!fileMayOverride(field.key as SettingKey, guard)) continue;
+    const segments = field.key.split(".");
+    let node = root;
+    for (const segment of segments.slice(0, -1)) {
+      let next = node.get(segment);
+      if (!(next instanceof Map)) {
+        next = new Map();
+        node.set(segment, next);
+      }
+      node = next as Node;
+    }
+    node.set(segments[segments.length - 1] as string, value);
+  }
+  const lines: string[] = [];
+  if (options.header) for (const line of options.header.split("\n")) lines.push(`# ${line}`);
+  if (guard === "behavior") lines.push("# Models, reasoning and the time budget are set in the Prunae dashboard (repoFileOverrides: behavior).");
+  lines.push("review:");
+  const emit = (node: Node, depth: number) => {
+    const pad = "  ".repeat(depth);
+    for (const [name, value] of node) {
+      if (value instanceof Map) {
+        lines.push(`${pad}${name}:`);
+        emit(value as Node, depth + 1);
+      } else if (Array.isArray(value)) {
+        lines.push(`${pad}${name}: [${value.map((item) => JSON.stringify(String(item))).join(", ")}]`);
+      } else if (typeof value === "string" && value.includes("\n")) {
+        lines.push(`${pad}${name}: |`);
+        for (const line of value.split("\n")) lines.push(line === "" ? "" : `${pad}  ${line}`);
+      } else {
+        lines.push(`${pad}${name}: ${yamlScalar(value)}`);
+      }
+    }
+  };
+  emit(root, 1);
+  return `${lines.join("\n")}\n`;
+}
