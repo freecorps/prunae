@@ -561,6 +561,16 @@ describe("@prunae PR chat", () => {
     expect(first.reasoning_effort).toBe("none");
   });
 
+  it("ignores a chat role whose endpoint is disabled instead of sending its model to the repository endpoint", async () => {
+    const org = await setupOrg("Offroleco", 7093, 70_093, "shop", () => textAnswer("Totals live in `src/cart/total.ts:3`."));
+    const other = await ok("mutation", "endpoints:create", { name: "other-llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 8 }, org.shard);
+    await ok("mutation", "endpoints:setModelRoles", { roles: [{ role: "chat", endpointId: other, model: "other-model", reasoning: "auto" }] }, org.shard);
+    await ok("mutation", "endpoints:update", { endpointId: other, enabled: false }, org.shard);
+    const mention = await deliver("issue_comment", issueComment(org, 9, 55_520, "@prunae where is the total?"));
+    await waitFor(() => ok("query", "chat:getThread", { threadId: mention.body.dispatch.threadId }, org.shard), answered);
+    expect(org.llm.calls[0]!.body.model).toBe(MODEL);
+  });
+
   it("asks a mention to retry, without posting tool markup, when the model never answers", async () => {
     const org = await setupOrg("Emptyco", 7092, 70_092, "shop", () => textAnswer(""));
     const mention = await deliver("issue_comment", issueComment(org, 9, 55_518, "@prunae where is the total?"));

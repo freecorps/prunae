@@ -470,14 +470,17 @@ export const runContext = internalQuery({
       .collect()
       .filter((f) => f.status !== "draft")
       .sort((a, b) => a.createdAt - b.createdAt);
-    const chatRole = ctx.db.query("orgSettings").first()?.modelRoles.find((r) => r.role === "chat") ?? null;
-    const chatEndpoint = chatRole?.endpointId !== undefined ? ctx.db.get(chatRole.endpointId) : null;
+    // The chat role names a model for its own endpoint. When that endpoint is gone or disabled the whole role is
+    // ignored, so its model id is never sent to the repository's fallback endpoint.
+    const role = ctx.db.query("orgSettings").first()?.modelRoles.find((r) => r.role === "chat") ?? null;
+    const roleEndpoint = role?.endpointId !== undefined ? ctx.db.get(role.endpointId) : null;
+    const chatRole = role && (role.endpointId === undefined || roleEndpoint?.enabled) ? role : null;
     return {
       message,
       thread,
       repo,
       chatRole,
-      endpoint: chatEndpoint?.enabled ? chatEndpoint : endpointFor(ctx, repo),
+      endpoint: chatRole && roleEndpoint?.enabled ? roleEndpoint : endpointFor(ctx, repo),
       trigger,
       history,
       finding,
@@ -1201,6 +1204,8 @@ export const runAgent = internalAction({
             ? `⚠️ I can't answer yet: ${message}. An org admin can fix this in the Prunae dashboard.`
             : `⚠️ Sorry — I couldn't finish this answer (${message}).`,
         status: "error",
+        // A failed reply on a finding thread stays off GitHub, like an empty one; setup problems are still shown.
+        ...(stage === "thread_reply" && !(error instanceof ChatSetupError) ? { silent: true } : {}),
         citations: [],
         error: message,
       };
