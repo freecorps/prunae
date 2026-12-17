@@ -545,6 +545,43 @@ describe("@prunae PR chat", () => {
     expect(posted[0]!.body.body).toBe(`@dev ${answer}`);
   });
 
+  it("answers on DeepSeek without thinking and uses the org chat role's model", async () => {
+    const org = await setupOrg("Rolechatco", 7091, 70_091, "shop", () => textAnswer("Totals live in `src/cart/total.ts:3`."));
+    await ok(
+      "mutation",
+      "endpoints:setModelRoles",
+      { roles: [{ role: "chat", endpointId: org.endpointId, model: "deepseek-v4.1-flash-eco", reasoning: "high" }] },
+      org.shard,
+    );
+    const mention = await deliver("issue_comment", issueComment(org, 9, 55_519, "@prunae where is the total?"));
+    await waitFor(() => ok("query", "chat:getThread", { threadId: mention.body.dispatch.threadId }, org.shard), answered);
+    const first = org.llm.calls[0]!.body;
+    expect(first.model).toBe("deepseek-v4.1-flash-eco");
+    // DeepSeek's thinking never converges on an open-ended answer: even a pinned level is sent as no thinking.
+    expect(first.reasoning_effort).toBe("none");
+  });
+
+  it("ignores a chat role whose endpoint is disabled instead of sending its model to the repository endpoint", async () => {
+    const org = await setupOrg("Offroleco", 7093, 70_093, "shop", () => textAnswer("Totals live in `src/cart/total.ts:3`."));
+    const other = await ok("mutation", "endpoints:create", { name: "other-llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 8 }, org.shard);
+    await ok("mutation", "endpoints:setModelRoles", { roles: [{ role: "chat", endpointId: other, model: "other-model", reasoning: "auto" }] }, org.shard);
+    await ok("mutation", "endpoints:update", { endpointId: other, enabled: false }, org.shard);
+    const mention = await deliver("issue_comment", issueComment(org, 9, 55_520, "@prunae where is the total?"));
+    await waitFor(() => ok("query", "chat:getThread", { threadId: mention.body.dispatch.threadId }, org.shard), answered);
+    expect(org.llm.calls[0]!.body.model).toBe(MODEL);
+  });
+
+  it("asks a mention to retry, without posting tool markup, when the model never answers", async () => {
+    const org = await setupOrg("Emptyco", 7092, 70_092, "shop", () => textAnswer(""));
+    const mention = await deliver("issue_comment", issueComment(org, 9, 55_518, "@prunae where is the total?"));
+    const thread = await waitFor(() => ok("query", "chat:getThread", { threadId: mention.body.dispatch.threadId }, org.shard), answered);
+    const last = thread.messages.at(-1);
+    expect(last.status).toBe("error");
+    expect(last.text).toContain("Please retry");
+    // The direct answer was retried once before giving up.
+    expect(org.llm.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
   it("answers dashboard messages in the same thread model (chat:sendMessage)", async () => {
     const org = await setupOrg("Dashco", 7002, 70_002, "shop", (call) =>
       call.kind === "chat1" ? textAnswer("Totals are computed in `src/cart/total.ts:3`.") : textAnswer("unexpected"),

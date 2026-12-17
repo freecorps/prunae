@@ -56,7 +56,7 @@ import { LlmError } from "../src/llm/errors.ts";
 import { runStructured, type AttemptResult } from "../src/llm/structured.ts";
 import { hasToolMarkup as hasRawToolMarkup, stripToolMarkup } from "../src/llm/textToolCalls.ts";
 import type { LlmMessage } from "../src/llm/types.ts";
-import type { LlmEndpointConfig } from "../src/llm/presets.ts";
+import { effectiveOutputCap, openEndedReasoning, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import { getReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
 import { redactText } from "../src/review/trace.ts";
 import {
@@ -470,11 +470,17 @@ export const runContext = internalQuery({
       .collect()
       .filter((f) => f.status !== "draft")
       .sort((a, b) => a.createdAt - b.createdAt);
+    // The chat role names a model for its own endpoint. When that endpoint is gone or disabled the whole role is
+    // ignored, so its model id is never sent to the repository's fallback endpoint.
+    const role = ctx.db.query("orgSettings").first()?.modelRoles.find((r) => r.role === "chat") ?? null;
+    const roleEndpoint = role?.endpointId !== undefined ? ctx.db.get(role.endpointId) : null;
+    const chatRole = role && (role.endpointId === undefined || roleEndpoint?.enabled) ? role : null;
     return {
       message,
       thread,
       repo,
-      endpoint: endpointFor(ctx, repo),
+      chatRole,
+      endpoint: chatRole && roleEndpoint?.enabled ? roleEndpoint : endpointFor(ctx, repo),
       trigger,
       history,
       finding,
@@ -727,6 +733,8 @@ interface AgentOutcome {
   verdict?: FixVerdict;
   /** Resolve the finding's GitHub thread once the reply is posted. */
   resolveThread?: boolean;
+  /** Keep the reply off GitHub (an empty answer is worse than none); the dashboard still shows the failure. */
+  silent?: boolean;
   lookups?: number;
 }
 
@@ -740,7 +748,8 @@ const PROVIDER_DEFAULT_CHAT_MODEL: Readonly<Record<string, string>> = {
 
 function requireModel(context: RunContext): { endpoint: Doc<"llmEndpoints">; model: string } {
   if (!context.endpoint) throw new ChatSetupError("no LLM endpoint is configured for this repository");
-  const model = context.repo.reviewModel?.trim() || PROVIDER_DEFAULT_CHAT_MODEL[context.endpoint.provider];
+  // The org's chat role wins; then the repository's review model; then the provider default.
+  const model = context.chatRole?.model.trim() || context.repo.reviewModel?.trim() || PROVIDER_DEFAULT_CHAT_MODEL[context.endpoint.provider];
   if (!model) throw new ChatSetupError("the repository has no review model configured");
   return { endpoint: context.endpoint, model };
 }
@@ -769,11 +778,17 @@ async function runChat(ctx: ActionCtx, context: RunContext, github: ReviewGitHub
 
   const bucket = bucketOf(ctx);
   const canLookUp = bucket !== null && head.headSha !== null && SHA_RE.test(head.headSha);
+  // A chat answer is open-ended: models whose thinking never converges there (DeepSeek) answer without thinking, and a
+  // thinking answer gets the model's reasoning reserve on top of its cap, so thinking cannot eat the whole reply.
+  const config = endpointConfig(endpoint, undefined);
+  const chatReasoning = context.chatRole?.reasoning;
+  const reasoningEffort = openEndedReasoning(config, model, chatReasoning === undefined || chatReasoning === "auto" ? "low" : chatReasoning);
+  const thinking = reasoningEffort !== "none";
   const base: Omit<LlmRequest, "messages"> = {
     model,
-    reasoningMode: "thinking",
-    reasoningEffort: "low",
-    maxOutputTokens: getReviewRuntime().maxOutputTokens ?? 2_000,
+    reasoningMode: thinking ? "thinking" : "none",
+    ...(thinking && reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    maxOutputTokens: effectiveOutputCap(config, model, getReviewRuntime().maxOutputTokens ?? 2_000, thinking),
     deadlineMs: 120_000,
   };
   const started = Date.now();
@@ -835,7 +850,7 @@ async function runChat(ctx: ActionCtx, context: RunContext, github: ReviewGitHub
   // direct answer without tools or thinking, from what was gathered.
   if (answer.trim() === "") {
     const gathered = results.filter((r) => !r.isError).map((r) => r.content.trimEnd()).join("\n\n");
-    const final = await complete({
+    const direct = () => complete({
       ...base,
       reasoningMode: "none",
       messages: [
@@ -845,16 +860,38 @@ async function runChat(ctx: ActionCtx, context: RunContext, github: ReviewGitHub
           content: `${gathered.trim() !== "" ? `Repository lookups already made:\n\n${bounded(gathered, 6_000)}\n\n` : ""}Answer the question now in plain prose. No tool calls are available.`,
         },
       ],
-    }).catch(() => null);
+    });
+    // One retry after a short pause: a refused or dropped call (e.g. a saturated plan) should not cost the answer.
+    const final = await direct().catch(async (error: unknown) => {
+      console.error(`prunae: chat direct answer failed, retrying: ${describe(error)}`);
+      await (getReviewRuntime().sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(3_000);
+      return direct().catch((retryError: unknown) => {
+        console.error(`prunae: chat direct answer failed again: ${describe(retryError)}`);
+        return null;
+      });
+    });
     if (final) {
       markupSeen ||= hasRawToolMarkup(final.text);
       answer = stripToolMarkup(final.text);
     }
   }
-  const text =
-    answer.trim() === "" && markupSeen
-      ? "I couldn't read the response to the repository lookup. Please retry with a file path and line number."
-      : redactText(answer.trim() || "I couldn't put together an answer from the code I looked at.").slice(0, ANSWER_MAX_CHARS);
+  if (answer.trim() === "") {
+    // Nothing usable. A reply to the bot's own finding thread stays off GitHub (an empty apology helps nobody; the
+    // dashboard keeps the failure). A direct question still gets a short note so the asker knows to retry.
+    const why = markupSeen ? "the model answered only with tool markup" : "the model returned no answer";
+    return {
+      text: markupSeen
+        ? "I couldn't read the response to the repository lookup. Please retry with a file path and line number."
+        : "I couldn't produce an answer this time. Please retry, ideally naming a file and line.",
+      status: "error",
+      error: why,
+      ...(stage === "thread_reply" ? { silent: true } : {}),
+      citations: results.flatMap((r) => (r.citation ? [r.citation] : [])),
+      reasoningMs: Date.now() - started,
+      lookups: results.length,
+    };
+  }
+  const text = redactText(answer.trim()).slice(0, ANSWER_MAX_CHARS);
   return {
     text,
     status: "done",
@@ -1167,6 +1204,8 @@ export const runAgent = internalAction({
             ? `⚠️ I can't answer yet: ${message}. An org admin can fix this in the Prunae dashboard.`
             : `⚠️ Sorry — I couldn't finish this answer (${message}).`,
         status: "error",
+        // A failed reply on a finding thread stays off GitHub, like an empty one; setup problems are still shown.
+        ...(stage === "thread_reply" && !(error instanceof ChatSetupError) ? { silent: true } : {}),
         citations: [],
         error: message,
       };
@@ -1183,7 +1222,7 @@ export const runAgent = internalAction({
       ...(outcome.error !== undefined ? { error: outcome.error } : {}),
     });
 
-    const githubCommentId = await post(ctx, github, context, outcome.text);
+    const githubCommentId = outcome.silent ? null : await post(ctx, github, context, outcome.text);
     const threadResolved = outcome.resolveThread ? await resolveFindingThread(github, context) : false;
     if (githubCommentId !== null) await react(github, context, "rocket");
     return {
