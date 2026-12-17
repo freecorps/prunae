@@ -337,6 +337,11 @@ export const RETIRED_SETTINGS: Readonly<Record<string, string>> = {
     "retired: findings the verifier could not confirm are never posted inline (serious ones are listed for a human); see verify.inline",
 };
 
+/** The retirement note of `key`, if it is a retired setting (own keys only: `constructor` is not a setting). */
+function retiredSetting(key: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(RETIRED_SETTINGS, key) ? RETIRED_SETTINGS[key] : undefined;
+}
+
 export function settingField(key: string): SettingField | undefined {
   return BY_KEY.get(key);
 }
@@ -444,7 +449,7 @@ export function sanitizeLayer(raw: unknown, label: string): LayerResult {
   if (!isPlainObject(raw)) return { layer: {}, warnings: [`${label}: settings must be a mapping`] };
   for (const [key, value] of Object.entries(raw)) {
     const field = BY_KEY.get(key);
-    if (!field && key in RETIRED_SETTINGS) continue;
+    if (!field && retiredSetting(key) !== undefined) continue;
     if (!field) {
       warnings.push(`${label}: unknown setting "${key}"`);
       continue;
@@ -478,7 +483,7 @@ export function fileLayerFromYaml(review: unknown): LayerResult {
         continue;
       }
       const field = BY_PATH.get(path);
-      const retired = RETIRED_SETTINGS[path];
+      const retired = retiredSetting(path);
       if (!field && retired !== undefined) {
         warnings.push(`${FILE_LABEL}.${path}: ${retired}; ignored`);
         continue;

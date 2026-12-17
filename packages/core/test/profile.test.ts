@@ -231,6 +231,11 @@ describe(".prunae.yaml review section", () => {
       layer: { "verify.rounds": 1 },
       warnings: [],
     });
+    expect(fileLayerFromYaml({ constructor: 1, toString: "x" }).warnings).toEqual([
+      ".prunae.yaml review.constructor: unknown setting; ignored",
+      ".prunae.yaml review.toString: unknown setting; ignored",
+    ]);
+    expect(sanitizeLayer({ constructor: 1 }, "t").warnings).toEqual(['t: unknown setting "constructor"']);
     expect(fileLayerFromYaml({ verify: { rounds: 5 } }).warnings).toEqual([
       ".prunae.yaml review.verify.rounds expected an integer from 0 to 4; using the lower layer",
     ]);
