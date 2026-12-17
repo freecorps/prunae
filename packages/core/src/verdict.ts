@@ -270,6 +270,11 @@ export interface ReviewSummaryInput {
    * withhold silently. Listed under "Needs a human look".
    */
   needsHumanLook?: readonly SummaryFinding[];
+  /**
+   * Defects the verifier confirmed in code this PR did not introduce. Informational: never inline, never counted in
+   * the verdict. Listed under "Pre-existing issues".
+   */
+  preExisting?: readonly SummaryFinding[];
   /** Operational notes (stages left out, verification that ran out of time…), shown collapsed. */
   diagnostics?: readonly string[];
   /** Cap on summary-only findings listed. Default 30. */
@@ -328,9 +333,14 @@ export function formatReviewSummary(input: ReviewSummaryInput): string {
   if (input.needsHumanLook && input.needsHumanLook.length > 0) {
     const list = findingList("Needs a human look", input.needsHumanLook, max);
     const [title = "", ...rest] = list.split("\n\n");
-    sections.push([title, "Verification did not finish for these drafts, so they are unconfirmed and not posted as comments. Please check them by hand.", ...rest].join("\n\n"));
+    sections.push([title, "The verifier could not confirm or refute these drafts, so they are not posted as comments. Please check them by hand.", ...rest].join("\n\n"));
   }
   if (input.unanchored && input.unanchored.length > 0) sections.push(findingList("Outside the diff", input.unanchored, max));
+  if (input.preExisting && input.preExisting.length > 0) {
+    const list = findingList("Pre-existing issues", input.preExisting, max);
+    const [title = "", ...rest] = list.split("\n\n");
+    sections.push([title, "Confirmed in code this pull request did not introduce. Not counted in the verdict.", ...rest].join("\n\n"));
+  }
   if (input.overflow && input.overflow.length > 0) sections.push(findingList("More findings", input.overflow, max));
 
   if (input.skippedFiles && input.skippedFiles.length > 0) {
