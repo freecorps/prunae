@@ -86,7 +86,8 @@ describe("auth gate", () => {
     expect(await screen.findByText("No API attached")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Explore the preview workspace/ }));
     expect(await screen.findByRole("navigation", { name: "Main" })).toBeTruthy();
-    expect(screen.getByText("Preview workspace")).toBeTruthy();
+    // The top bar carries the data source; the Overview no longer repeats it.
+    expect(screen.getAllByText("Preview").length).toBeGreaterThan(0);
     expect(localStorage.getItem("prunae-preview")).toBe("1");
   });
 
