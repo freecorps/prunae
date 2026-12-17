@@ -60,6 +60,9 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
   │      ├── whole-PR system pass (when parts >= 2)  ─┐ on failure: 1 fast non-thinking pass,
   │      └── security pass                            ─┘ left out only when that fails too
   │
+  ├──► evidence gates (deterministic, no LLM; ember/gates.ts)
+  │      thread sync → quote re-anchor → unchanged code → hedging → rejected memory → absence claims
+  │
   ├──► [after parts complete, parallel batches sharing one deadline]
   │      └── self-critique batches (grade each draft finding: proven | likely | unverified | dismissed)
   │            a batch that fails, times out or answers unparseably is retried one draft at a time
@@ -119,6 +122,37 @@ the output cap on reasoning can't turn a failed answer into "nothing to report":
 - **Posting boundary.** Every GitHub adapter is wrapped by `guardOutbound` (`src/github/outbound.ts`). Review
   bodies, inline comments, replies, issue comments and check-run output lose raw tool markup before posting.
   Markup quoted in code is kept.
+
+### Evidence Gates
+Between drafting and self-critique, every draft passes deterministic gates (`@freecorps/prunae-core`
+`runEvidenceGates`, wired in `ember/gates.ts`). A gate only removes a draft on positive evidence; missing inputs keep it.
+Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDetail`) and in
+`traces/<org>/<reviewId>/gates.json`; dropped drafts become `dismissed` and never reach critique.
+- **Quote** (`gates.quote`). `submit_review` requires a verbatim `quote` of the head-side code. Matching tolerates
+  indentation, whitespace runs, CRLF, copied diff markers and line-number gutters, a line cut short with `…`, and a
+  `…` line standing for skipped lines. Found: `line`/`endLine` move to the occurrence nearest the model's line
+  (`reanchored`). Found nowhere: `quote_not_found`. No quote (older drafts): kept, `unanchored`, so verification can be
+  stricter.
+- **Change.** A quoted range with no added line or deletion point within three lines is `unchanged_code`, except for
+  security findings.
+- **Hedging** (`gates.hedging`). A phrase table (`HEDGING_PHRASES`, English and Portuguese) marks requests,
+  speculation, questions, test/doc asks and style preferences. The draft is dropped only when no clause without a
+  hedge states a concrete failure (`CONCRETE_FAILURE_PATTERNS`).
+- **Rejected memory** (`gates.rejected_memory`). Dismissals, `-1` reactions, `@prunae ignore` and disputing replies
+  store a fingerprint (`rejectedFindings`): normalized path, enclosing symbol (`symbols.ts`), category and stemmed
+  title tokens. Same PR: Jaccard ≥ 0.5 with a compatible symbol. Other PRs: ≥ 0.8 with the same symbol, never for
+  security or data-loss.
+- **Absence claims.** "`x` does not exist / is not exported / is not imported", a missing module or file: checked
+  against the head tree and files (declarations, export lists, `export *` re-exports, CommonJS, imports, package.json
+  dependencies and workspace names) through the R2 snapshot cache, with a bounded scan. Found: `absence_refuted`,
+  with `path:line` as evidence.
+- **Thread state.** Resolving a Prunae review thread on GitHub (`pull_request_review_thread`, or seen when the gate
+  step lists the PR's threads) marks its findings `resolved` (`resolvedVia: "github_thread"`), so later rounds stop
+  carrying them and the check stops counting them. When nothing is left open, the latest review's check run turns
+  `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again.
+
+The review diagnostics carry one line of counts per reason. The gate step never fails a review: on an error or after
+30 seconds, the remaining drafts go to critique untouched and a notice says why.
 
 ### Incremental Scope
 A follow-up round reviews only the commits since the last reviewed head when that head is an ancestor of the new
