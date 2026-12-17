@@ -13,3 +13,8 @@ export * from "./quality.ts";
 export * from "./dependencies.ts";
 export * from "./autofix.ts";
 export * from "./profile.ts";
+export * from "./quote.ts";
+export * from "./hedging.ts";
+export * from "./absence.ts";
+export * from "./rejections.ts";
+export * from "./gates.ts";
