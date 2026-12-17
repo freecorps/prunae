@@ -1,26 +1,25 @@
 import { makeFunctionReference } from "@freecorps/ember-client";
-import { Activity, CheckCircle2, Cpu, Gauge, GitPullRequest, Settings2, ShieldCheck } from "lucide-react";
-import { motion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Settings2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { PageHeader } from "@/components/common/page-header";
 import { planById, providerById } from "@/components/onboarding/llm-presets";
 import { OnboardingWizard, type OnboardingResult } from "@/components/onboarding/onboarding-wizard";
 import type { OnboardingRepo } from "@/components/onboarding/preview-repos";
+import { KpiStrip } from "@/components/overview/kpi-strip";
+import { attentionReviews } from "@/components/overview/attention";
+import { LiveCard, NeedsAttention, SpendCard } from "@/components/overview/overview-cards";
+import { OverviewPulseProvider } from "@/components/overview/overview-pulse-provider";
+import { SetupBanner, type SetupStepState } from "@/components/overview/setup-banner";
+import { isRunning } from "@/components/reviews/format";
 import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
-import { EASE_IN_OUT } from "@/lib/motion";
 import { useSession } from "@/lib/session";
-import {
-  allowanceGauges,
-  defaultHeadroomSlots,
-  formatPercent,
-  formatResetIn,
-  formatUsd,
-  useCostsData,
-} from "@/lib/use-costs-data";
+import { allowanceGauges, defaultHeadroomSlots, useCostsData } from "@/lib/use-costs-data";
+import { useOverviewPulse } from "@/lib/use-overview-pulse";
 import { useReviewsData } from "@/lib/use-reviews-data";
-import { cn } from "@/lib/utils";
-import { ViewHeader } from "./placeholder-view";
+import { useRulesData } from "@/lib/use-rules-data";
+import { readHashParam } from "@/lib/views";
 
 const LINK_INSTALLATION_REF = makeFunctionReference<
   "action",
@@ -45,17 +44,61 @@ function clearInstallationIdFromUrl(): void {
   window.history.replaceState(null, "", url.pathname + url.search + url.hash);
 }
 
-/** Overview: first-run setup next to the org's pulse (live shard data when signed in, preview numbers otherwise). */
+type SetupPreference = "skipped" | "dismissed" | null;
+
+function setupPreferenceKey(orgKey: string): string {
+  return `prunae-setup:${orgKey}`;
+}
+
+function readSetupPreference(orgKey: string): SetupPreference {
+  try {
+    const value = window.localStorage.getItem(setupPreferenceKey(orgKey));
+    return value === "skipped" || value === "dismissed" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeSetupPreference(orgKey: string, value: Exclude<SetupPreference, null>): void {
+  try {
+    window.localStorage.setItem(setupPreferenceKey(orgKey), value);
+  } catch {
+    // Private mode: the choice lasts for this page only.
+  }
+}
+
+/**
+ * Overview: the org's last 7 days (KPIs against the week before, what needs attention, what runs now, spend) once
+ * the workspace has data; the setup checklist before that. Live shard data when signed in, preview data otherwise.
+ */
 export function OverviewView() {
-  const { activeOrg, session, backend, client } = useSession();
+  const { activeOrg } = useSession();
+  return (
+    <OverviewPulseProvider>
+      {/* Keyed by org: setup preferences and the pinned checklist belong to one org. */}
+      <OverviewContent key={activeOrg?.id ?? "none"} />
+    </OverviewPulseProvider>
+  );
+}
+
+function OverviewContent() {
+  const { activeOrg, session, client } = useSession();
   const reviewsData = useReviewsData();
   const costsData = useCostsData();
+  const { rules } = useRulesData();
+  const pulseState = useOverviewPulse();
   const preview = session?.mode !== "live";
-  const now = useNow(!preview, 60_000);
+  const orgKey = activeOrg?.id ?? "none";
   const linkedRef = useRef<number | null>(null);
-  const [showWizard, setShowWizard] = useState(false);
+  // Kept open while the checklist saves (creating the endpoint can complete setup before the repositories save).
+  const [pinned, setPinned] = useState(() => readHashParam("setup") === "1");
+  const [preference, setPreference] = useState<SetupPreference>(() => readSetupPreference(orgKey));
   const installed = useMemo(() => reviewsData.repositories.filter((r) => r.enabled), [reviewsData.repositories]);
-  const isConfigured = !preview && installed.length > 0 && costsData.endpoints.some((e) => e.enabled);
+  const running = useMemo(
+    () => reviewsData.reviews.filter((r) => isRunning(r.status)).sort((a, b) => a.startedAt - b.startedAt),
+    [reviewsData.reviews],
+  );
+  const now = useNow(true, running.length > 0 ? 1000 : 30_000);
 
   const linkInstallation = useCallback(async (): Promise<boolean> => {
     if (preview) return true;
@@ -154,245 +197,91 @@ export function OverviewView() {
     [costsData, installed, preview, reviewsData],
   );
 
-  // Live pulse metrics for the right-hand column.
-  const openDesignEndpoint = costsData.endpoints.find((e) => e.provider === "opendesign" && e.planId !== undefined);
+  const steps: SetupStepState[] = [
+    { id: "github", label: "Install the GitHub App", done: installed.length > 0 },
+    { id: "llm", label: "Connect an LLM", done: costsData.endpoints.some((e) => e.enabled) },
+    { id: "repos", label: "Enable auto-review", done: installed.some((r) => r.autoReview) },
+  ];
+  const setupDone = steps.every((s) => s.done);
+  const hasData = reviewsData.reviews.length > 0;
+  const loading = reviewsData.loading;
+  const showChecklist = pinned || (!loading && !setupDone && !hasData && preference === null);
+
+  const remember = (value: Exclude<SetupPreference, null>) => {
+    storeSetupPreference(orgKey, value);
+    setPreference(value);
+  };
+
+  if (showChecklist) {
+    return (
+      <div className="pt-2 pb-8 sm:pt-6">
+        <h1 className="sr-only">Overview</h1>
+        <OnboardingWizard
+          key={orgKey}
+          mode={session?.mode ?? "preview"}
+          alreadyInstalled={!preview && installed.length > 0}
+          {...(onboardingRepos !== undefined ? { repositories: onboardingRepos } : {})}
+          verifyInstallation={linkInstallation}
+          onComplete={async (result) => {
+            setPinned(true);
+            const ok = await handleComplete(result);
+            if (ok) setPinned(false);
+            return ok;
+          }}
+          onSkip={() => {
+            setPinned(false);
+            remember("skipped");
+          }}
+        />
+      </div>
+    );
+  }
+
+  const openDesignEndpoint = costsData.endpoints.find(
+    (e) => e.enabled && e.provider === "opendesign" && e.planId !== undefined,
+  );
   const fiveHourGauge = openDesignEndpoint
     ? allowanceGauges(openDesignEndpoint, costsData.usage[openDesignEndpoint.id])[0]
     : undefined;
-  const totalFindings = reviewsData.reviews.reduce((sum, r) => sum + r.findingsPosted, 0);
-  const totalUsd = reviewsData.reviews.reduce((sum, r) => sum + r.estimatedUsd, 0);
+  const pulse = pulseState.pulse;
+  const pendingRules = rules.filter((r) => r.status === "pending").length;
 
   return (
-    <div className="space-y-6">
-      <ViewHeader
+    <div className="space-y-5">
+      <PageHeader
         title="Overview"
-        description={`${activeOrg?.name ?? "Your organization"} · reviews, allowance and setup at a glance`}
+        description={`${activeOrg?.name ?? "Your organization"} · last 7 days against the 7 before`}
+        {...(setupDone
+          ? {
+              actions: (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="pressable h-7 gap-1.5 text-[12px] text-muted-foreground"
+                  onClick={() => setPinned(true)}
+                >
+                  <Settings2 className="size-3.5" aria-hidden="true" />
+                  Setup
+                </Button>
+              ),
+            }
+          : {})}
       />
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-        {isConfigured && !showWizard ? (
-          <WorkspaceReadyCard
-            orgName={activeOrg?.name ?? "Your organization"}
-            repoCount={installed.length}
-            autoReviewCount={installed.filter((r) => r.autoReview).length}
-            endpoints={costsData.endpoints.filter((e) => e.enabled).map((e) => e.name)}
-            reviewCount={reviewsData.reviews.length}
-            onOpenWizard={() => setShowWizard(true)}
-          />
-        ) : (
-          <OnboardingWizard
-            key={activeOrg?.id ?? "none"}
-            mode={session?.mode ?? "preview"}
-            alreadyInstalled={!preview && installed.length > 0}
-            {...(onboardingRepos !== undefined ? { repositories: onboardingRepos } : {})}
-            verifyInstallation={linkInstallation}
-            onComplete={async (result) => {
-              // Endpoint creation can mark the workspace ready before the repository save finishes.
-              setShowWizard(true);
-              const ok = await handleComplete(result);
-              if (ok) setShowWizard(false);
-              return ok;
-            }}
-          />
-        )}
-        <div className="flex flex-col gap-4">
-          <StatusCard
-            icon={<Activity />}
-            title="Review pipeline"
-            aside={<Dot tone={backend === "online" ? "success" : "ember"} />}
-          >
-            <p className="text-[13px]">{backend === "online" ? "Connected to the Prunae API" : "Preview workspace"}</p>
-            <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-              {activeOrg ? activeOrg.shard : "no shard"}
-            </p>
-          </StatusCard>
-
-          <StatusCard icon={<Gauge />} title="Allowance · 5h window" aside={<PreviewTag show={preview} />}>
-            <div className="flex items-baseline justify-between">
-              <span className="font-mono text-xl tabular-nums">
-                {preview ? "38%" : fiveHourGauge ? formatPercent(fiveHourGauge.ratio) : "—"}
-              </span>
-              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                {preview
-                  ? "resets in 2h 14m"
-                  : fiveHourGauge?.resetsAt !== undefined
-                    ? formatResetIn(fiveHourGauge.resetsAt, now)
-                    : openDesignEndpoint
-                      ? "Rolling 5 hours"
-                      : "awaiting endpoint"}
-              </span>
-            </div>
-            <Meter value={preview ? 0.38 : (fiveHourGauge?.ratio ?? 0)} />
-          </StatusCard>
-
-          <StatusCard icon={<GitPullRequest />} title="Last 7 days" aside={<PreviewTag show={preview} />}>
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-              <Stat label="Reviews" value={preview ? "42" : String(reviewsData.reviews.length)} />
-              <Stat label="Findings" value={preview ? "117" : String(totalFindings)} />
-              <Stat
-                label="Endpoints"
-                value={preview ? "3" : String(costsData.endpoints.filter((e) => e.enabled).length)}
-              />
-              <Stat label="Spend" value={preview ? "$3.81" : formatUsd(totalUsd)} />
-            </dl>
-          </StatusCard>
-
-          <StatusCard icon={<ShieldCheck />} title="Precision" aside={<PreviewTag show={preview} />}>
-            <p className="text-[13px] text-muted-foreground">
-              <span className="font-mono text-foreground tabular-nums">{preview ? "91%" : "—"}</span> of findings
-              accepted or fixed
-            </p>
-          </StatusCard>
+      {!setupDone && preference !== "dismissed" && !loading ? (
+        <SetupBanner steps={steps} onContinue={() => setPinned(true)} onDismiss={() => remember("dismissed")} />
+      ) : null}
+      {pulseState.status === "error" && !preview ? (
+        <p className="text-[12px] text-muted-foreground">Activity unavailable: {pulseState.error}</p>
+      ) : null}
+      <KpiStrip pulse={pulse} allowance={fiveHourGauge} now={now} loading={pulseState.status === "loading"} />
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <NeedsAttention reviews={attentionReviews(reviewsData.reviews, now)} pendingRules={pendingRules} now={now} />
+        <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-1">
+          <LiveCard reviews={running} now={now} />
+          <SpendCard pulse={pulse} />
         </div>
       </div>
     </div>
-  );
-}
-
-function StatusCard({
-  icon,
-  title,
-  aside,
-  children,
-}: {
-  icon: ReactNode;
-  title: string;
-  aside?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className="rounded-xl border border-border bg-card p-4" aria-label={title}>
-      <header className="mb-3 flex items-center gap-2 text-[12px] text-muted-foreground [&_svg]:size-3.5">
-        {icon}
-        <h2 className="font-medium">{title}</h2>
-        <span className="ml-auto">{aside}</span>
-      </header>
-      {children}
-    </section>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt className="text-[11px] text-muted-foreground">{label}</dt>
-      <dd className="font-mono text-[15px] tabular-nums">{value}</dd>
-    </div>
-  );
-}
-
-function Meter({ value }: { value: number }) {
-  return (
-    <div className="relative mt-2.5 h-1 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-      <motion.div
-        className="absolute inset-0 origin-left rounded-full bg-ember"
-        initial={{ scaleX: 0 }}
-        animate={{ scaleX: value }}
-        transition={{ duration: 0.5, ease: EASE_IN_OUT, delay: 0.1 }}
-      />
-    </div>
-  );
-}
-
-function Dot({ tone }: { tone: "success" | "ember" }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn("inline-block size-1.5 rounded-full", tone === "success" ? "bg-success" : "bg-ember")}
-    />
-  );
-}
-
-function PreviewTag({ show }: { show: boolean }) {
-  if (!show) return null;
-  return <span className="font-mono text-[10px] tracking-wide text-muted-foreground/70 uppercase">Preview</span>;
-}
-
-function WorkspaceReadyCard({
-  orgName,
-  repoCount,
-  autoReviewCount,
-  endpoints,
-  reviewCount,
-  onOpenWizard,
-}: {
-  orgName: string;
-  repoCount: number;
-  autoReviewCount: number;
-  endpoints: string[];
-  reviewCount: number;
-  onOpenWizard: () => void;
-}) {
-  return (
-    <section
-      aria-label="Workspace ready"
-      className="overflow-hidden rounded-xl border border-border bg-card text-card-foreground"
-    >
-      <header className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
-        <div className="flex items-center gap-2.5">
-          <CheckCircle2 className="size-4 text-success" aria-hidden="true" />
-          <h2 className="text-[14px] font-semibold tracking-tight">Prunae is active on {orgName}</h2>
-        </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 font-mono text-[11px] text-success">
-          <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-          Ready to review
-        </span>
-      </header>
-      <div className="space-y-4 p-5">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="rounded-lg border border-border bg-background/40 p-3.5">
-            <p className="text-[11.5px] text-muted-foreground">GitHub App (@prunae)</p>
-            <p className="mt-1 font-mono text-[14px] tabular-nums">
-              {repoCount} {repoCount === 1 ? "repository" : "repositories"}
-            </p>
-            <p className="mt-0.5 text-[12px] text-muted-foreground">{autoReviewCount} with auto-review enabled</p>
-          </div>
-          <div className="rounded-lg border border-border bg-background/40 p-3.5">
-            <p className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
-              <Cpu className="size-3" aria-hidden="true" />
-              LLM endpoint
-            </p>
-            <p className="mt-1 truncate text-[13.5px] font-medium">{endpoints[0] ?? "Configured"}</p>
-            <p className="mt-0.5 text-[12px] text-muted-foreground">
-              {endpoints.length} enabled · ready for PRs &amp; @prunae chat
-            </p>
-          </div>
-        </div>
-        <p className="text-[13px] leading-relaxed text-muted-foreground">
-          {reviewCount > 0
-            ? `${reviewCount} ${reviewCount === 1 ? "review" : "reviews"} recorded on this workspace. Open Reviews to inspect findings and stage timelines.`
-            : "Open a pull request on any enabled repository — or comment @prunae review on an existing PR — to run your first review."}
-        </p>
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="pressable text-[12.5px]"
-            onClick={() => (window.location.hash = "#/repositories")}
-          >
-            Manage repositories
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="pressable text-[12.5px]"
-            onClick={() => (window.location.hash = "#/costs")}
-          >
-            Models &amp; reasoning
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="pressable ml-auto gap-1.5 text-[12px] text-muted-foreground"
-            onClick={onOpenWizard}
-          >
-            <Settings2 className="size-3.5" aria-hidden="true" />
-            Setup wizard
-          </Button>
-        </div>
-      </div>
-    </section>
   );
 }

@@ -12,6 +12,7 @@ import * as installations from "../ember/installations.ts";
 import * as llm from "../ember/llm.ts";
 import * as mcp from "../ember/mcp.ts";
 import * as outboundWebhooks from "../ember/outboundWebhooks.ts";
+import * as overview from "../ember/overview.ts";
 import * as quality from "../ember/quality.ts";
 import * as repos from "../ember/repos.ts";
 import * as reviewPipeline from "../ember/reviewPipeline.ts";
@@ -31,6 +32,7 @@ export const functions = {
   llm,
   mcp,
   outboundWebhooks,
+  overview,
   quality,
   repos,
   reviewPipeline,

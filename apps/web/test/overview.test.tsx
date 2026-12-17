@@ -1,0 +1,85 @@
+import { fireEvent, screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vite-plus/test";
+import { attentionReviews } from "../src/components/overview/attention.ts";
+import { createPreviewPulse } from "../src/components/overview/preview-pulse.ts";
+import type { ReviewRow } from "../src/components/reviews/types.ts";
+import { PREVIEW_SESSION } from "../src/lib/session.ts";
+import { renderApp, useCleanPage } from "./helpers.tsx";
+
+const DAY = 86_400_000;
+
+function review(patch: Partial<ReviewRow>): ReviewRow {
+  return {
+    id: "r",
+    repoId: "repo",
+    repoFullName: "freecorps/prunae",
+    prNumber: 1,
+    prTitle: "t",
+    prAuthor: "a",
+    headSha: "abc",
+    trigger: "opened",
+    status: "completed",
+    filesChanged: 1,
+    filesReviewed: 1,
+    filesSkipped: 0,
+    findingsPosted: 0,
+    tokens: { input: 0, cached: 0, output: 0, reasoning: 0 },
+    estimatedUsd: 0,
+    estimatedPlanCredits: 0,
+    startedAt: 0,
+    ...patch,
+  };
+}
+
+describe("overview", () => {
+  useCleanPage();
+
+  it("picks reviews that need attention from the last 7 days, newest first", () => {
+    const now = 30 * DAY;
+    const picked = attentionReviews(
+      [
+        review({ id: "ok", verdict: "approve", startedAt: now - DAY }),
+        review({ id: "changes", verdict: "request_changes", startedAt: now - 2 * DAY }),
+        review({ id: "failed", status: "failed", startedAt: now - DAY / 2 }),
+        review({ id: "partial", verdict: "partial", startedAt: now - 3 * DAY }),
+        review({ id: "old", verdict: "request_changes", startedAt: now - 8 * DAY }),
+        review({ id: "running", status: "reviewing", startedAt: now - 60_000 }),
+      ],
+      now,
+    );
+    expect(picked.map((r) => r.id)).toEqual(["failed", "changes", "partial"]);
+  });
+
+  it("shapes the preview pulse like overview:pulse (14 days, current vs previous week)", () => {
+    const now = Date.UTC(2026, 11, 16, 12);
+    const pulse = createPreviewPulse(now);
+    expect(pulse.days).toHaveLength(14);
+    expect(pulse.days[13]?.start).toBe(now - DAY);
+    expect(pulse.current.end).toBe(now);
+    expect(pulse.current.reviews).toBe(pulse.days.slice(7).reduce((sum, d) => sum + d.reviews, 0));
+    expect(pulse.current.precision).toBeGreaterThan(0);
+    expect(pulse.current.precision).toBeLessThanOrEqual(1);
+  });
+
+  it("shows KPIs, what needs attention and live reviews in the preview workspace", async () => {
+    renderApp({ initialSession: PREVIEW_SESSION });
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeTruthy();
+    const kpis = screen.getByRole("region", { name: "Last 7 days" });
+    for (const label of ["Reviews · 7d", "Precision", "Median duration", "Allowance · 5h"]) {
+      expect(within(kpis).getByRole("heading", { name: label })).toBeTruthy();
+    }
+    const attention = screen.getByRole("region", { name: "Needs attention" });
+    expect(within(attention).getByRole("link", { name: /rule proposals? waiting for review/ })).toBeTruthy();
+    const firstReview = within(attention).getByRole("link", { name: /resume step after DO eviction/ });
+    expect(firstReview.getAttribute("href")).toMatch(/^#\/reviews\?review=/);
+    expect(within(screen.getByRole("region", { name: "Live" })).getAllByRole("link").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Preview workspace")).toBeNull();
+
+    // Setup stays reachable once the workspace is configured; skipping it returns to the data.
+    fireEvent.click(screen.getByRole("button", { name: "Setup" }));
+    expect(await screen.findByRole("heading", { name: "Install the @prunae GitHub App" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Skip setup" }));
+    expect(await screen.findByRole("region", { name: "Last 7 days" })).toBeTruthy();
+  });
+});
