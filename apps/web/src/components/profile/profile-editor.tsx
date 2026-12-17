@@ -285,7 +285,53 @@ function SettingControl({
       );
     case "globs":
       return <GlobsControl id={id} label={field.label} value={value} disabled={disabled} onChange={onChange} />;
+    case "choices":
+      return (
+        <ChoicesControl
+          id={id}
+          label={field.label}
+          options={kind.options}
+          value={value}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      );
   }
+}
+
+/** `auto` or a comma-separated pick from the options; the server validates and normalizes it. */
+function ChoicesControl({
+  id,
+  label,
+  options,
+  value,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  options: readonly string[];
+  value: unknown;
+  disabled: boolean;
+  onChange: (value: unknown) => void;
+}) {
+  const [text, setText] = useState(Array.isArray(value) ? value.join(", ") : typeof value === "string" ? value : "");
+  return (
+    <Input
+      id={id}
+      aria-label={label}
+      value={text}
+      placeholder={`auto or ${options.slice(0, 2).join(", ")}`}
+      title={`auto, or any of: ${options.join(", ")}`}
+      spellCheck={false}
+      disabled={disabled}
+      className="h-7 w-48 font-mono text-[12px]"
+      onChange={(event) => {
+        setText(event.target.value);
+        onChange(event.target.value);
+      }}
+    />
+  );
 }
 
 /** Keeps the typed text while it is not a number yet, so the field never fights the keyboard. */

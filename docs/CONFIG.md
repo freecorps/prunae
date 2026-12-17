@@ -39,8 +39,8 @@ sources and warnings. The review body's collapsed diagnostics start with a summa
 profile: balanced (repo) · max 15 inline · floor medium · nits summary
 ```
 
-`(repo)` is where the level came from. Switched-off passes, `incremental off` and the number of extra ignored globs
-are appended when they apply. Warnings follow as `review profile: …` lines.
+`(repo)` is where the level came from. Switched-off passes, `incremental off`, an explicit concern-pass list, extra
+samples and the number of extra ignored globs are appended when they apply. Warnings follow as `review profile: …` lines.
 
 ## Invalid values never fail a review
 
@@ -59,11 +59,11 @@ An org setting (Settings → Review defaults → ".prunae.yaml may change") limi
 
 | Value | `.prunae.yaml` may set |
 |---|---|
-| `behavior` (default) | every key except models, reasoning and the time budget |
+| `behavior` (default) | every key except models, reasoning, the time budget and generation samples |
 | `all` | every key |
 
-Under `behavior`, the cost keys (`models.*` and `budget.time_seconds`) in `.prunae.yaml` are ignored, each with a
-warning. Level presets never change a cost key, so `level: thorough` in `.prunae.yaml` cannot raise spend either.
+Under `behavior`, the cost keys (`models.*`, `budget.time_seconds` and `generation.samples`) in `.prunae.yaml` are
+ignored, each with a warning. Level presets never change a cost key, so `level: thorough` in `.prunae.yaml` cannot raise spend either.
 
 Endpoints, API keys and any other credential are never settings: the LLM endpoint of each model role is chosen in
 Costs & Models (or on the repository) only.
@@ -90,6 +90,11 @@ Costs & Models (or on the repository) only.
 | `gates.rejected_memory` | `same_pr` \| `repo` \| `off` | `repo` | Drops drafts that repeat a finding a maintainer rejected (dismissed, `-1`, `@prunae ignore`, a disputing reply): `same_pr` within the PR; `repo` also near-identical ones (same file, enclosing symbol and category, title tokens ≥ 0.8 Jaccard) from other PRs, never for `security` or `data-loss` (`previously_rejected`). |
 | `passes.system` | boolean | `true` | Whole-PR cross-file pass (runs when the PR has two or more parts). |
 | `passes.security` | boolean | `true` | Dedicated security pass (runs when the PR has two or more parts). |
+| `generation.concern_passes` | `auto` or a list of `logic`, `state`, `contracts`, `edges`, `ui`, `claims` | `auto` | Narrow generation passes each review part runs in parallel, one checklist each (see ARCHITECTURE.md, Generation passes). `auto` always runs `logic` and adds the others by file types and changed lines, up to 2 (`quiet`), 4 (`balanced`) or 6 (`thorough`) per part, and at most 4, 10 or 24 for the whole pull request (a part of an n-part review runs `budget / n`, at least `logic`). A list runs exactly those passes. |
+| `generation.lookup_rounds` | integer 1–4 | `2` | Rounds of file lookups a pass may request before it must report. |
+| `generation.samples` | integer 1–3 | `1` | Runs of each concern pass; extra runs see the part's files and hunks in another order, and their drafts are combined before verification. Multiplies generation calls. Cost key. |
+| `generation.intent_pass` | boolean | `true` | One extra pass per part that checks the code against the PR title and description. Only this pass sees the description; it runs only when the PR has one. |
+| `generation.fix_regression_pass` | boolean | `true` | On an incremental round, one extra pass per part that gets the earlier rounds' findings and their replies and asks whether the new commits fixed them fully or broke something else. |
 | `paths.ignore` | list of globs | `[]` | Extra exclusions on top of the built-in lockfile, generated, vendored, minified and binary rules. Adds up across layers. Excluded files are counted in the summary and listed in the trace. |
 | `incremental` | boolean | `true` | On a push after a completed review, review only the commits since the last reviewed head. `false` reviews the full PR diff every time. |
 | `instructions` | text, up to 4000 characters | empty | Free text added to the repository instructions (`AGENTS.md`, `REVIEW.md`) of every part and side pass. Adds up across layers. |
@@ -131,7 +136,13 @@ Only behaviour keys differ between levels.
 | `comments.nits` | `off` | `summary` | `inline` |
 | `verify.inline` | `confirmed_only` | `confirmed_only` | `confirmed_and_likely` |
 | `verify.min_confidence` | 0.6 | 0.5 | 0.4 |
+| `generation.concern_passes` (`auto`: passes per part, per PR) | up to 2, 4 | up to 4, 10 | up to 6, 24 |
+| `generation.lookup_rounds` | 1 | 2 | 3 |
+| `generation.intent_pass` | `false` | `true` | `true` |
 | every other key | default | default | default |
+
+Generation knobs change how many model calls a review makes, but they never extend the time budget: every pass of a
+part runs on the part's clock, and a pass that runs out of time is reported, not retried.
 
 ## Example `.prunae.yaml`
 
@@ -150,6 +161,10 @@ review:
     rejected_memory: same_pr
   passes:
     security: true
+  generation:
+    concern_passes: [logic, state, contracts]   # or auto
+    lookup_rounds: 2
+    intent_pass: true
   paths:
     ignore: ["fixtures/**", "docs/generated/**"]
   incremental: true

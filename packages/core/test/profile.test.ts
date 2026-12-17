@@ -61,6 +61,7 @@ describe("review settings descriptor", () => {
       "models.verify.reasoning",
       "models.mechanical.model",
       "budget.time_seconds",
+      "generation.samples",
     ]);
   });
 
@@ -68,6 +69,35 @@ describe("review settings descriptor", () => {
     expect(fileMayOverride("budget.time_seconds", "behavior")).toBe(false);
     expect(fileMayOverride("budget.time_seconds", "all")).toBe(true);
     expect(fileMayOverride("comments.max_inline", "behavior")).toBe(true);
+  });
+});
+
+describe("generation knobs", () => {
+  it("reads concern passes as auto or a validated list, from YAML lists and comma strings", () => {
+    expect(sanitizeLayer({ "generation.concern_passes": "auto" }, "t").layer).toEqual({ "generation.concern_passes": "auto" });
+    expect(sanitizeLayer({ "generation.concern_passes": ["State", "ui", "state"] }, "t").layer).toEqual({ "generation.concern_passes": ["state", "ui"] });
+    expect(sanitizeLayer({ "generation.concern_passes": "logic, edges" }, "t").layer).toEqual({ "generation.concern_passes": ["logic", "edges"] });
+    expect(sanitizeLayer({ "generation.concern_passes": ["logic", "auto"] }, "t").warnings).toEqual([
+      "t: generation.concern_passes expected auto or a list of logic, state, contracts, edges, ui, claims",
+    ]);
+    expect(sanitizeLayer({ "generation.concern_passes": ["vibes"] }, "t").warnings).toHaveLength(1);
+    const file = fileLayerFromYaml({ generation: { concern_passes: ["state", "contracts"], lookup_rounds: 3, intent_pass: false } });
+    expect(file).toEqual({ layer: { "generation.concern_passes": ["state", "contracts"], "generation.lookup_rounds": 3, "generation.intent_pass": false }, warnings: [] });
+    expect(formatSettingValue("generation.concern_passes", ["state", "ui"])).toBe("state, ui");
+    expect(formatSettingValue("generation.concern_passes", "auto")).toBe("auto");
+  });
+
+  it("runs fewer generation calls on quiet and more on thorough; samples are a cost key", () => {
+    const quiet = presetValues("quiet");
+    const balanced = presetValues("balanced");
+    const thorough = presetValues("thorough");
+    expect([quiet["generation.lookup_rounds"], balanced["generation.lookup_rounds"], thorough["generation.lookup_rounds"]]).toEqual([1, 2, 3]);
+    expect([quiet["generation.intent_pass"], balanced["generation.intent_pass"]]).toEqual([false, true]);
+    expect(balanced["generation.concern_passes"]).toBe("auto");
+    expect(balanced["generation.samples"]).toBe(1);
+    expect(fileMayOverride("generation.samples", "behavior")).toBe(false);
+    expect(fileMayOverride("generation.concern_passes", "behavior")).toBe(true);
+    expect(formatProfileLine(resolveReviewProfile({ repo: { "generation.concern_passes": ["state"], "generation.samples": 2 } }))).toContain("passes state · 2 samples");
   });
 });
 
@@ -468,7 +498,7 @@ describe("presentation", () => {
     expect(yaml).toBe(
       [
         "# acme/app",
-        "# Models, reasoning and the time budget are set in the Prunae dashboard (repoFileOverrides: behavior).",
+        "# Models, reasoning, the time budget and generation samples are set in the Prunae dashboard (repoFileOverrides: behavior).",
         "review:",
         "  level: balanced",
         "  comments:",
@@ -486,6 +516,11 @@ describe("presentation", () => {
         "  passes:",
         "    system: true",
         "    security: true",
+        "  generation:",
+        "    concern_passes: auto",
+        "    lookup_rounds: 2",
+        "    intent_pass: true",
+        "    fix_regression_pass: true",
         "  paths:",
         '    ignore: ["docs/**"]',
         "  incremental: true",
