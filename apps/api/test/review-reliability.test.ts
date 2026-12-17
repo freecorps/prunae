@@ -265,6 +265,11 @@ describe("diagnostics, summary coherence and incremental scope", () => {
     };
     expect(priorRoundGaps(complete)).toEqual([]);
     expect(priorRoundGaps({ ...complete, trace: null })).toEqual(["its trace is unavailable"]);
+    // Drafts existed but critique.json never reached R2: no proof they were verified.
+    expect(
+      priorRoundGaps({ ...complete, trace: { diagnostics: { findingsDrafted: 2, parts: { degraded: 0, failed: 0 } } }, critique: null }),
+    ).toEqual(["its critique record is unavailable"]);
+    expect(priorRoundGaps({ ...complete, trace: { diagnostics: { findingsDrafted: 0 } }, critique: null })).toEqual([]);
     expect(
       priorRoundGaps({
         trace: { diagnostics: { parts: { degraded: 3, failed: 1 } } },

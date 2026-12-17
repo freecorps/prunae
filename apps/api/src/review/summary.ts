@@ -40,7 +40,7 @@ export function neutralSummary(text: string): string {
 /** What the archived traces of a previous round say about its completeness. */
 export interface PriorRoundRecord {
   /** `trace.json` (null when missing). */
-  trace: { diagnostics?: { parts?: { degraded?: number; failed?: number } } } | null;
+  trace: { diagnostics?: { findingsDrafted?: number; parts?: { degraded?: number; failed?: number } } } | null;
   /** `critique.json` (null when the round had nothing to grade). */
   critique: { outcome?: { batches?: { status?: string; findingIds?: string[]; retryOf?: number }[]; ungradedIds?: string[] } } | null;
   /** `publish.json` (null when missing). */
@@ -67,6 +67,9 @@ export function priorRoundGaps(record: PriorRoundRecord): string[] {
     ).length;
     if (failed > 0) gaps.push(`${failed} critique batch(es) without grades`);
     if (ungraded.size > 0) gaps.push(`${ungraded.size} draft(s) withheld without a grade`);
+  } else if ((record.trace.diagnostics?.findingsDrafted ?? 0) > 0) {
+    // Drafts were graded but the critique record never reached R2: nothing proves they were all verified.
+    gaps.push("its critique record is unavailable");
   }
   return gaps;
 }
