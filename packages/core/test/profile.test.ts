@@ -212,7 +212,7 @@ describe(".prunae.yaml review section", () => {
     expect(layer).toEqual({ level: "quiet", "models.review.model": "a" });
     expect(warnings).toEqual([
       ".prunae.yaml review.comments.colour: unknown setting; ignored",
-      ".prunae.yaml review.models.review.model: models.review.model is set twice; the first value is used",
+      ".prunae.yaml review.models.review.model: models.review.model is already set by review.models.review; the first value is used",
       ".prunae.yaml review.endpoint: unknown setting; ignored",
       ".prunae.yaml review.comments.max_inline expected an integer from 0 to 50; using the lower layer",
     ]);
@@ -317,7 +317,8 @@ describe("resolveReviewProfile", () => {
     expect(revived?.values["models.review.model"]).toBe("m");
     expect(revived?.sources["comments.max_inline"]).toBe("default");
     expect(revived?.repoFileOverrides).toBe("behavior");
-    expect(revived?.warnings).toEqual(["ok"]);
+    // Values that no longer validate are reported, not dropped silently.
+    expect(revived?.warnings).toEqual(["ok", "stored profile: comments.max_inline expected an integer from 0 to 50"]);
   });
 });
 

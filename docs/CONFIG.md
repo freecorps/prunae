@@ -46,7 +46,9 @@ are appended when they apply. Warnings follow as `review profile: …` lines.
 
 A value that does not validate, an unknown key, a `review:` section that is not a mapping, or an unreadable or
 malformed `.prunae.yaml` is reported as a warning in the review diagnostics, and the value falls back to the lower
-layer. The review always runs. A malformed `review:` section never affects `checks`, `merge_gate` or `visual`.
+layer. The review always runs. Invalid values or keys inside `review:` never affect `checks`, `merge_gate` or
+`visual`. A YAML syntax error is different: it makes the whole file unreadable, so the checks run reports the broken
+configuration (as it did before review profiles existed) and the review ignores the file's settings with a warning.
 
 Dashboard edits are stricter: the API rejects the whole edit if any value is invalid.
 

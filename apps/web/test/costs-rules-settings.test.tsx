@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { COST_SETTING_KEYS } from "@freecorps/prunae-core";
 import { describe, expect, it } from "vite-plus/test";
 import { PREVIEW_SESSION } from "../src/lib/session.ts";
 import {
@@ -420,7 +421,7 @@ describe("workspace settings", () => {
     expect(within(card).queryByRole("button", { name: "Override Review model" })).toBeNull();
     expect(within(card).getByRole("button", { name: "Reset Review model to inherited" })).toBeTruthy();
     // Cost keys are dashboard-only under the default guard.
-    expect(within(card).getAllByText("Dashboard only")).toHaveLength(6);
+    expect(within(card).getAllByText("Dashboard only")).toHaveLength(COST_SETTING_KEYS.length);
 
     const save = within(card).getByRole("button", { name: "Save" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);

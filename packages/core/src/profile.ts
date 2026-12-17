@@ -418,6 +418,7 @@ export function fileLayerFromYaml(review: unknown): LayerResult {
   if (!isPlainObject(review)) return { layer: {}, warnings: [`${FILE_LABEL}: must be a mapping; ignored`] };
   const flat: Record<string, unknown> = {};
   const warnings: string[] = [];
+  const firstPath = new Map<string, string>();
   const walk = (node: Record<string, unknown>, prefix: string) => {
     for (const [name, value] of Object.entries(node)) {
       const path = prefix === "" ? name : `${prefix}.${name}`;
@@ -431,10 +432,12 @@ export function fileLayerFromYaml(review: unknown): LayerResult {
         warnings.push(`${FILE_LABEL}.${path}: unknown setting; ignored`);
         continue;
       }
-      if (Object.hasOwn(flat, field.key)) {
-        warnings.push(`${FILE_LABEL}.${path}: ${field.key} is set twice; the first value is used`);
+      const first = firstPath.get(field.key);
+      if (first !== undefined) {
+        warnings.push(`${FILE_LABEL}.${path}: ${field.key} is already set by review.${first}; the first value is used`);
         continue;
       }
+      firstPath.set(field.key, path);
       flat[field.key] = value;
     }
   };
@@ -597,7 +600,10 @@ export function presetValues(level: ReviewLevel): ProfileValues {
 
 function combine(field: SettingField, lower: unknown, upper: unknown): unknown {
   if (field.combine !== "append") return upper;
-  if (field.kind.type === "globs") return [...new Set([...((lower as string[] | undefined) ?? []), ...(upper as string[])])];
+  if (field.kind.type === "globs") {
+    const list = (value: unknown): string[] => (typeof value === "string" ? [value] : Array.isArray(value) ? value : []);
+    return [...new Set([...list(lower), ...list(upper)])];
+  }
   const parts = [lower, upper].filter((p): p is string => typeof p === "string" && p.trim() !== "");
   return parts.join("\n\n");
 }
@@ -633,7 +639,7 @@ export function reviveReviewProfile(raw: unknown): ReviewProfile | null {
   if (!isPlainObject(raw) || raw.version !== 1 || !isPlainObject(raw.values) || !isPlainObject(raw.sources)) return null;
   const level = typeof raw.level === "string" && (REVIEW_LEVELS as readonly string[]).includes(raw.level) ? (raw.level as ReviewLevel) : null;
   if (!level) return null;
-  const { layer } = sanitizeLayer(raw.values, "stored profile");
+  const { layer, warnings: revived } = sanitizeLayer(raw.values, "stored profile");
   const values = { ...presetValues(level), ...layer } as Record<string, unknown>;
   for (const field of FIELDS) if (!(field.key in layer) && field.default === undefined) delete values[field.key];
   const sources = Object.fromEntries(
@@ -643,7 +649,10 @@ export function reviveReviewProfile(raw: unknown): ReviewProfile | null {
     }),
   ) as Record<SettingKey, ProfileSource>;
   const guard = raw.repoFileOverrides === "all" ? "all" : "behavior";
-  const warnings = Array.isArray(raw.warnings) ? raw.warnings.filter((w): w is string => typeof w === "string") : [];
+  const warnings = [
+    ...(Array.isArray(raw.warnings) ? raw.warnings.filter((w): w is string => typeof w === "string") : []),
+    ...revived,
+  ];
   return { version: 1, level, values: values as ProfileValues, sources, repoFileOverrides: guard, warnings };
 }
 
