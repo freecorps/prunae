@@ -53,14 +53,16 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
   │
   ├──► [parallel, bounded by 90% of the stage budget]
   │      ├── part 1..N:
-  │      │     Turn 1 (thinking, hedged): prompt + context pack + lookup tools + submit_review
+  │      │     Turn 1 (hedged; thinking unless the model profile turns it off for open-ended turns):
+  │      │       prompt + context pack + lookup tools + submit_review
   │      │     If lookup tools requested -> execute lookups in parallel -> Turn 2 (submit_review only)
-  │      │     If timeout/error/unparseable -> 1 degraded non-thinking call (reasoning_effort: "none")
-  │      ├── whole-PR system pass (when parts >= 2)
-  │      └── security pass
+  │      │     If timeout/error/length/unparseable -> 1 degraded non-thinking call (reasoning_effort: "none")
+  │      ├── whole-PR system pass (when parts >= 2)  ─┐ on failure: 1 fast non-thinking pass,
+  │      └── security pass                            ─┘ left out only when that fails too
   │
   ├──► [after parts complete, parallel batches sharing one deadline]
   │      └── self-critique batches (grade each draft finding: proven | likely | unverified | dismissed)
+  │            a batch that fails, times out or answers unparseably is retried one draft at a time
   │
   └──► publish (dedupe, group repeated findings, compute verdict, post GitHub review + check-run, write trace to R2)
 ```
@@ -73,12 +75,56 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
   count against that grace period. Turns, retries and critique batches never restart the stage clock.
 - Parts and side passes get 90% of the stage budget. Each part reserves 30 seconds for fallback, leaving up to
   four minutes of analysis by default. A thinking turn or side pass gets at most five minutes. Fallback calls
-  and critique batches get at most two minutes each. A stream idle for 25 seconds is aborted.
+  and critique batches get at most two minutes each. A non-thinking stream idle for 25 seconds is aborted; a
+  thinking stream gets 90 seconds, because some gateways forward no reasoning deltas.
+- Side passes keep the same fallback reserve as a thinking turn, so a failed side pass can still run its fast
+  non-thinking pass before the parts deadline.
 - A thinking call that has not emitted a first stream event within `hedgeAfterSeconds` fires a hedged duplicate; first
   stream wins and the sibling is aborted via `AbortController`.
 - A part is **never** retried from scratch on deadline expiry; it falls back once to a fast non-thinking call so files
   are not silently dropped. Only if that fallback also fails are its files listed as skipped and the verdict becomes
   `partial`.
+
+### Structured Output Contract
+Every stage that expects a tool call (parts, side passes, self-critique, checks, chat verification) reads the
+completion through `src/llm/structured.ts`. Providers that ignore `tool_choice`, stream calls as text, or spend
+the output cap on reasoning can't turn a failed answer into "nothing to report":
+- **Accepted answers**, most trusted first: a proper tool call; DSML or DeepSeek-native tool markup in the text;
+  a JSON object in the text (fenced or bare, with prose around it); and markup inside the reasoning when the answer
+  is empty. Almost-JSON arguments are fixed deterministically (`src/llm/jsonRepair.ts`). That covers unescaped
+  quotes or raw newlines in strings and prose after the object. A tail cut off by the cap loses its incomplete
+  last record, and the part then counts as degraded.
+- **One repair call.** Answer text that holds no usable call gets one cheap non-thinking call. It converts that
+  text into the tool call, using the degraded model and a named `tool_choice`. It may answer `inconclusive`.
+  Reasoning alone is never converted: notes without a conclusion would come back as a falsely clean result.
+- **`length` is never empty.** `finish_reason: "length"` is a miss of its own. So is an answer with no content
+  and no call that spent the whole cap, even when the provider reports `null`. The stage falls back without
+  thinking; it never repairs.
+- **Model-aware caps.** In the model profile (`src/llm/presets.ts`), `thinkingReserveTokens` raises a thinking
+  call's `max_tokens` where reasoning counts against it. `maxOutputTokens` clamps the result.
+  `openEndedThinking: false` runs parts and side passes without thinking. DeepSeek reasons until any cap on
+  open-ended review prompts. The `openEndedThinking` runtime flag opts back in. Closed questions keep their
+  configured reasoning: self-critique, verification and checks. `critiqueBatchSize` sets the drafts per critique
+  call when the deployment sets none.
+- **Self-critique retries.** A batch with no grade is retried one draft at a time while the critique deadline
+  allows. A retry runs without thinking when the batch ran out of tokens or time, or was already a single draft.
+  Serious drafts that still have no grade are withheld from inline comments. These are high or critical drafts
+  with confidence of at least 0.7. They are listed under "Needs a human look" in the summary, and the review never
+  approves.
+- **Diagnostics.** Fallback reasons are counted per stage (`3 degraded (2 length, 1 no tool call)`). The counts go
+  to the review body's diagnostics and to `trace.json` (`diagnostics.fallbacks`).
+- **Summary coherence.** Part summaries describe what the change does and where its risk lies. Sentences that
+  assert a defect are dropped before the walkthrough is published (`src/review/summary.ts`). Every defect Prunae
+  stands behind is a posted finding.
+- **Posting boundary.** Every GitHub adapter is wrapped by `guardOutbound` (`src/github/outbound.ts`). Review
+  bodies, inline comments, replies, issue comments and check-run output lose raw tool markup before posting.
+  Markup quoted in code is kept.
+
+### Incremental Scope
+A follow-up round reviews only the commits since the last reviewed head when that head is an ancestor of the new
+one. It reviews the full PR diff when the previous round was incomplete and records why
+(`incrementalFallback: "prior_incomplete"` plus a detail). A round is incomplete when its verdict was `partial`,
+parts degraded or failed, critique batches ended without grades, drafts were withheld, or its trace is missing.
 
 ---
 
