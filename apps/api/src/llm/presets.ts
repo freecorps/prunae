@@ -40,6 +40,21 @@ export interface ModelProfile {
   /** Reasoning levels the model honors. Empty means the model takes no reasoning parameter at all. */
   reasoningLevels?: readonly ReasoningLevel[];
   anthropicThinking?: AnthropicThinkingProfile;
+  /**
+   * Output tokens a thinking call needs on top of the answer, for models whose reasoning counts against the output
+   * cap (`max_tokens`). A thinking request's cap is raised by this much, so reasoning cannot crowd out the tool call.
+   */
+  thinkingReserveTokens?: number;
+  /** Largest output cap the model accepts; caps above it are clamped. Falls back to the preset's default. */
+  maxOutputTokens?: number;
+  /**
+   * `false` for models that, thinking on an open-ended review prompt (a part, the system or security pass), reason
+   * until the output cap and never answer. Those turns then run without thinking unless the operator opts in.
+   * Closed questions (self-critique, verification, checks) keep their configured reasoning.
+   */
+  openEndedThinking?: boolean;
+  /** Drafts per self-critique call when the deployment sets none (smaller batches converge more reliably). */
+  critiqueBatchSize?: number;
 }
 
 export interface ModelRule extends ModelProfile {
@@ -79,6 +94,16 @@ export const OPENDESIGN_PLANS: Readonly<Record<OpenDesignPlan, PlanInfo>> = {
   pro: { label: "Pro", concurrency: 30 },
   max: { label: "Max", concurrency: 50 },
 };
+
+/**
+ * Room for DeepSeek's chain of thought on top of a thinking call's answer budget. Closed questions converge in well
+ * under 1 000 reasoning tokens; open-ended ones never converge at any cap (observed up to 32 000), so a larger reserve
+ * only makes a failing call slower.
+ */
+export const DEEPSEEK_THINKING_RESERVE_TOKENS = 8_192;
+/** DeepSeek grades one draft per critique call: single-claim checks converge, multi-draft batches often do not. */
+export const DEEPSEEK_CRITIQUE_BATCH_SIZE = 1;
+export const DEEPSEEK_MAX_OUTPUT_TOKENS = 65_536;
 
 const OPENAI_STYLE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high"];
 const ADAPTIVE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high", "xhigh", "max"];
@@ -179,11 +204,17 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
         creditMultiplier: 0.5,
         pricing: { inputUsdPerMillion: 0.28, cachedInputUsdPerMillion: 0.028, outputUsdPerMillion: 0.42 },
       },
-      // DeepSeek is either thinking or not: any thinking request maps to "high".
+      // DeepSeek is either thinking or not: any thinking request maps to "high". Its reasoning tokens count against
+      // `max_tokens`, so a thinking call gets room for the chain of thought on top of the answer. On open-ended review
+      // prompts it reasons until any cap and never answers, so those turns run without thinking.
       {
         match: "deepseek-*",
         reasoningLevels: ["none", "high"],
         pricing: { inputUsdPerMillion: 0.28, cachedInputUsdPerMillion: 0.028, outputUsdPerMillion: 0.42 },
+        thinkingReserveTokens: DEEPSEEK_THINKING_RESERVE_TOKENS,
+        maxOutputTokens: DEEPSEEK_MAX_OUTPUT_TOKENS,
+        openEndedThinking: false,
+        critiqueBatchSize: DEEPSEEK_CRITIQUE_BATCH_SIZE,
       },
     ],
     plans: OPENDESIGN_PLANS,
@@ -263,7 +294,16 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
     echoReasoningContent: true,
     defaultReasoningLevels: OPENAI_STYLE_LEVELS,
     defaultMaxOutputTokens: 32_000,
-    models: [{ match: "deepseek-*", reasoningLevels: ["none", "high"] }],
+    models: [
+      {
+        match: "deepseek-*",
+        reasoningLevels: ["none", "high"],
+        thinkingReserveTokens: DEEPSEEK_THINKING_RESERVE_TOKENS,
+        maxOutputTokens: DEEPSEEK_MAX_OUTPUT_TOKENS,
+        openEndedThinking: false,
+        critiqueBatchSize: DEEPSEEK_CRITIQUE_BATCH_SIZE,
+      },
+    ],
   },
 };
 
@@ -315,6 +355,10 @@ export interface ResolvedModelProfile {
   pricing?: ModelPricing;
   reasoningLevels: readonly ReasoningLevel[];
   anthropicThinking?: AnthropicThinkingProfile;
+  thinkingReserveTokens?: number;
+  maxOutputTokens?: number;
+  openEndedThinking?: boolean;
+  critiqueBatchSize?: number;
 }
 
 export function effectiveProtocol(endpoint: Pick<LlmEndpointConfig, "provider" | "protocol">): LlmProtocol {
@@ -338,12 +382,20 @@ export function resolveModelProfile(
   let pricing: ModelPricing | undefined;
   let reasoningLevels: readonly ReasoningLevel[] | undefined;
   let anthropicThinking: AnthropicThinkingProfile | undefined;
+  let thinkingReserveTokens: number | undefined;
+  let maxOutputTokens: number | undefined;
+  let openEndedThinking: boolean | undefined;
+  let critiqueBatchSize: number | undefined;
   for (const rule of rules) {
     if (!matchModel(rule.match, model) && !matchModel(rule.match, bare)) continue;
     creditMultiplier ??= rule.creditMultiplier;
     pricing ??= rule.pricing;
     reasoningLevels ??= rule.reasoningLevels;
     anthropicThinking ??= rule.anthropicThinking;
+    thinkingReserveTokens ??= rule.thinkingReserveTokens;
+    maxOutputTokens ??= rule.maxOutputTokens;
+    openEndedThinking ??= rule.openEndedThinking;
+    critiqueBatchSize ??= rule.critiqueBatchSize;
   }
   if (protocol === "anthropic-messages") anthropicThinking ??= { disable: "disabled", enable: "adaptive" };
 
@@ -353,6 +405,10 @@ export function resolveModelProfile(
   };
   if (pricing) profile.pricing = pricing;
   if (anthropicThinking) profile.anthropicThinking = anthropicThinking;
+  if (thinkingReserveTokens !== undefined) profile.thinkingReserveTokens = thinkingReserveTokens;
+  if (maxOutputTokens !== undefined) profile.maxOutputTokens = maxOutputTokens;
+  if (openEndedThinking !== undefined) profile.openEndedThinking = openEndedThinking;
+  if (critiqueBatchSize !== undefined) profile.critiqueBatchSize = critiqueBatchSize;
   return profile;
 }
 
@@ -365,6 +421,36 @@ export const REFERENCE_PRICING: ModelPricing = {
   cachedInputUsdPerMillion: 0.1,
   outputUsdPerMillion: 4,
 };
+
+/**
+ * Reasoning level for open-ended review turns (parts, system and security passes): `"none"` on models whose profile
+ * says thinking never converges there, unless the operator opted in; the configured level otherwise.
+ */
+export function openEndedReasoning(
+  endpoint: Pick<LlmEndpointConfig, "provider" | "protocol" | "reasoningLevels">,
+  model: string,
+  configured: ReasoningLevel | undefined,
+  optIn = false,
+): ReasoningLevel | undefined {
+  if (optIn) return configured;
+  return resolveModelProfile(endpoint, model).openEndedThinking === false ? "none" : configured;
+}
+
+/**
+ * The output cap to send for a call that asked for `requested` tokens of answer. A thinking call on a model whose
+ * reasoning counts against the cap gets its reserve on top; the result never exceeds what the model accepts.
+ */
+export function effectiveOutputCap(
+  endpoint: Pick<LlmEndpointConfig, "provider" | "protocol" | "reasoningLevels">,
+  model: string,
+  requested: number,
+  thinking: boolean,
+): number {
+  const profile = resolveModelProfile(endpoint, model);
+  const ceiling = profile.maxOutputTokens ?? getPreset(endpoint.provider).defaultMaxOutputTokens;
+  const wanted = thinking && profile.thinkingReserveTokens !== undefined ? requested + profile.thinkingReserveTokens : requested;
+  return Math.max(1, Math.min(wanted, Math.max(ceiling, requested)));
+}
 
 /** Per-model pricing when the preset knows it, else `undefined` (callers fall back to `REFERENCE_PRICING`). */
 export function modelPricing(provider: ProviderId, model: string): ModelPricing | undefined {
