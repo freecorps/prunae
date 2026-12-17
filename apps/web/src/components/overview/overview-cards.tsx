@@ -72,7 +72,7 @@ export function NeedsAttention({
   now: number;
 }) {
   const shown = reviews.slice(0, ATTENTION_LIMIT);
-  const total = reviews.length + (pendingRules > 0 ? 1 : 0);
+  const total = reviews.length + pendingRules;
   return (
     <OverviewCard
       title="Needs attention"
@@ -236,7 +236,7 @@ export function SpendCard({ pulse }: { pulse: OrgPulse | null }) {
             {current ? (
               <NumberFlow
                 value={current.spendUsd}
-                format={{ style: "currency", currency: "USD", minimumFractionDigits: 2 }}
+                format={{ style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }}
               />
             ) : (
               <span className="text-muted-foreground">—</span>
@@ -265,6 +265,7 @@ export function SpendCard({ pulse }: { pulse: OrgPulse | null }) {
             {week.map((day) => (
               <span
                 key={day.start}
+                // Rolling 24h slices: each bar is named after the day it ends on, so the last one reads "today".
                 title={`${new Date(day.start + 86_400_000).toLocaleDateString(undefined, { weekday: "short" })} · ${formatUsd(day.spendUsd)}`}
                 aria-hidden="true"
                 className="relative h-full flex-1"

@@ -1,5 +1,5 @@
 import { Check, ChevronDown, FileSearch, Network, PenLine, Send, ShieldCheck, TriangleAlert, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ChainOfThought,
   ChainOfThoughtContent,
@@ -174,6 +174,15 @@ function PartRow({ part, critiqued }: { part: ReviewPartRow; critiqued: boolean 
   const pending = part.status === "pending";
   const expandable = !pending && part.status !== "failed";
   const [open, setOpen] = useState(running);
+  // The trail follows the part while it runs (opens when it starts, folds when it ends) until the reader toggles it.
+  const touched = useRef(false);
+  useEffect(() => {
+    if (!touched.current) setOpen(running);
+  }, [running]);
+  const toggle = (next: boolean) => {
+    touched.current = true;
+    setOpen(next);
+  };
   const shown = part.files.slice(0, 2);
   const more = part.files.length - shown.length;
 
@@ -248,7 +257,7 @@ function PartRow({ part, critiqued }: { part: ReviewPartRow; critiqued: boolean 
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => toggle(!open)}
           className={cn(
             rowClass,
             "outline-none transition-colors duration-100 hover:bg-accent/40 focus-visible:bg-accent/60",
@@ -278,7 +287,7 @@ function PartRow({ part, critiqued }: { part: ReviewPartRow; critiqued: boolean 
         </div>
       ) : null}
 
-      {expandable ? <PartTrail part={part} critiqued={critiqued} open={open} /> : null}
+      {expandable ? <PartTrail part={part} critiqued={critiqued} open={open} onOpenChange={toggle} /> : null}
     </article>
   );
 }
@@ -319,12 +328,22 @@ function PartIcon({ part }: { part: ReviewPartRow }) {
  * A part's two-call trail as AI Elements' chain of thought: Turn 1 (lookups offered as tools) → the deterministic
  * parallel lookups → Turn 2 (submit only) → the review-wide self-critique. Open by default while the part runs.
  */
-function PartTrail({ part, critiqued, open }: { part: ReviewPartRow; critiqued: boolean; open: boolean }) {
+function PartTrail({
+  part,
+  critiqued,
+  open,
+  onOpenChange,
+}: {
+  part: ReviewPartRow;
+  critiqued: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const running = part.status === "running";
   const lookups = part.lookups ?? [];
   const lookupsDone = !running || lookups.length > 0;
   return (
-    <ChainOfThought open={open} className="max-w-none space-y-0">
+    <ChainOfThought open={open} onOpenChange={onOpenChange} className="max-w-none space-y-0">
       <ChainOfThoughtContent className="mt-0 space-y-2.5 border-t border-border bg-muted/20 px-3 py-3 pl-10 motion-reduce:animate-none">
         <ChainOfThoughtStep
           icon={PenLine}

@@ -182,6 +182,7 @@ export function AppShell({ view, onNavigate, children }: AppShellProps) {
             <OrgSwitcher collapsed={false} />
           </div>
           <SidebarNav
+            pillId="sidebar-active-pill-sheet"
             collapsed={false}
             view={view}
             source="keyboard"
@@ -241,7 +242,10 @@ export function AppShell({ view, onNavigate, children }: AppShellProps) {
         onToggleSidebar={() => toggleSidebar("keyboard")}
         onOpenReview={(reviewId) => {
           setSource("keyboard");
-          window.location.hash = reviewHref(reviewId);
+          const href = reviewHref(reviewId);
+          // Assigning the hash it already has fires no hashchange; re-announce it so the review still opens.
+          if (window.location.hash === href) window.dispatchEvent(new HashChangeEvent("hashchange"));
+          else window.location.hash = href;
         }}
       />
     </div>
@@ -301,12 +305,15 @@ function useNavBadges(): NavBadges {
 const NAV_GROUPS: readonly ViewGroup[] = ["workspace", "configure", "lab"];
 
 function SidebarNav({
+  pillId = "sidebar-active-pill",
   collapsed,
   view,
   source,
   badges,
   onNavigate,
 }: {
+  /** Shared-layout id of the active pill; the mobile sheet needs its own so the two navs never trade pills. */
+  pillId?: string;
   collapsed: boolean;
   view: ViewId;
   source: InputSource;
@@ -356,7 +363,7 @@ function SidebarNav({
       >
         {active ? (
           <motion.span
-            layoutId="sidebar-active-pill"
+            layoutId={pillId}
             aria-hidden="true"
             className="absolute inset-0 rounded-md bg-sidebar-accent"
             transition={source === "keyboard" ? INSTANT : PILL_SPRING}

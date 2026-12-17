@@ -83,7 +83,7 @@ export function Sparkline({
       <span
         aria-hidden="true"
         className="absolute size-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-ember ring-2 ring-card"
-        style={{ left: `${tail[0]}%`, top: `${(tail[1] / height) * 100}%` }}
+        style={{ left: `${(tail[0] / width) * 100}%`, top: `${(tail[1] / height) * 100}%` }}
       />
     </div>
   );

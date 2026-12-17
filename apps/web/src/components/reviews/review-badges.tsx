@@ -215,15 +215,18 @@ export function CoverageMeter({
 export function ReviewStatusGlyph({
   review,
   className,
+  srLabel = true,
 }: {
   review: Pick<ReviewRow, "status" | "verdict">;
   className?: string;
+  /** Pass `false` when the state is already written next to the glyph, so screen readers don't hear it twice. */
+  srLabel?: boolean;
 }) {
   const kind = reviewGlyphKind(review);
   const label = reviewStateLabel(review);
   return (
     <span title={label} data-kind={kind} className={cn("inline-flex size-3.5 shrink-0", className)}>
-      <span className="sr-only">{label}</span>
+      {srLabel ? <span className="sr-only">{label}</span> : null}
       <svg viewBox="0 0 16 16" aria-hidden="true" className="size-full">
         {kind === "approved" ? (
           <>

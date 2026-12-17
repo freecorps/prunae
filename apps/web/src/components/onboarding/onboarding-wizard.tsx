@@ -214,7 +214,8 @@ export function OnboardingWizard({
 
   const restart = () => {
     setDone(false);
-    setStep(0);
+    setPassed(STEPS.map((_, index) => effectiveInstall === "installed" && index === 0));
+    setStep(effectiveInstall === "installed" ? 1 : 0);
   };
 
   const secretError = mode === "live" ? validateSecretRef(endpoint.apiKey.trim()) : null;
@@ -226,7 +227,9 @@ export function OnboardingWizard({
           ? secretError === null
           : endpoint.apiKey.trim().length > 0
         : true;
-  const completeCount = done ? STEPS.length : passed.filter(Boolean).length;
+  // Skipping the GitHub step moves past it without completing it: it stays out of the count until the app is in.
+  const isSkipped = (index: number) => index === 0 && passed[0] === true && effectiveInstall !== "installed";
+  const completeCount = done ? STEPS.length : passed.filter((value, index) => value && !isSkipped(index)).length;
   const preset = providerById(endpoint.provider);
   const summaries = [
     effectiveInstall === "installed" ? "@prunae installed on GitHub" : "Skipped · install it later",
@@ -288,12 +291,13 @@ export function OnboardingWizard({
       >
         {STEPS.map((s, index) => {
           const current = !done && index === step;
-          const complete = done || (passed[index] === true && !current);
+          const skipped = !done && !current && isSkipped(index);
+          const complete = done || (passed[index] === true && !current && !skipped);
           return (
             <li
               key={s.id}
               aria-current={current ? "step" : undefined}
-              className={cn("border-border not-last:border-b", !current && !complete && "opacity-55")}
+              className={cn("border-border not-last:border-b", !current && !complete && !skipped && "opacity-55")}
             >
               {current ? (
                 <div className="flex gap-3 p-4 sm:p-5">
@@ -352,19 +356,19 @@ export function OnboardingWizard({
                   <div className="min-w-0 flex-1 sm:flex sm:items-baseline sm:gap-3">
                     <p className="shrink-0 text-[13px] font-medium">{s.title}</p>
                     <p className="truncate text-[12px] text-muted-foreground">
-                      {complete ? summaries[index] : s.pending}
+                      {complete || skipped ? summaries[index] : s.pending}
                     </p>
                   </div>
-                  {complete && !done ? (
+                  {(complete || skipped) && !done ? (
                     <Button
                       type="button"
                       variant="ghost"
                       size="sm"
-                      aria-label={`Edit ${s.title}`}
+                      aria-label={`${skipped ? "Resume" : "Edit"} ${s.title}`}
                       className="pressable h-7 shrink-0 px-2 text-[12px] text-muted-foreground"
                       onClick={() => setStep(index)}
                     >
-                      Edit
+                      {skipped ? "Resume" : "Edit"}
                     </Button>
                   ) : null}
                 </div>

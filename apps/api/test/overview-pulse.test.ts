@@ -184,7 +184,12 @@ describe("overview:pulse", () => {
     expect(pulse.current.spendUsd).toBeCloseTo(0.25, 10);
     expect(pulse.previous.reviews).toBe(0);
 
+    // A second org with its own review sees only that one, and alpha's numbers are untouched by it.
+    await insert("org:pulse-beta", "reviews", review(NOW - 3 * DAY_MS));
     const other = await query("overview:pulse", { now: NOW }, "org:pulse-beta");
-    expect(other.current.reviews).toBe(0);
+    expect(other.current).toMatchObject({ reviews: 1, completed: 0, posted: 0 });
+    expect(other.current.spendUsd).toBe(0);
+    const again = await query("overview:pulse", { now: NOW }, shard);
+    expect(again.current.reviews).toBe(2);
   });
 });

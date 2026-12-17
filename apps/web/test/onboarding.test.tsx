@@ -118,10 +118,10 @@ describe("onboarding wizard", () => {
     expect(await screen.findByRole("heading", { name: "Connect an LLM endpoint" })).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: "Max plan, 50 concurrent calls" }));
 
-    // The passed step collapses to a summary line; Edit reopens it inline.
+    // The skipped step collapses to a summary line; Resume reopens it inline.
     expect(screen.queryByRole("heading", { name: "Install the @prunae GitHub App" })).toBeNull();
     expect(screen.getByText("Skipped · install it later")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Edit Install GitHub App" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume Install GitHub App" }));
     expect(await screen.findByRole("heading", { name: "Install the @prunae GitHub App" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Skip for now/ }));
     await screen.findByRole("heading", { name: "Connect an LLM endpoint" });

@@ -9,11 +9,13 @@ function excerpt(thread: ChatThread): string {
   const last = [...thread.messages].reverse().find((m) => m.text.trim() !== "");
   if (!last) return "No messages yet";
   // Strip Markdown emphasis and headings but keep code spans: they render as code chips.
-  const text = last.text
+  const stripped = last.text
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/[*#>_]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  // An unpaired backtick (e.g. a span cut off mid-stream) would print literally, so drop them all in that case.
+  const text = (stripped.match(/`/g)?.length ?? 0) % 2 === 0 ? stripped : stripped.replace(/`/g, "");
   return `${last.role === "user" ? "You: " : ""}${text}`;
 }
 

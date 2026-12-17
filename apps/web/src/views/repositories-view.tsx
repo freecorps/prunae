@@ -182,7 +182,7 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
                     <TableCell>
                       {latest ? (
                         <span className="inline-flex items-center gap-2 text-[12.5px]">
-                          <ReviewStatusGlyph review={latest} />
+                          <ReviewStatusGlyph review={latest} srLabel={false} />
                           <span className={cn(isRunning(latest.status) ? "text-ember" : "text-foreground")}>
                             {reviewStateLabel(latest)}
                           </span>
