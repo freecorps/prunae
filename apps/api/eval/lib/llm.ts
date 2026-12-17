@@ -1,6 +1,7 @@
 /**
  * The eval's `complete`: a disk cache keyed by request hash in front of `streamLlm`, a global in-flight cap, retries
- * for concurrency-limit refusals (429) and transient failures (model refusals are not retried), and a per-call record (stage, tokens, cost, latency) for the report.
+ * for concurrency-limit refusals (429) and transient failures (model refusals are not retried), and a per-call record
+ * (stage, tokens, cost, latency) for the report.
  *
  * The key covers the endpoint identity, the repeat salt and every field that shapes the model's answer; it leaves out
  * transport timing (`deadlineMs`, `idleTimeoutMs`, `hedgeAfterMs`), so a replay hits the cache whatever the clock did.
