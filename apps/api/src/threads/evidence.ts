@@ -17,7 +17,8 @@
  * Pure and runtime-agnostic: reading files and calling the model belong to `ember/chat.ts`.
  */
 import { estimateTokens } from "@freecorps/prunae-core";
-import { hasDsmlMarkup } from "../llm/textToolCalls.ts";
+import type { ParseResult, ToolPayload } from "../llm/structured.ts";
+import { hasToolMarkup as hasRawToolMarkup } from "../llm/textToolCalls.ts";
 import type { LlmToolCall, LlmToolDefinition } from "../llm/types.ts";
 import { parseLooseJson } from "../review/tools.ts";
 
@@ -498,7 +499,34 @@ function asVerdict(value: unknown): FixVerdict | null {
 
 /** Some providers emit DSML tool calls as plain text; the LLM client recovers complete ones, this rejects the rest. */
 export function hasToolMarkup(text: string): boolean {
-  return hasDsmlMarkup(text);
+  return hasRawToolMarkup(text);
+}
+
+function verdictOf(value: unknown): ParsedVerdict | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const o = value as Record<string, unknown>;
+  const verdict = asVerdict(o.verdict ?? o.status);
+  if (!verdict) return null;
+  const explanation = typeof o.explanation === "string" ? o.explanation.trim() : "";
+  const remaining = typeof o.remaining === "string" && o.remaining.trim() !== "" ? o.remaining.trim() : undefined;
+  return { verdict, explanation: explanation || "(no explanation given)", ...(remaining !== undefined ? { remaining } : {}) };
+}
+
+/** Reads `submit_verdict` payloads (tool call, recovered markup or JSON in the text) for the structured-output reader. */
+export function readVerdictPayloads(payloads: readonly ToolPayload[]): ParseResult<ParsedVerdict> {
+  let malformed = 0;
+  for (const payload of payloads) {
+    let value: unknown;
+    try {
+      value = parseLooseJson(payload.raw);
+    } catch {
+      malformed += 1;
+      continue;
+    }
+    const verdict = verdictOf(value);
+    if (verdict) return { ok: true, value: verdict };
+  }
+  return { ok: false, error: "the verification answer had no verdict", malformed: payloads.length > 0 && malformed === payloads.length };
 }
 
 /** The verdict from a `submit_verdict` call (or a JSON answer in the text); `unverifiable` when unparseable. */

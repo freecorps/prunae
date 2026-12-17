@@ -3,7 +3,7 @@
  * streams into one `LlmCompletion`.
  */
 import { classifyStreamError, LlmError, parseError } from "./errors.ts";
-import { recoverDsmlToolCalls, streamableLength, stripDsmlCalls } from "./textToolCalls.ts";
+import { recoverTextToolCalls, removeTextToolCalls, streamableLength, stripToolMarkup } from "./textToolCalls.ts";
 import type { LlmCompletion, LlmFinishReason, LlmStreamDelta, LlmToolCall, TokenUsage } from "./types.ts";
 
 export interface SseEvent {
@@ -316,7 +316,7 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
    */
   private streamRecoveredTail(): void {
     if (!this.holding) return;
-    const tail = stripDsmlCalls(this.text.slice(this.streamed)).trimEnd();
+    const tail = removeTextToolCalls(this.text.slice(this.streamed)).trimEnd();
     if (tail.trim() !== "") this.onDelta?.({ type: "text", text: tail });
     this.streamed = this.text.length;
   }
@@ -327,10 +327,14 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
     let toolCalls = finalizeToolCalls(this.tools.values());
     let text = this.text;
     // Some DeepSeek-compatible gateways stream the model's native tool-call markup as content.
-    const recovered = toolCalls.length === 0 ? recoverDsmlToolCalls(text) : null;
+    const recovered = toolCalls.length === 0 ? recoverTextToolCalls(text) : null;
     if (recovered) {
       ({ toolCalls, text } = recovered);
       this.streamRecoveredTail();
+    } else if (toolCalls.length === 0 && stripToolMarkup(text).trim() === "") {
+      // A thinking model sometimes writes its call inside the reasoning and ends the turn with no answer at all.
+      const fromReasoning = recoverTextToolCalls(this.reasoning);
+      if (fromReasoning) toolCalls = fromReasoning.toolCalls.map((call, i) => ({ ...call, id: `reasoning_${i}` }));
     }
     let finishReason = mapOpenAiFinish(this.rawFinish ?? "stop");
     // Several compatible providers report "stop" even when the turn ends in tool calls.

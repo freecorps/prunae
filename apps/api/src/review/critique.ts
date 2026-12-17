@@ -8,14 +8,19 @@
  *        ──► policy: drop dismissed; keep proven; keep likely ≥ minConfidence; keep unverified only ≥ highConfidence
  * ```
  *
- * A batch without valid grades withholds its drafts and flags the review as incomplete.
+ * Grades are read from a proper tool call, DSML/native markup or a JSON object in the text; an answer that is there
+ * but unreadable gets ONE non-thinking repair call. A batch that still yields no grade (failed, unparseable, out of
+ * output tokens or time) is split: its drafts are retried one per call while the critique deadline allows. Only a
+ * draft that never received a grade is withheld, and the review is then flagged incomplete.
  */
 import { CRITIQUE_GRADES, formatHunk, type CritiqueGrade, type DiffFile, type DiffHunk, type Severity } from "@freecorps/prunae-core";
-import type { LlmRequest } from "../llm/client.ts";
+import type { LlmRequest, LlmResult } from "../llm/client.ts";
 import { isLlmError, redactSecrets } from "../llm/errors.ts";
-import type { LlmToolDefinition, ReasoningLevel, ReasoningMode } from "../llm/types.ts";
+import { REPAIR_MAX_OUTPUT_TOKENS, runStructured, type AttemptResult, type ParseResult, type RecoverySource, type ToolPayload } from "../llm/structured.ts";
+import type { LlmMessage, LlmToolDefinition, ReasoningLevel, ReasoningMode } from "../llm/types.ts";
 import type { BudgetTracker } from "./budget.ts";
 import type { CompleteFn } from "./runner.ts";
+import { formatCounts } from "./publish.ts";
 import { parseLooseJson } from "./tools.ts";
 import type { FindingSource, LlmCallTrace, PullRequestFacts } from "./types.ts";
 
@@ -344,6 +349,12 @@ export function keepAfterCritique(confidence: number, grade: CritiqueGrade | und
 export const DEFAULT_CRITIQUE_MAX_OUTPUT_TOKENS = 4_096;
 export const DEFAULT_CRITIQUE_BATCH_CAP_MS = 120_000;
 export const DEFAULT_CRITIQUE_IDLE_TIMEOUT_MS = 25_000;
+/** Idle limit for thinking critique calls (gateways that forward no reasoning deltas look stalled while the model thinks). */
+export const DEFAULT_CRITIQUE_THINKING_IDLE_TIMEOUT_MS = 90_000;
+/** A single-finding retry is only started with at least this much critique time left. */
+export const CRITIQUE_RETRY_MIN_MS = 15_000;
+/** Retries think only while this much critique time is left; closer to the deadline they answer directly. */
+export const CRITIQUE_RETRY_THINKING_MIN_MS = 60_000;
 
 export interface CritiqueDeps {
   complete: CompleteFn;
@@ -361,7 +372,7 @@ export interface CritiqueDeps {
   /** Optional reasoning depth (`"none"` disables thinking). */
   reasoningEffort?: ReasoningLevel;
   maxOutputTokens?: number;
-  /** Abort a stalled stream after this many ms without chunks. Default 25 000 ms. */
+  /** Abort a stalled stream after this many ms without chunks. Default 25 000 ms (90 000 ms for thinking calls). */
   idleTimeoutMs?: number;
 }
 
@@ -370,6 +381,12 @@ export type CritiqueBatchStatus = "graded" | "timed_out" | "failed" | "unparseab
 export interface CritiqueBatchOutcome {
   index: number;
   status: CritiqueBatchStatus;
+  /** Short reason code when no grade came back (`length`, `no_tool_call`, `parse_error`, `timeout`, …). */
+  code?: string;
+  /** Set on a single-finding retry of a batch that produced no grade for this draft. */
+  retryOf?: number;
+  /** How the grades were read when not from a proper tool call (`markup`, `text_json`, `repair`, …). */
+  recoveredBy?: RecoverySource;
   findingIds: string[];
   grades: ParsedGrade[];
   /** Findings of the batch that received no usable grade. */
@@ -378,6 +395,8 @@ export interface CritiqueBatchOutcome {
   error?: string;
   warnings: string[];
   call?: LlmCallTrace;
+  /** Further calls of the batch (the repair call). */
+  extraCalls?: LlmCallTrace[];
 }
 
 export interface CritiqueOutcome {
@@ -419,57 +438,26 @@ function guard<T>(work: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-async function runBatch(pr: PullRequestFacts, items: readonly CritiqueItem[], index: number, deps: CritiqueDeps): Promise<CritiqueBatchOutcome> {
-  const started = deps.budget.now();
-  const findingIds = items.map((i) => i.draft.id);
-  const base = (status: CritiqueBatchStatus, extra: Partial<CritiqueBatchOutcome> = {}): CritiqueBatchOutcome => ({
-    index,
-    status,
-    findingIds,
-    grades: [],
-    ungradedIds: findingIds,
-    durationMs: deps.budget.now() - started,
-    warnings: [],
-    ...extra,
-  });
-
-  const remainingMs = deps.budget.critiqueRemainingMs();
-  if (remainingMs < 1_000) return base("skipped", { error: "no time left before the critique deadline" });
-  const deadlineMs = Math.min(remainingMs, DEFAULT_CRITIQUE_BATCH_CAP_MS);
-
-  const shortIds = items.map((_, i) => `F${i + 1}`);
-  const messages = [
-    { role: "system" as const, content: CRITIQUE_SYSTEM_PROMPT },
-    { role: "user" as const, content: buildCritiqueUserMessage(pr, items, shortIds) },
-  ];
-  const reasoningMode: ReasoningMode =
-    deps.reasoningMode ?? (deps.reasoningEffort === "none" ? "none" : "thinking");
-  const request: LlmRequest = {
-    model: deps.model,
-    messages,
-    reasoningMode,
-    ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
-    tools: [SUBMIT_GRADES_TOOL],
-    toolChoice: { name: SUBMIT_GRADES },
-    deadlineMs,
-    idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_CRITIQUE_IDLE_TIMEOUT_MS,
-    maxOutputTokens: deps.maxOutputTokens ?? DEFAULT_CRITIQUE_MAX_OUTPUT_TOKENS,
-  };
-  const trace: LlmCallTrace = {
-    label: `critique/batch-${index}`,
+function traceOf(label: string, request: LlmRequest, deadlineMs: number): LlmCallTrace {
+  return {
+    label,
     stage: "critique",
-    model: deps.model,
+    model: request.model,
     reasoningMode: request.reasoningMode,
-    toolNames: [SUBMIT_GRADES],
+    toolNames: (request.tools ?? []).map((t) => t.name),
     deadlineMs,
     ok: false,
     hedged: false,
     attempts: 0,
     latencyMs: 0,
-    messages,
+    messages: [...request.messages],
   };
+}
 
-  let result;
+/** Sends one critique call bounded by `deadlineMs`, filling `trace`. */
+async function send(deps: CritiqueDeps, request: LlmRequest, trace: LlmCallTrace, deadlineMs: number): Promise<AttemptResult> {
+  const started = deps.budget.now();
+  let result: LlmResult;
   try {
     result = await guard(deps.complete(request, { label: trace.label, stage: "critique" }), deadlineMs + 250);
   } catch (error) {
@@ -479,7 +467,7 @@ async function runBatch(pr: PullRequestFacts, items: readonly CritiqueItem[], in
     trace.latencyMs = deps.budget.now() - started;
     trace.errorCategory = info.category;
     trace.error = info.message;
-    return base(info.category === "timeout" ? "timed_out" : "failed", { error: `${info.category}: ${info.message}`, call: trace });
+    return { ok: false, category: info.category, error: info.message };
   }
   trace.ok = true;
   trace.hedged = result.hedged;
@@ -490,33 +478,125 @@ async function runBatch(pr: PullRequestFacts, items: readonly CritiqueItem[], in
   trace.toolCalls = result.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }));
   trace.text = result.text;
   if (result.reasoning) trace.reasoning = result.reasoning;
+  return { ok: true, result };
+}
 
-  const valid = new Set(shortIds);
-  const submits = result.toolCalls.filter((c) => c.name === SUBMIT_GRADES);
-  const raws: unknown[] = submits.length > 0 ? submits.map((c) => c.arguments) : result.text.includes("grades") ? [result.text] : [];
+interface GradesRead {
+  grades: ParsedGrade[];
+  warnings: string[];
+}
+
+/** Every `submit_grades` payload of one answer, parsed together (repeated ids across calls are caught). */
+function readGrades(payloads: readonly ToolPayload[], valid: ReadonlySet<string>): ParseResult<GradesRead> {
   // Some models split one batch across tool calls. Parse all entries together to detect
   // duplicate IDs across calls while retaining unrelated grades.
   const combined: unknown[] = [];
   // Malformed submissions supply no grades, but their reason stays in the batch diagnostics.
   const rejected: string[] = [];
-  for (const raw of raws) {
+  let malformed = 0;
+  for (const payload of payloads) {
     try {
-      const value = typeof raw === "string" ? parseLooseJson(raw) : raw;
+      const value = parseLooseJson(payload.raw);
       const entries = Array.isArray(value) ? value : (value as { grades?: unknown } | null)?.grades;
       if (Array.isArray(entries)) combined.push(...entries);
       else rejected.push(`${SUBMIT_GRADES} has no \`grades\` array`);
     } catch (error) {
+      malformed += 1;
       rejected.push(`${SUBMIT_GRADES} arguments are not valid JSON: ${describe(error).message}`);
     }
   }
   const parsed = parseCritiqueGrades(combined, valid);
-  if (!parsed.ok || !parsed.grades.length) {
-    if (!parsed.ok) return base("unparseable", { error: parsed.error, warnings: rejected, call: trace });
+  if (!parsed.ok) return { ok: false, error: parsed.error, malformed: malformed === payloads.length, warnings: rejected };
+  if (!parsed.grades.length) {
     const [error = "no usable grade", ...rest] = rejected;
-    return base("unparseable", { error, warnings: [...parsed.warnings, ...rest], call: trace });
+    return { ok: false, error, malformed: malformed > 0 && malformed === payloads.length, warnings: [...parsed.warnings, ...rest] };
   }
-  const warnings = [...parsed.warnings, ...rejected];
-  const byShortId = new Map(parsed.grades.map(g => [g.id, g]));
+  return { ok: true, value: { grades: parsed.grades, warnings: [...parsed.warnings, ...rejected] } };
+}
+
+async function runBatch(
+  pr: PullRequestFacts,
+  items: readonly CritiqueItem[],
+  index: number,
+  deps: CritiqueDeps,
+  options: { reasoningMode?: ReasoningMode; retryOf?: number } = {},
+): Promise<CritiqueBatchOutcome> {
+  const started = deps.budget.now();
+  const findingIds = items.map((i) => i.draft.id);
+  const base = (status: CritiqueBatchStatus, extra: Partial<CritiqueBatchOutcome> = {}): CritiqueBatchOutcome => ({
+    index,
+    status,
+    findingIds,
+    grades: [],
+    ungradedIds: findingIds,
+    durationMs: deps.budget.now() - started,
+    warnings: [],
+    ...(options.retryOf !== undefined ? { retryOf: options.retryOf } : {}),
+    ...extra,
+  });
+
+  const remainingMs = deps.budget.critiqueRemainingMs();
+  if (remainingMs < 1_000) return base("skipped", { error: "no time left before the critique deadline", code: "budget" });
+  const deadlineMs = Math.min(remainingMs, DEFAULT_CRITIQUE_BATCH_CAP_MS);
+
+  const shortIds = items.map((_, i) => `F${i + 1}`);
+  const messages: LlmMessage[] = [
+    { role: "system", content: CRITIQUE_SYSTEM_PROMPT },
+    { role: "user", content: buildCritiqueUserMessage(pr, items, shortIds) },
+  ];
+  const reasoningMode: ReasoningMode =
+    options.reasoningMode ?? deps.reasoningMode ?? (deps.reasoningEffort === "none" ? "none" : "thinking");
+  const request: LlmRequest = {
+    model: deps.model,
+    messages,
+    reasoningMode,
+    ...(deps.reasoningEffort !== undefined && reasoningMode === "thinking" ? { reasoningEffort: deps.reasoningEffort } : {}),
+    tools: [SUBMIT_GRADES_TOOL],
+    toolChoice: { name: SUBMIT_GRADES },
+    deadlineMs,
+    idleTimeoutMs: deps.idleTimeoutMs ?? (reasoningMode === "thinking" ? DEFAULT_CRITIQUE_THINKING_IDLE_TIMEOUT_MS : DEFAULT_CRITIQUE_IDLE_TIMEOUT_MS),
+    maxOutputTokens: deps.maxOutputTokens ?? DEFAULT_CRITIQUE_MAX_OUTPUT_TOKENS,
+  };
+  const label = options.retryOf !== undefined ? `critique/batch-${options.retryOf}/retry-${index}` : `critique/batch-${index}`;
+  const trace = traceOf(label, request, deadlineMs);
+  const extraCalls: LlmCallTrace[] = [];
+  const valid = new Set(shortIds);
+
+  const outcome = await runStructured<GradesRead>({
+    tool: SUBMIT_GRADES_TOOL,
+    key: "grades",
+    parse: (payloads) => readGrades(payloads, valid),
+    primary: () => send(deps, request, trace, deadlineMs),
+    repair: async (repairMessages, tool) => {
+      const left = Math.min(deps.budget.critiqueRemainingMs(), 60_000);
+      if (left < 5_000) return null;
+      const repairRequest: LlmRequest = {
+        model: deps.model,
+        messages: repairMessages,
+        reasoningMode: "none",
+        tools: [tool],
+        toolChoice: { name: tool.name },
+        deadlineMs: left,
+        idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_CRITIQUE_IDLE_TIMEOUT_MS,
+        maxOutputTokens: REPAIR_MAX_OUTPUT_TOKENS,
+      };
+      const repairTrace = traceOf(`${label}/repair`, repairRequest, left);
+      extraCalls.push(repairTrace);
+      return send(deps, repairRequest, repairTrace, left);
+    },
+  });
+  const extra = extraCalls.length > 0 ? { extraCalls } : {};
+
+  if (!outcome.ok) {
+    if (!trace.ok) {
+      const status = trace.errorCategory === "timeout" ? "timed_out" : "failed";
+      return base(status, { error: `${trace.errorCategory}: ${trace.error}`, code: trace.errorCategory ?? "transient", call: trace, ...extra });
+    }
+    return base("unparseable", { error: outcome.error, code: String(outcome.code), warnings: outcome.warnings ?? [], call: trace, ...extra });
+  }
+  const warnings = [...outcome.value.warnings];
+  if (outcome.source !== "tool_call") warnings.unshift(`grades recovered from ${outcome.source.replace("_", " ")}`);
+  const byShortId = new Map(outcome.value.grades.map((g) => [g.id, g]));
   const grades: ParsedGrade[] = [];
   const ungradedIds: string[] = [];
   items.forEach((item, i) => {
@@ -525,7 +605,19 @@ async function runBatch(pr: PullRequestFacts, items: readonly CritiqueItem[], in
     else ungradedIds.push(item.draft.id);
   });
   if (ungradedIds.length > 0) warnings.push(`${ungradedIds.length} finding(s) received no grade`);
-  return { index, status: "graded", findingIds, grades, ungradedIds, durationMs: deps.budget.now() - started, warnings, call: trace };
+  return {
+    index,
+    status: "graded",
+    findingIds,
+    grades,
+    ungradedIds,
+    durationMs: deps.budget.now() - started,
+    warnings,
+    call: trace,
+    ...(options.retryOf !== undefined ? { retryOf: options.retryOf } : {}),
+    ...(outcome.source !== "tool_call" ? { recoveredBy: outcome.source } : {}),
+    ...extra,
+  };
 }
 
 /** Runs `work` over `items` with at most `limit` in flight, results in input order. */
@@ -542,37 +634,85 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, work: (item:
   return out;
 }
 
-/** Grades every draft, batches in parallel (up to `concurrency`). Never throws for model failures. */
+function failedBatch(index: number, items: readonly CritiqueItem[], error: unknown, durationMs: number): CritiqueBatchOutcome {
+  const info = describe(error);
+  const ids = items.map((i) => i.draft.id);
+  return { index, status: "failed", code: info.category, findingIds: ids, grades: [], ungradedIds: ids, durationMs, error: `${info.category}: ${info.message}`, warnings: [] };
+}
+
+function countCodes(outcomes: readonly CritiqueBatchOutcome[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const o of outcomes) {
+    const code = o.status === "timed_out" ? "timeout" : (o.code ?? o.status);
+    counts[code] = (counts[code] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/**
+ * Grades every draft, batches in parallel (up to `concurrency`). Drafts a batch left without a grade (it failed, timed
+ * out, answered unreadably or skipped them) are then retried one per call while the critique deadline allows. Never
+ * throws for model failures.
+ */
 export async function runCritique(pr: PullRequestFacts, items: readonly CritiqueItem[], deps: CritiqueDeps): Promise<CritiqueOutcome> {
   const started = deps.budget.now();
   const batches = planCritiqueBatches(items, deps.batchSize ?? DEFAULT_CRITIQUE_BATCH_SIZE);
   const limit = deps.concurrency !== undefined && Number.isFinite(deps.concurrency) ? Math.max(1, Math.floor(deps.concurrency)) : batches.length;
   const outcomes = await mapLimited(batches, limit, (batch, index) =>
-    runBatch(pr, batch, index, deps).catch((error: unknown) => {
-      const info = describe(error);
-      const ids = batch.map((i) => i.draft.id);
-      return {
-        index,
-        status: "failed" as const,
-        findingIds: ids,
-        grades: [],
-        ungradedIds: ids,
-        durationMs: deps.budget.now() - started,
-        error: `${info.category}: ${info.message}`,
-        warnings: [],
-      } satisfies CritiqueBatchOutcome;
-    }),
+    runBatch(pr, batch, index, deps).catch((error: unknown) => failedBatch(index, batch, error, deps.budget.now() - started)),
   );
 
+  // Split what came back without a grade into single-finding calls, while there is time for them.
+  const byId = new Map(items.map((item) => [item.draft.id, item]));
+  const retryable = outcomes.flatMap((o) =>
+    o.status === "skipped"
+      ? []
+      : o.ungradedIds.flatMap((id) => {
+          const item = byId.get(id);
+          // Thinking again does not help a draft that ran out of tokens or time while thinking, or that was already
+          // asked alone: those retries go without thinking.
+          const think = o.code !== "length" && o.code !== "timeout" && o.status !== "timed_out" && o.findingIds.length > 1;
+          return item ? [{ item, of: o.index, think }] : [];
+        }),
+  );
+  const retries: CritiqueBatchOutcome[] = [];
+  if (retryable.length > 0 && deps.budget.critiqueRemainingMs() >= CRITIQUE_RETRY_MIN_MS) {
+    const done = await mapLimited(retryable, limit, async ({ item, of, think }, i) => {
+      const left = deps.budget.critiqueRemainingMs();
+      if (left < CRITIQUE_RETRY_MIN_MS) return null;
+      const reasoningMode: ReasoningMode | undefined = think && left >= CRITIQUE_RETRY_THINKING_MIN_MS ? undefined : "none";
+      const index = outcomes.length + i;
+      return runBatch(pr, [item], index, deps, { retryOf: of, ...(reasoningMode ? { reasoningMode } : {}) }).catch((error: unknown) => ({
+        ...failedBatch(index, [item], error, deps.budget.now() - started),
+        retryOf: of,
+      }));
+    });
+    for (const r of done) if (r) retries.push(r);
+  }
+
+  const all = [...outcomes, ...retries];
   const grades: Record<string, ParsedGrade> = {};
-  for (const o of outcomes) for (const g of o.grades) grades[g.id] = g;
-  const ungradedIds = outcomes.flatMap((o) => o.ungradedIds);
+  for (const o of all) for (const g of o.grades) grades[g.id] ??= g;
+  const ungradedIds = [...new Set(outcomes.flatMap((o) => o.ungradedIds))].filter((id) => grades[id] === undefined);
   const notices: string[] = [];
-  const byStatus = (s: CritiqueBatchStatus) => outcomes.filter((o) => o.status === s).length;
-  const timedOut = byStatus("timed_out") + byStatus("skipped");
-  const failed = byStatus("failed") + byStatus("unparseable");
-  if (timedOut > 0) notices.push(`self-critique: ${timedOut} of ${outcomes.length} batch(es) ran out of time`);
-  if (failed > 0) notices.push(`self-critique: ${failed} of ${outcomes.length} batch(es) failed or answered unparseably`);
+  const byStatus = (s: CritiqueBatchStatus) => outcomes.filter((o) => o.status === s);
+  const timedOut = [...byStatus("timed_out"), ...byStatus("skipped")];
+  const failed = [...byStatus("failed"), ...byStatus("unparseable")];
+  if (timedOut.length > 0) notices.push(`self-critique: ${timedOut.length} of ${outcomes.length} batch(es) ran out of time`);
+  if (failed.length > 0) {
+    notices.push(`self-critique: ${failed.length} of ${outcomes.length} batch(es) failed or answered unparseably (${formatCounts(countCodes(failed))})`);
+  }
+  if (retries.length > 0) {
+    const regraded = retries.filter((r) => r.grades.length > 0).length;
+    const missed = retries.filter((r) => r.grades.length === 0);
+    notices.push(
+      `self-critique: ${retries.length} draft(s) retried one at a time, ${regraded} graded` +
+        (missed.length > 0 ? ` (${formatCounts(countCodes(missed))})` : ""),
+    );
+  }
+  const recovered: Record<string, number> = {};
+  for (const o of all) if (o.recoveredBy) recovered[o.recoveredBy] = (recovered[o.recoveredBy] ?? 0) + 1;
+  if (Object.keys(recovered).length > 0) notices.push(`self-critique: grades recovered from ${formatCounts(recovered)}`);
   if (ungradedIds.length > 0) notices.push(`self-critique: ${ungradedIds.length} draft(s) withheld without a grade`);
-  return { batches: outcomes, grades, ungradedIds, notices, durationMs: deps.budget.now() - started };
+  return { batches: all, grades, ungradedIds, notices, durationMs: deps.budget.now() - started };
 }

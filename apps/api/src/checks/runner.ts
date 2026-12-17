@@ -28,7 +28,7 @@
  */
 import { fileLayerFromYaml, matchGlob, type LayerResult, type Severity } from "@freecorps/prunae-core";
 import type { LlmRequest, LlmResult } from "../llm/client.ts";
-import { parseToolArguments } from "../llm/client.ts";
+import { runStructured } from "../llm/structured.ts";
 import type { LlmToolDefinition } from "../llm/types.ts";
 import type { Advisory, AdvisorySeverity } from "./osv.ts";
 import { parseYaml, yamlObject, YamlError, type YamlValue } from "./yaml.ts";
@@ -240,32 +240,56 @@ export async function evaluateNaturalLanguageChecks(input: EvaluateChecksInput):
   const maxDiff = input.maxDiffChars ?? 60_000;
   const diff = input.diff.length > maxDiff ? `${input.diff.slice(0, maxDiff)}\n… (diff truncated)` : input.diff;
   const prompt = buildChecksPrompt({ title: input.title, checks: input.checks, diff });
-  let result: LlmResult;
-  try {
-    result = await input.complete({
-      model: input.model,
-      reasoningMode: "none",
-      messages: [
-        { role: "system", content: CHECKS_SYSTEM_PROMPT },
-        { role: "user", content: prompt },
-      ],
-      tools: [SUBMIT_CHECK_RESULTS_TOOL],
-      toolChoice: { name: SUBMIT_CHECK_RESULTS_TOOL.name },
-      maxOutputTokens: 2_000,
-      temperature: 0,
-      ...(input.deadlineMs !== undefined ? { deadlineMs: input.deadlineMs } : {}),
-    });
-  } catch (error) {
-    return { results: errored(input.checks, `evaluation failed: ${error instanceof Error ? error.message.slice(0, 200) : "error"}`), prompt };
+  type Answer = { name?: unknown; passed?: unknown; reason?: unknown };
+  const request = {
+    model: input.model,
+    reasoningMode: "none" as const,
+    messages: [
+      { role: "system" as const, content: CHECKS_SYSTEM_PROMPT },
+      { role: "user" as const, content: prompt },
+    ],
+    tools: [SUBMIT_CHECK_RESULTS_TOOL],
+    toolChoice: { name: SUBMIT_CHECK_RESULTS_TOOL.name },
+    maxOutputTokens: 2_000,
+    temperature: 0,
+    ...(input.deadlineMs !== undefined ? { deadlineMs: input.deadlineMs } : {}),
+  };
+  // Read the answer from a tool call, recovered markup or JSON in the text; one repair call for an unreadable one.
+  const outcome = await runStructured<Answer[]>({
+    tool: SUBMIT_CHECK_RESULTS_TOOL,
+    key: "results",
+    parse: (payloads) => {
+      let malformed = 0;
+      for (const payload of payloads) {
+        try {
+          const args = JSON.parse(payload.raw) as { results?: unknown } | null;
+          if (Array.isArray(args?.results) && args.results.length > 0) return { ok: true, value: args.results as Answer[] };
+        } catch {
+          malformed += 1;
+        }
+      }
+      return { ok: false, error: "no check results", malformed: payloads.length > 0 && malformed === payloads.length };
+    },
+    primary: async () => {
+      try {
+        return { ok: true, result: await input.complete(request) };
+      } catch (error) {
+        return { ok: false, category: "error", error: error instanceof Error ? error.message.slice(0, 200) : "error" };
+      }
+    },
+    repair: async (messages, tool) => {
+      try {
+        return { ok: true, result: await input.complete({ ...request, messages, tools: [tool], toolChoice: { name: tool.name } }) };
+      } catch (error) {
+        return { ok: false, category: "error", error: error instanceof Error ? error.message.slice(0, 200) : "error" };
+      }
+    },
+  });
+  if (!outcome.ok && outcome.result === undefined) {
+    return { results: errored(input.checks, `evaluation failed: ${outcome.error.replace(/^error: /, "")}`), prompt };
   }
-  const call = result.toolCalls.find((c) => c.name === SUBMIT_CHECK_RESULTS_TOOL.name);
-  let answers: { name?: unknown; passed?: unknown; reason?: unknown }[] = [];
-  try {
-    const args = call ? parseToolArguments<{ results?: unknown }>(call) : null;
-    answers = Array.isArray(args?.results) ? (args.results as typeof answers) : [];
-  } catch {
-    answers = [];
-  }
+  const answers: Answer[] = outcome.ok ? outcome.value : [];
+  const result = { text: outcome.result?.text ?? "" };
   if (answers.length === 0) return { results: errored(input.checks, "the model returned no check results"), prompt, raw: result.text };
   const byName = new Map(answers.filter((a) => typeof a.name === "string").map((a) => [String(a.name).trim().toLowerCase(), a]));
   const results = input.checks.map((check): CheckResult => {

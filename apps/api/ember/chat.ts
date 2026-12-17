@@ -40,6 +40,7 @@ import { ensureInstalledRepository } from "./repos";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
+import { guardOutbound } from "../src/github/outbound.ts";
 import type { PullRequestFile, ReactionContent, ReactionTarget } from "../src/github/types.ts";
 import {
   buildChatPrompt,
@@ -51,6 +52,9 @@ import {
   type ChatLookupResult,
 } from "../src/chat/tools.ts";
 import { streamLlm, type LlmRequest, type LlmResult } from "../src/llm/client.ts";
+import { LlmError } from "../src/llm/errors.ts";
+import { runStructured, type AttemptResult } from "../src/llm/structured.ts";
+import { hasToolMarkup as hasRawToolMarkup, stripToolMarkup } from "../src/llm/textToolCalls.ts";
 import type { LlmMessage } from "../src/llm/types.ts";
 import type { LlmEndpointConfig } from "../src/llm/presets.ts";
 import { getReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
@@ -63,9 +67,8 @@ import {
   classifyReplyFeedback,
   guardVerdict,
   hasReadableEvidence,
-  hasToolMarkup,
   parseReferences,
-  parseVerdict,
+  readVerdictPayloads,
   renderVerdictReply,
   SUBMIT_VERDICT,
   SUBMIT_VERDICT_TOOL,
@@ -581,11 +584,11 @@ async function githubFor(ctx: ActionCtx, repo: Doc<"repositories">): Promise<Rev
   const runtime = getReviewRuntime();
   const installationId = await installationIdOf(ctx, repo.fullName);
   try {
-    if (runtime.github) return await runtime.github({ owner: repo.owner, repo: repo.name, installationId, env: ctx.env });
+    if (runtime.github) return guardOutbound(await runtime.github({ owner: repo.owner, repo: repo.name, installationId, env: ctx.env }));
     const appId = typeof ctx.env.GITHUB_APP_ID === "string" ? ctx.env.GITHUB_APP_ID : undefined;
     const privateKey = typeof ctx.env.GITHUB_APP_PRIVATE_KEY === "string" ? ctx.env.GITHUB_APP_PRIVATE_KEY : undefined;
     if (!appId || !privateKey || installationId === null) return null;
-    return createInstallationClient(getGitHubAppAuth({ GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey }), installationId);
+    return guardOutbound(createInstallationClient(getGitHubAppAuth({ GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey }), installationId));
   } catch (error) {
     console.warn(`prunae: GitHub unavailable for ${repo.fullName}: ${describe(error)}`);
     return null;
@@ -772,8 +775,9 @@ async function runChat(ctx: ActionCtx, context: RunContext, github: ReviewGitHub
   };
   const started = Date.now();
   const turn1 = await complete({ ...base, messages, ...(canLookUp ? { tools: CHAT_TOOLS, toolChoice: "auto" as const } : {}) });
-  let answer = turn1.text;
+  let answer = stripToolMarkup(turn1.text);
   let reasoning = turn1.reasoning;
+  let markupSeen = hasRawToolMarkup(turn1.text);
   let results: ChatLookupResult[] = [];
   if (canLookUp && bucket && head.headSha && turn1.toolCalls.length > 0) {
     const headSha = head.headSha;
@@ -819,12 +823,35 @@ async function runChat(ctx: ActionCtx, context: RunContext, github: ReviewGitHub
       tools: CHAT_TOOLS,
       toolChoice: "none",
     });
-    answer = turn2.text.trim() !== "" ? turn2.text : turn1.text;
+    markupSeen ||= hasRawToolMarkup(turn2.text) || turn2.toolCalls.length > 0;
+    const second = stripToolMarkup(turn2.text);
+    answer = second.trim() !== "" ? second : answer;
     reasoning = [turn1.reasoning, turn2.reasoning].filter((r) => r.trim() !== "").join("\n\n");
   }
-  const text = hasToolMarkup(answer)
-    ? "I couldn't read the response to the repository lookup. Please retry with a file path and line number."
-    : redactText(answer.trim() || "I couldn't put together an answer from the code I looked at.").slice(0, ANSWER_MAX_CHARS);
+  // No prose yet (the model asked for more lookups, wrote only tool markup, or spent its output cap thinking): one
+  // direct answer without tools or thinking, from what was gathered.
+  if (answer.trim() === "") {
+    const gathered = results.filter((r) => !r.isError).map((r) => r.content.trimEnd()).join("\n\n");
+    const final = await complete({
+      ...base,
+      reasoningMode: "none",
+      messages: [
+        ...messages,
+        {
+          role: "user",
+          content: `${gathered.trim() !== "" ? `Repository lookups already made:\n\n${bounded(gathered, 6_000)}\n\n` : ""}Answer the question now in plain prose. No tool calls are available.`,
+        },
+      ],
+    }).catch(() => null);
+    if (final) {
+      markupSeen ||= hasRawToolMarkup(final.text);
+      answer = stripToolMarkup(final.text);
+    }
+  }
+  const text =
+    answer.trim() === "" && markupSeen
+      ? "I couldn't read the response to the repository lookup. Please retry with a file path and line number."
+      : redactText(answer.trim() || "I couldn't put together an answer from the code I looked at.").slice(0, ANSWER_MAX_CHARS);
   return {
     text,
     status: "done",
@@ -838,6 +865,42 @@ async function runChat(ctx: ActionCtx, context: RunContext, github: ReviewGitHub
 // ---------------------------------------------------------------------------------------------------------------
 // Whole-fix verification
 // ---------------------------------------------------------------------------------------------------------------
+
+const UNREADABLE_VERDICT: ParsedVerdict = { verdict: "unverifiable", explanation: "The verification answer could not be read." };
+
+async function attemptOf(work: Promise<LlmResult>): Promise<AttemptResult> {
+  try {
+    return { ok: true, result: await work };
+  } catch (error) {
+    return { ok: false, category: error instanceof LlmError ? error.category : "transient", error: describe(error) };
+  }
+}
+
+/**
+ * The verdict of one verification call, read from a tool call, recovered markup or JSON in the text. An answer that
+ * is there but unreadable gets one non-thinking repair call; an answer cut off by the output cap is asked again once
+ * without thinking. Anything else is `unverifiable` (the thread stays open). A failed primary call throws.
+ */
+async function readVerdictAnswer(complete: Complete, request: LlmRequest, onReasoning: (text: string) => void): Promise<ParsedVerdict> {
+  const spec = { tool: SUBMIT_VERDICT_TOOL, key: "verdict", parse: readVerdictPayloads };
+  const outcome = await runStructured<ParsedVerdict>({
+    ...spec,
+    primary: async () => {
+      const result = await complete(request);
+      onReasoning(result.reasoning);
+      return { ok: true, result };
+    },
+    repair: (messages, tool) =>
+      attemptOf(complete({ model: request.model, messages, reasoningMode: "none", tools: [tool], toolChoice: { name: tool.name }, maxOutputTokens: 2_000, deadlineMs: 60_000 })),
+  });
+  if (outcome.ok) return outcome.value;
+  if (outcome.code !== "length") return UNREADABLE_VERDICT;
+  const retry = await runStructured<ParsedVerdict>({
+    ...spec,
+    primary: () => attemptOf(complete({ ...request, reasoningMode: "none", maxOutputTokens: Math.max(4_000, (request.maxOutputTokens ?? 0) * 2), deadlineMs: 60_000 })),
+  });
+  return retry.ok ? retry.value : UNREADABLE_VERDICT;
+}
 
 const MAX_FIX_DIFF_TOKENS = 3_000;
 const MAX_EVIDENCE_TOKENS = 6_000;
@@ -936,7 +999,7 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
   } else {
     const { endpoint, model } = requireModel(context);
     const complete = completer(ctx, endpoint, "thread_reply", finding.reviewId);
-    const result = await complete({
+    const request: LlmRequest = {
       model,
       messages: [
         { role: "system", content: VERIFY_SYSTEM_PROMPT },
@@ -968,9 +1031,8 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
       toolChoice: { name: SUBMIT_VERDICT },
       maxOutputTokens: getReviewRuntime().maxOutputTokens ?? 1_500,
       deadlineMs: 120_000,
-    });
-    reasoning = result.reasoning;
-    const parsed = parseVerdict(result.toolCalls, result.text);
+    };
+    const parsed = await readVerdictAnswer(complete, request, (text) => (reasoning = text));
     const evidence = parseReferences(parsed.explanation, { knownPaths: wanted.keys() });
     // In a dispute, developer mentions guide lookup. Only the model's citations can prove a counterexample.
     // For a claimed fix, still check every referenced part of the fix.

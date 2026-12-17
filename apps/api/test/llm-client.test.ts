@@ -21,6 +21,20 @@ import {
   type LlmRequest,
   type LlmStreamDelta,
 } from "../src/llm/index.ts";
+import {
+  effectiveOutputCap,
+  openEndedReasoning,
+  readStructured,
+  repairJson,
+  resolveModelProfile,
+  runStructured,
+  stripToolMarkup,
+  toolPayloads,
+  type Completion,
+  type LlmToolDefinition,
+  type ParseResult,
+  type ToolPayload,
+} from "../src/llm/index.ts";
 
 // -------------------------------------------------------------------------------------------------
 // Test doubles: SSE responses with scripted timing, and a recording fetch that honors AbortSignal.
@@ -749,5 +763,227 @@ describe("DSML tool-call recovery", () => {
     const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest());
     expect(result.toolCalls).toEqual([{ id: "call_a", name: "read_file", arguments: "{}" }]);
     expect(result.text).toContain("DSML");
+  });
+});
+
+// -------------------------------------------------------------------------------------------------
+// DeepSeek failure shapes seen in production and in live calls through OpenDesign (deepseek-v4.1-flash, openai-chat,
+// streaming). Each fixture mirrors one recorded shape; the review stages read every completion through
+// `readStructured` / `runStructured`.
+// -------------------------------------------------------------------------------------------------
+
+const SUBMIT: LlmToolDefinition = {
+  name: "submit_review",
+  description: "Submit the review.",
+  parameters: { type: "object", properties: { findings: { type: "array" }, summary: { type: "string" } }, required: ["findings"] },
+};
+
+function parseFindings(payloads: readonly ToolPayload[]): ParseResult<{ findings: unknown[]; summary?: string }> {
+  for (const p of payloads) {
+    try {
+      const value = JSON.parse(p.raw) as { findings?: unknown; summary?: string };
+      if (Array.isArray(value.findings)) return { ok: true, value: { findings: value.findings, ...(value.summary ? { summary: value.summary } : {}) } };
+    } catch {
+      return { ok: false, error: "submit_review arguments are not valid JSON", malformed: true };
+    }
+  }
+  return { ok: false, error: "submit_review has no findings array", malformed: false };
+}
+
+const reading = { tool: SUBMIT, key: "findings", parse: parseFindings };
+
+/** One reasoning chunk per step, then an optional finish and usage. */
+function reasoningOnly(chunks: number, finish: string | null, completionTokens: number): Step[] {
+  return [
+    ...Array.from({ length: chunks }, (_, i) =>
+      data({ id: "r1", model: "deepseek-v4.1-flash", choices: [{ index: 0, delta: { reasoning_content: `Where is the injected bug? Checking hunk ${i}. ` } }] }),
+    ),
+    data({
+      id: "r1",
+      choices: [{ index: 0, delta: {}, finish_reason: finish }],
+      usage: { prompt_tokens: 9000, completion_tokens: completionTokens, completion_tokens_details: { reasoning_tokens: completionTokens } },
+    }),
+    data("[DONE]"),
+  ];
+}
+
+describe("DeepSeek failure shapes", () => {
+  it("gives a thinking call room to reason on DeepSeek, keeps non-thinking caps, and caps the reserve", () => {
+    const thinking = buildLlmHttpRequest(OPENDESIGN, baseRequest({ maxOutputTokens: 4_096 }));
+    expect(thinking.body.max_tokens).toBe(12_288); // critique: 4k answer + 8k reasoning
+    const plain = buildLlmHttpRequest(OPENDESIGN, baseRequest({ maxOutputTokens: 4_096, reasoningMode: "none" }));
+    expect(plain.body.max_tokens).toBe(4_096);
+    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash", 60_000, true)).toBe(65_536);
+    // Models without a reserve keep the requested cap.
+    expect(effectiveOutputCap({ provider: "openai" }, "gpt-5.2", 4_096, true)).toBe(4_096);
+  });
+
+  it("runs open-ended review turns without thinking on DeepSeek unless opted in, and grades one draft per critique call", () => {
+    expect(openEndedReasoning(OPENDESIGN, "deepseek-v4.1-flash", "medium")).toBe("none");
+    expect(openEndedReasoning(OPENDESIGN, "deepseek-v4.1-flash-eco", undefined)).toBe("none");
+    expect(openEndedReasoning(OPENDESIGN, "deepseek-v4.1-flash", "medium", true)).toBe("medium");
+    expect(openEndedReasoning({ provider: "openai" }, "gpt-5.2", "medium")).toBe("medium");
+    expect(resolveModelProfile(OPENDESIGN, "deepseek-v4.1-flash")).toMatchObject({ critiqueBatchSize: 1, openEndedThinking: false, creditMultiplier: 0.5 });
+  });
+
+  it("reads reasoning that hit the cap (finish_reason length) as a length miss and never repairs it", async () => {
+    const { fetch } = recordingFetch(() => sseStream(reasoningOnly(6, "length", 8_192)).response);
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ tools: [SUBMIT], toolChoice: "auto", maxOutputTokens: 8_192 }));
+    expect(result).toMatchObject({ finishReason: "length", text: "", toolCalls: [] });
+    expect(result.reasoning).toContain("injected bug");
+    expect(readStructured(result, reading)).toMatchObject({ ok: false, code: "length" });
+    let repairs = 0;
+    const outcome = await runStructured({
+      ...reading,
+      primary: async () => ({ ok: true, result }),
+      repair: async () => {
+        repairs += 1;
+        return null;
+      },
+    });
+    expect(outcome).toMatchObject({ ok: false, code: "length" });
+    expect(repairs).toBe(0);
+  });
+
+  it("reads finish_reason null with the whole cap spent and no answer as length, not as an empty answer", async () => {
+    // Thinking request with a 4 096 answer cap: 12 288 tokens sent as max_tokens, all spent on reasoning.
+    const { fetch, calls } = recordingFetch(() => sseStream(reasoningOnly(4, null, 12_288)).response);
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ tools: [SUBMIT], maxOutputTokens: 4_096 }));
+    expect(calls[0]!.body.max_tokens).toBe(12_288);
+    expect(result.finishReason).toBe("length");
+    expect(readStructured(result, reading)).toMatchObject({ ok: false, code: "length" });
+
+    // A short reasoning-only answer is a missing tool call, and reasoning alone is never "repaired" into a clean result.
+    const short = recordingFetch(() => sseStream(reasoningOnly(2, null, 300)).response);
+    const brief = await streamLlm({ endpoint: OPENDESIGN, fetch: short.fetch }, baseRequest({ tools: [SUBMIT], maxOutputTokens: 4_096 }));
+    expect(brief.finishReason).toBe("stop");
+    let repairs = 0;
+    const outcome = await runStructured({
+      ...reading,
+      primary: async () => ({ ok: true, result: brief }),
+      repair: async () => {
+        repairs += 1;
+        return null;
+      },
+    });
+    expect(outcome).toMatchObject({ ok: false, code: "no_tool_call" });
+    expect(repairs).toBe(0);
+  });
+
+  it("recovers a DSML call written inside reasoning_content when the answer is empty", async () => {
+    const call = '<｜DSML｜function_calls>\n<｜DSML｜invoke name="submit_review">\n<｜DSML｜parameter name="findings" string="false">[]</｜DSML｜parameter>\n<｜DSML｜parameter name="summary" string="true">Adds tax.</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>';
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { reasoning_content: "Nothing to report. " } }] }),
+          data({ choices: [{ index: 0, delta: { reasoning_content: call } }] }),
+          data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ tools: [SUBMIT] }));
+    expect(result.toolCalls).toEqual([{ id: "reasoning_0", name: "submit_review", arguments: '{"findings":[],"summary":"Adds tax."}' }]);
+    expect(readStructured(result, reading)).toMatchObject({ ok: true, source: "reasoning_markup", value: { findings: [], summary: "Adds tax." } });
+  });
+
+  it("recovers DeepSeek's native tool-call tokens streamed as content", async () => {
+    const native = '<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>submit_review\n```json\n{"findings":[],"summary":"Adds tax."}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>';
+    const { fetch } = recordingFetch(() => sseStream(openAiTextStream(native)).response);
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ tools: [SUBMIT], onDelta: (d) => deltas.push(d) }));
+    expect(result.toolCalls).toEqual([{ id: "dsml_0", name: "submit_review", arguments: '{"findings":[],"summary":"Adds tax."}' }]);
+    expect(result.text).toBe("");
+    expect(result.finishReason).toBe("tool_calls");
+    expect(deltas.some((d) => d.type === "text" && d.text.includes("tool▁"))).toBe(false);
+  });
+
+  it("reads a JSON answer in prose when a named tool_choice was ignored in thinking mode", async () => {
+    const prose = 'I reviewed the diff.\n\n```json\n{"findings": [{"path": "a.ts", "line": 3}], "summary": "Adds tax."}\n```\n\nLet me know if you need more.';
+    const { fetch, calls } = recordingFetch(() => sseStream(openAiTextStream(prose)).response);
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ tools: [SUBMIT], toolChoice: { name: "submit_review" } }));
+    expect(calls[0]!.body.tool_choice).toEqual({ type: "function", function: { name: "submit_review" } });
+    expect(result.toolCalls).toEqual([]);
+    expect(readStructured(result, reading)).toMatchObject({ ok: true, source: "text_json", value: { findings: [{ path: "a.ts", line: 3 }] } });
+  });
+
+  it("repairs tool arguments with unescaped quotes, raw newlines and trailing prose (non-thinking, 10 KB answers)", async () => {
+    const broken = '{"findings":[{"path":"a.ts","line":3,"evidence":"const s = "hello";","body":"First line\nsecond line","title":"Quote"}],"summary":"Adds "quoted" output."} Hope this helps!';
+    const { fetch } = recordingFetch(
+      () =>
+        sseStream([
+          data({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_0", type: "function", function: { name: "submit_review", arguments: broken.slice(0, 40) } }] } }] }),
+          data({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: broken.slice(40) } }] } }] }),
+          data({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
+          data("[DONE]"),
+        ]).response,
+    );
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ reasoningMode: "none", tools: [SUBMIT] }));
+    expect(() => JSON.parse(result.toolCalls[0]!.arguments)).toThrow();
+    const read = readStructured(result, reading);
+    expect(read).toMatchObject({ ok: true, source: "json_repair", truncated: false });
+    expect(read.ok && read.value).toEqual({
+      findings: [{ path: "a.ts", line: 3, evidence: 'const s = "hello";', body: "First line\nsecond line", title: "Quote" }],
+      summary: 'Adds "quoted" output.',
+    });
+  });
+
+  it("keeps the complete entries of arguments cut off by the output cap and drops the incomplete one", () => {
+    const cut = '{"findings":[{"path":"a.ts","line":3,"title":"Kept"},{"path":"b.ts","line":9,"title":"Cut off mid';
+    const result: Completion = { toolCalls: [{ id: "call_0", name: "submit_review", arguments: cut }], text: "", reasoning: "", finishReason: "length" };
+    expect(toolPayloads(result, "submit_review", "findings")[0]).toMatchObject({ repaired: "truncated" });
+    expect(readStructured(result, reading)).toMatchObject({ ok: true, truncated: true, value: { findings: [{ path: "a.ts", line: 3, title: "Kept" }] } });
+    // Never completes a value: a cut inside the only entry leaves nothing to read.
+    expect(repairJson('{"summary":"Adds ta')).toBeNull();
+    // Quotes that look like structure inside code stay literal.
+    expect(JSON.parse(repairJson('{"evidence":"const o = {k: "v"}","line":1}')!.text)).toEqual({ evidence: 'const o = {k: "v"}', line: 1 });
+    expect(JSON.parse(repairJson('{"evidence":"call("a", "b")","line":2}')!.text)).toEqual({ evidence: 'call("a", "b")', line: 2 });
+  });
+
+  it("makes one non-thinking repair call for prose, and treats an inconclusive conversion as a miss", async () => {
+    const prose: Completion = { toolCalls: [], text: "No defects: the change only renames a variable.", reasoning: "long analysis", finishReason: "stop" };
+    const converted = (args: unknown): Completion => ({
+      toolCalls: [{ id: "call_0", name: "submit_review", arguments: JSON.stringify(args) }],
+      text: "",
+      reasoning: "",
+      finishReason: "tool_calls",
+    });
+    const seen: string[] = [];
+    const ok = await runStructured({
+      ...reading,
+      primary: async () => ({ ok: true, result: prose }),
+      repair: async (messages, tool) => {
+        seen.push(messages[1]!.content as string);
+        expect(Object.keys((tool.parameters as { properties: object }).properties)).toContain("inconclusive");
+        return { ok: true, result: converted({ findings: [], summary: "Renames a variable." }) };
+      },
+    });
+    expect(ok).toMatchObject({ ok: true, source: "repair", value: { findings: [] } });
+    expect(seen[0]).toContain("only renames a variable");
+    // The converter sees the answer, never the reasoning.
+    expect(seen[0]).not.toContain("long analysis");
+
+    const stuck = await runStructured({
+      ...reading,
+      primary: async () => ({ ok: true, result: { ...prose, text: "First I will look at the callers of computeTax, then" } }),
+      repair: async () => ({ ok: true, result: converted({ findings: [], inconclusive: true }) }),
+    });
+    expect(stuck).toMatchObject({ ok: false, code: "inconclusive" });
+  });
+
+  it("waits longer for the first event than between events", async () => {
+    const late = () => sseStream([{ delay: 150 }, ...openAiTextStream("done")]).response;
+    const patient = recordingFetch(late);
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch: patient.fetch }, baseRequest({ idleTimeoutMs: 60, firstEventTimeoutMs: 1_000 }));
+    expect(result.text).toBe("done");
+    const strict = recordingFetch(late);
+    const error = await streamLlm({ endpoint: OPENDESIGN, fetch: strict.fetch }, baseRequest({ idleTimeoutMs: 60 })).catch((e: unknown) => e);
+    expect((error as LlmError).category).toBe("timeout");
+  });
+
+  it("strips tool markup outside code, keeps quoted markup, and cuts an unclosed call", () => {
+    const quoted = "The parser chokes on `<｜DSML｜invoke name=\"x\">` input.";
+    expect(stripToolMarkup(quoted)).toBe(quoted);
+    expect(stripToolMarkup('Checking.\n<｜DSML｜function_calls>\n<｜DSML｜invoke name="search_files">\n<｜DSML｜parameter name="pattern" string="true">x')).toBe("Checking.");
+    expect(stripToolMarkup("Answer first.\n<｜tool▁call▁begin｜>read_file<｜tool▁sep｜>{}<｜tool▁call▁end｜>\nThen more.")).toBe("Answer first.\n\nThen more.");
   });
 });

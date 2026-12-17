@@ -6,7 +6,8 @@
  *            → chunk → Context Packs (bounded) → import map (blast radius) → part inputs, PR map, security digest → R2;
  *            reviewParts rows; check run `in_progress`
  *            follow-up round (synchronize after a completed review): `priorHeadSha...headSha` only when the last
- *            reviewed head is an ancestor of the new one, else the full PR diff (`incrementalFallback`)
+ *            reviewed head is an ancestor of the new one and that round was complete (no degraded or failed parts,
+ *            no critique batch left without grades, no withheld drafts), else the full PR diff (`incrementalFallback`)
  * reviewing  Promise.all([part 0..N-1, system_pass (N ≥ 2), security_pass (N ≥ 2)])   ≤ 90% of the stage budget
  *            each part: Turn 1 → (lookups → Turn 2) → else exactly one degraded call; drafts + metrics persisted
  *            finalizeReviewing: file counts, diagnostics (stage_left_out), full trace → R2 (r2TraceKey)
@@ -70,9 +71,10 @@ import type { PullRequestFile } from "../src/github/types.ts";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
+import { guardOutbound } from "../src/github/outbound.ts";
 import { streamLlm } from "../src/llm/client.ts";
 import { LlmError } from "../src/llm/errors.ts";
-import type { LlmEndpointConfig } from "../src/llm/presets.ts";
+import { openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { ReasoningLevel } from "../src/llm/types.ts";
 import { resolveRoleReasoning } from "../src/review/roleReasoning.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings, STAGE_WAIT_GRACE_MS, type ReviewBudgetPlan } from "../src/review/budget.ts";
@@ -123,6 +125,7 @@ import {
   type ReviewDiagnostics,
   type StageLeftOut,
 } from "../src/review/trace.ts";
+import { neutralSummary, priorRoundGaps, stageFallbacks, type PriorRoundRecord } from "../src/review/summary.ts";
 import type { DraftFinding, PullRequestFacts } from "../src/review/types.ts";
 
 export const workflow = new WorkflowManager(components.workflows);
@@ -219,6 +222,8 @@ interface PrepareRecord {
   diffBaseSha?: string;
   incremental?: { fromSha: string; toSha: string };
   incrementalFallback?: IncrementalFallback;
+  /** What made the previous round incomplete (`prior_incomplete`). */
+  incrementalFallbackDetail?: string;
   /** Secret-scanner hits drafted before any model call. */
   secretsDetected?: number;
   /** Resolved imports between reviewed files (head side), for the blast-radius diagram. */
@@ -294,7 +299,7 @@ async function githubFor(ctx: ActionCtx, repo: Doc<"repositories">): Promise<Rev
   const runtime = getReviewRuntime();
   const installationId = await installationIdOf(ctx, repo.fullName);
   if (runtime.github) {
-    return runtime.github({ owner: repo.owner, repo: repo.name, installationId, env: ctx.env });
+    return guardOutbound(await runtime.github({ owner: repo.owner, repo: repo.name, installationId, env: ctx.env }));
   }
   const appId = typeof ctx.env.GITHUB_APP_ID === "string" ? ctx.env.GITHUB_APP_ID : undefined;
   const privateKey = typeof ctx.env.GITHUB_APP_PRIVATE_KEY === "string" ? ctx.env.GITHUB_APP_PRIVATE_KEY : undefined;
@@ -305,7 +310,7 @@ async function githubFor(ctx: ActionCtx, repo: Doc<"repositories">): Promise<Rev
     throw new ReviewSetupError("github_not_installed", `no GitHub App installation is routed for ${repo.fullName}`);
   }
   const auth = getGitHubAppAuth({ GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey });
-  return createInstallationClient(auth, installationId);
+  return guardOutbound(createInstallationClient(auth, installationId));
 }
 
 function endpointConfig(endpoint: Doc<"llmEndpoints">, apiKey: string | undefined): LlmEndpointConfig {
@@ -335,6 +340,8 @@ interface ResolvedPipelineModels {
   reviewReasoning?: ReasoningLevel;
   critiqueReasoning?: ReasoningLevel;
 }
+
+const withBatchSize = (size: number | undefined) => (size !== undefined ? { batchSize: size } : {});
 
 // ---------------------------------------------------------------------------------------------------------------
 // Review profile (docs/CONFIG.md)
@@ -398,7 +405,14 @@ function requireModels(context: PipelineContext, profile: ReviewProfile): Resolv
   const critique = settings["models.verify.model"] || review;
   const degraded = settings["models.mechanical.model"] || review;
   // `auto` (the default) defers to the model's per-role recommendation (DeepSeek: review none, verify high).
-  const reviewReasoning = resolveRoleReasoning(settings["models.review.reasoning"], review, "review");
+  // Models whose thinking never converges on an open-ended review prompt (preset `openEndedThinking: false`) run
+  // those turns without thinking, even when a profile pins a level, unless the runtime opts in.
+  const reviewReasoning = openEndedReasoning(
+    endpointConfig(endpoint, undefined),
+    review,
+    resolveRoleReasoning(settings["models.review.reasoning"], review, "review"),
+    getReviewRuntime().openEndedThinking,
+  );
   const critiqueReasoning = resolveRoleReasoning(settings["models.verify.reasoning"], critique, "verify");
   return {
     endpoint,
@@ -519,6 +533,17 @@ async function incrementalDiff(github: ReviewGitHub, owner: string, repo: string
   }
 }
 
+/** The previous round's archived traces, read for `priorRoundGaps`. */
+async function readPriorRound(bucket: Bucket, org: string, priorReviewId: string): Promise<string[]> {
+  const read = <T>(key: string) => getJson<T>(bucket, key).catch(() => null);
+  const [trace, critique, publish] = await Promise.all([
+    read<PriorRoundRecord["trace"]>(traceKey(org, priorReviewId)),
+    read<PriorRoundRecord["critique"]>(`${traceBase(org, priorReviewId)}/critique.json`),
+    read<PriorRoundRecord["publish"]>(`${traceBase(org, priorReviewId)}/publish.json`),
+  ]);
+  return priorRoundGaps({ trace, critique, publish });
+}
+
 /** Files whose imports feed the blast-radius diagram (bounded: a huge PR is folded into directories anyway). */
 const MAX_IMPORT_SCAN_FILES = 40;
 
@@ -551,7 +576,16 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   let diffBaseSha = review.baseSha;
   let incremental: PrepareRecord["incremental"];
   let incrementalFallback: IncrementalFallback | undefined;
-  if (profile.values.incremental && review.priorHeadSha !== undefined && review.priorHeadSha !== review.headSha) {
+  let incrementalFallbackDetail: string | undefined;
+  // A degraded or partially verified round is no baseline: its files never got a full read, so review the whole PR.
+  const priorGaps = profile.values.incremental && review.priorReviewId !== undefined && review.priorHeadSha !== undefined && review.priorHeadSha !== review.headSha
+    ? await readPriorRound(bucket, orgKeyOfShard(ctx.shard), review.priorReviewId)
+    : [];
+  if (priorGaps.length > 0) {
+    incrementalFallback = "prior_incomplete";
+    incrementalFallbackDetail = priorGaps.join(", ");
+    warnings.push(`incremental review not possible: the previous round was incomplete (${incrementalFallbackDetail}); reviewing the full PR diff`);
+  } else if (profile.values.incremental && review.priorHeadSha !== undefined && review.priorHeadSha !== review.headSha) {
     const delta = await incrementalDiff(github, repo.owner, repo.name, review.priorHeadSha, review.headSha);
     if (delta.ok) {
       diff = delta.diff;
@@ -765,6 +799,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     diffBaseSha,
     ...(incremental ? { incremental } : {}),
     ...(incrementalFallback ? { incrementalFallback } : {}),
+    ...(incrementalFallbackDetail ? { incrementalFallbackDetail } : {}),
     secretsDetected: secrets.length,
     coverage: { missing: [...pending], unknown: coverage.unknown, carried },
     imports,
@@ -1110,13 +1145,18 @@ export const finalizeReviewing = internalAction({
           const disabled = record?.profile !== undefined && !record.profile.values[SIDE_PASS_SETTING[stage]];
           return { stage, status: "not_run" as const, reason: disabled ? "disabled by the review profile" : "fewer than 2 parts" };
         }
-        return { stage, status: ran.status, ...(ran.reason !== undefined ? { reason: ran.reason } : {}) };
+        const fast = passes.find((p) => p?.outcome.kind === stage)?.outcome;
+        const reason = ran.reason ?? (fast?.degraded ? `degraded: ${fast.fallbackReason ?? "the first pass failed"}` : undefined);
+        return { stage, status: ran.status, ...(reason !== undefined ? { reason } : {}) };
       }),
       warnings: [...(record?.warnings ?? []), ...parts.flatMap((p) => p?.outcome.warnings ?? [])],
       ...(record?.incremental ? { incremental: record.incremental } : {}),
       ...(record?.incrementalFallback ? { incrementalFallback: record.incrementalFallback } : {}),
+      ...(record?.incrementalFallbackDetail ? { incrementalFallbackDetail: record.incrementalFallbackDetail } : {}),
       ...(record?.secretsDetected ? { secretsDetected: record.secretsDetected } : {}),
     };
+    const fallbacks = stageFallbacks(parts.map((p) => p?.outcome ?? null), passes.map((p) => p?.outcome ?? null));
+    if (fallbacks) diagnostics.fallbacks = fallbacks;
 
     const key = traceKey(org, reviewId);
     await putJson(bucket, key, {
@@ -1161,6 +1201,18 @@ const vCritiqueSummary = v.object({
   timedOutBatches: v.number(),
   failedBatches: v.number(),
   notices: v.array(v.string()),
+  needsHumanLook: v.optional(
+    v.array(
+      v.object({
+        path: v.string(),
+        line: v.number(),
+        endLine: v.optional(v.number()),
+        severity: v.union(v.literal("critical"), v.literal("high")),
+        title: v.string(),
+        body: v.optional(v.string()),
+      }),
+    ),
+  ),
 });
 
 /** What the critique step journals (small: per-finding results live on the rows and in R2). */
@@ -1177,6 +1229,27 @@ export interface CritiqueStepSummary {
   timedOutBatches: number;
   failedBatches: number;
   notices: string[];
+  /** Serious ungraded drafts listed under "Needs a human look" (never inline). */
+  needsHumanLook?: NeedsHumanLook[];
+}
+
+type NeedsHumanLook = { path: string; line: number; endLine?: number; severity: "critical" | "high"; title: string; body?: string };
+
+/** Ungraded `high` / `critical` drafts at or above this confidence are listed for a human, not silently withheld. */
+const HUMAN_LOOK_MIN_CONFIDENCE = 0.7;
+
+function needsHumanLook(drafts: readonly Doc<"findings">[], ungraded: ReadonlySet<string>): NeedsHumanLook[] {
+  return drafts
+    .filter((d) => ungraded.has(d._id) && (d.severity === "critical" || d.severity === "high") && d.confidence >= HUMAN_LOOK_MIN_CONFIDENCE)
+    .slice(0, 10)
+    .map((d) => ({
+      path: d.path,
+      line: d.line,
+      ...(d.endLine !== undefined ? { endLine: d.endLine } : {}),
+      severity: d.severity as "critical" | "high",
+      title: d.title.slice(0, 200),
+      body: d.body.slice(0, 400),
+    }));
 }
 
 function emptyCritique(drafts: number, notices: string[] = []): CritiqueStepSummary {
@@ -1318,7 +1391,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     budget,
     model: models.critique,
     ...(models.critiqueReasoning !== undefined ? { reasoningEffort: models.critiqueReasoning } : {}),
-    ...(runtime.critiqueBatchSize !== undefined ? { batchSize: runtime.critiqueBatchSize } : {}),
+    ...withBatchSize(runtime.critiqueBatchSize ?? resolveModelProfile(endpointConfig(models.critiqueEndpoint, undefined), models.critique).critiqueBatchSize),
     // The critique holds one review-lane slot; its batches never run more calls at once than the lane allows.
     concurrency: laneCapacity(models.critiqueEndpoint).review,
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
@@ -1387,15 +1460,18 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     outcome.notices.push(`critique trace not archived: ${describe(error)}`);
   }
 
-  const status = (s: string) => outcome.batches.filter((b) => b.status === s).length;
+  // Single-finding retries are part of their batch's story, not batches of their own.
+  const status = (s: string) => outcome.batches.filter((b) => b.retryOf === undefined && b.status === s).length;
+  const forHuman = needsHumanLook(drafts, new Set(outcome.ungradedIds));
   return {
+    ...(forHuman.length > 0 ? { needsHumanLook: forHuman } : {}),
     drafts: drafts.length,
     graded: decisions.filter(r => r.grade !== undefined).length,
     dismissed: decisions.filter((r) => r.grade === "dismissed").length,
     filtered: decided.filter((r) => !r.keep && r.grade !== "dismissed").length,
     kept: decisions.filter((r) => r.keep).length,
     ungraded: outcome.ungradedIds.length,
-    batches: outcome.batches.length,
+    batches: outcome.batches.filter((b) => b.retryOf === undefined).length,
     timedOutBatches: status("timed_out") + status("skipped"),
     failedBatches: status("failed") + status("unparseable"),
     notices: outcome.notices,
@@ -1445,17 +1521,19 @@ interface ArchivedTrace {
   sidePasses?: ({ kind?: string; status?: string; summary?: string } | { missing: true })[];
 }
 
-/** A short walkthrough: the whole-PR pass summary, else the parts' summaries. */
+/** A short walkthrough: the whole-PR pass summary, else the parts' summaries (neutral sentences only). */
 function walkthroughOf(trace: ArchivedTrace | null): string | undefined {
   if (!trace) return undefined;
   const system = (trace.sidePasses ?? []).find(
     (p): p is { kind?: string; status?: string; summary?: string } => "kind" in p && p.kind === "system_pass" && p.status === "completed",
   );
   const pick = (text: string) => (text.length > 700 ? `${text.slice(0, 699)}…` : text);
-  if (system?.summary?.trim()) return pick(system.summary.trim());
+  // Model summaries are published even when critique drops the findings they mention: keep neutral sentences only.
+  const whole = neutralSummary(system?.summary ?? "");
+  if (whole !== "") return pick(whole);
   const parts = (trace.parts ?? [])
-    .map((p) => ("outcome" in p ? p.outcome?.summary?.trim() : undefined))
-    .filter((t): t is string => t !== undefined && t !== "");
+    .map((p) => ("outcome" in p ? neutralSummary(p.outcome?.summary ?? "") : ""))
+    .filter((t) => t !== "");
   if (parts.length === 0) return undefined;
   return pick(parts.slice(0, 3).join(" "));
 }
@@ -1533,6 +1611,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     findings,
     files,
     priorOpen,
+    ...(critiqued.needsHumanLook?.length ? { needsHumanLook: critiqued.needsHumanLook } : {}),
     ...(blastRadius !== "" ? { blastRadius } : {}),
     ...(prepared?.incremental ? { incremental: prepared.incremental } : {}),
     filesChanged: review.filesChanged,
@@ -1573,6 +1652,10 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     checks = await runPremergeChecks(ctx, reviewId, publication.verdict.verdict);
   } catch (error) {
     checks = { status: "failed", error: describe(error) };
+  }
+  // Drafts withheld without a grade mean the review is unverified: never an approval.
+  if (publication.event === "APPROVE" && critiqued.ungraded > 0) {
+    publication.event = "COMMENT";
   }
   if (publication.event === "APPROVE") {
     const passed = (checks.status === "completed" && checks.decision === "pass") ||

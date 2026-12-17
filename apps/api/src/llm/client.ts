@@ -10,6 +10,7 @@
  */
 import { classifyHttpError, classifyStreamError, isLlmError, LlmError, parseError, timeoutError } from "./errors.ts";
 import {
+  effectiveOutputCap,
   effectiveProtocol,
   getPreset,
   resolveBaseUrl,
@@ -49,6 +50,11 @@ export interface LlmRequest {
   hedgeAfterMs?: number;
   /** Abort a stream that stops emitting SSE chunks for this many ms after headers arrive. */
   idleTimeoutMs?: number;
+  /**
+   * Idle limit until the first SSE event arrives (prompt prefill, or a gateway that holds the stream while the model
+   * thinks). Defaults to `idleTimeoutMs`; the deadline and hedging still bound the wait.
+   */
+  firstEventTimeoutMs?: number;
   /** Hard wall-clock deadline for the whole call, hedge included. */
   deadlineMs?: number;
   /** Caller cancellation; aborting rejects with the signal's reason. */
@@ -171,7 +177,6 @@ function buildOpenAiBody(
   body.messages = toOpenAiMessages(request.messages, preset.echoReasoningContent);
   body.stream = true;
   body.stream_options = { include_usage: true };
-  if (request.maxOutputTokens !== undefined) body[preset.maxTokensField] = request.maxOutputTokens;
   if (request.temperature !== undefined) body.temperature = request.temperature;
   if (request.tools && request.tools.length > 0) {
     body.tools = request.tools.map((tool) => ({
@@ -196,6 +201,11 @@ function buildOpenAiBody(
   delete body.reasoning;
   const reasoningEffort = resolveReasoningLevel(profile.reasoningLevels, request.reasoningMode, request.reasoningEffort);
   if (reasoningEffort !== undefined) body.reasoning_effort = reasoningEffort;
+  // The cap is model-aware: where reasoning counts against it, a thinking call gets room to think and still answer.
+  if (request.maxOutputTokens !== undefined) {
+    const thinking = reasoningEffort !== undefined && reasoningEffort !== "none";
+    body[preset.maxTokensField] = effectiveOutputCap(endpoint, request.model, request.maxOutputTokens, thinking);
+  }
   return reasoningEffort === undefined ? { body } : { body, reasoningEffort };
 }
 
@@ -381,6 +391,7 @@ interface AttemptContext {
   claim: () => boolean;
   onDelta: ((delta: LlmStreamDelta) => void) | undefined;
   idleTimeoutMs: number | undefined;
+  firstEventTimeoutMs: number | undefined;
 }
 
 async function readErrorBody(response: Response): Promise<string> {
@@ -389,6 +400,19 @@ async function readErrorBody(response: Response): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/**
+ * A completion that produced no answer and no tool call while spending the whole output cap was cut off by the cap,
+ * whatever the provider reported. DeepSeek through OpenAI-compatible gateways reports `finish_reason: null` (read as
+ * "stop") when the cap is reached mid-reasoning; callers must see `length`, not an empty answer.
+ */
+export function withCapDetected(completion: LlmCompletion, body: Readonly<Record<string, unknown>>): LlmCompletion {
+  if (completion.finishReason === "length" || completion.toolCalls.length > 0 || completion.text.trim() !== "") return completion;
+  const raw = body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens;
+  const cap = typeof raw === "number" ? raw : undefined;
+  if (cap === undefined || completion.usage.outputTokens < cap) return completion;
+  return { ...completion, finishReason: "length" };
 }
 
 async function runAttempt(ctx: AttemptContext, signal: AbortSignal): Promise<LlmCompletion> {
@@ -426,10 +450,12 @@ async function runAttempt(ctx: AttemptContext, signal: AbortSignal): Promise<Llm
       idleTimer = undefined;
     }
   };
+  let sawEvent = false;
   const armIdle = () => {
     clearIdle();
-    if (ctx.idleTimeoutMs === undefined || ctx.idleTimeoutMs <= 0) return;
-    const ms = ctx.idleTimeoutMs;
+    const limit = sawEvent ? ctx.idleTimeoutMs : (ctx.firstEventTimeoutMs ?? ctx.idleTimeoutMs);
+    if (limit === undefined || limit <= 0) return;
+    const ms = limit;
     idleTimer = setTimeout(() => {
       idleError = timeoutError(ms);
       reader.cancel(idleError).catch(() => undefined);
@@ -452,6 +478,7 @@ async function runAttempt(ctx: AttemptContext, signal: AbortSignal): Promise<Llm
   };
   const feed = (events: ReturnType<SseParser["push"]>): boolean => {
     for (const event of events) {
+      sawEvent = true;
       claimOnce();
       if (accumulator.push(event)) return true;
     }
@@ -467,17 +494,17 @@ async function runAttempt(ctx: AttemptContext, signal: AbortSignal): Promise<Llm
       if (idleError) throw idleError;
       if (signal.aborted) throw signal.reason;
       if (done) break;
-      armIdle();
       if (feed(parser.push(decoder.decode(value, { stream: true })))) {
         ended = true;
         break;
       }
+      armIdle();
     }
     clearIdle();
     if (!ended) feed([...parser.push(decoder.decode()), ...parser.flush()]);
     else reader.cancel().catch(() => undefined);
     claimOnce(); // a stream that ended without any event still has to win to count
-    return accumulator.finish();
+    return withCapDetected(accumulator.finish(), ctx.http.body);
   } catch (error) {
     reader.cancel(error).catch(() => undefined);
     throw idleError ?? error;
@@ -589,6 +616,7 @@ export async function streamLlm(options: LlmClientOptions, request: LlmRequest):
           claim: () => claim(index),
           onDelta: request.onDelta,
           idleTimeoutMs: request.idleTimeoutMs,
+          firstEventTimeoutMs: request.firstEventTimeoutMs,
         },
         controller.signal,
       ).then(

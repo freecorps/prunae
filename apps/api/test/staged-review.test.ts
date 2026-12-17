@@ -491,11 +491,12 @@ describe("staged review workflow", () => {
       r2EvidenceKey: `traces/staged-one-turn/${reviewId}/parts/0/trace.json`,
     });
 
-    // Turn 1: all lookup tools plus submit_review; hedged once. No whole-PR or security pass for 1 part.
-    // Reasoning is `auto`: DeepSeek reviews without thinking and verifies with it.
+    // Turn 1: all lookup tools plus submit_review; hedged once. No whole-PR or security pass for 1 part. DeepSeek's
+    // profile runs open-ended review turns without thinking (it never converges there); self-critique still thinks.
     const turn1 = llm.of("turn1", "billing");
     expect(turn1).toHaveLength(2);
     expect(turn1[0]).toMatchObject({ reasoningEffort: "none", tools: ["read_file", "search_files", "find_usages", "submit_review"] });
+    expect(llm.of("critique")[0]!.reasoningEffort).toBe("high");
     expect(llm.calls.map((c) => c.kind)).toEqual(["turn1", "turn1", "critique"]);
     expect(llm.calls.find((c) => c.kind === "critique")?.reasoningEffort).toBe("high");
     // The prompt carried the numbered diff and the Context Pack (the tax helper's definition).
@@ -551,7 +552,8 @@ describe("staged review workflow", () => {
       diff: INVOICE_DIFF + ROUTES_DIFF + LOCK_DIFF,
       // Parts deadline at 3.5 s, self-critique until 9 s.
       timeBudgetSeconds: 10,
-      runtime: { chunk: twoPartChunk, budget: { partsShare: 0.35, hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 0.5 } },
+      // Opted in to thinking on open-ended turns (off by default for DeepSeek) and to multi-draft critique batches.
+      runtime: { chunk: twoPartChunk, openEndedThinking: true, critiqueBatchSize: 6, budget: { partsShare: 0.35, hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 0.5 } },
       script: (call, signal) => {
         switch (call.kind) {
           case "critique":
@@ -913,7 +915,7 @@ describe("review building blocks", () => {
     const part = BudgetTracker.forStage(plan, () => now);
     expect(part.plan).toEqual(planReviewBudget(now, resolveBudgetSettings()));
     expect(part.thinkingTurnMs()).toBe(240_000);
-    expect(part.sidePassMs()).toBe(270_000);
+    expect(part.sidePassMs()).toBe(240_000); // keeps the fast pass reserve, like a thinking turn
     now += 120_000;
     expect(part.thinkingTurnMs()).toBe(120_000);
     expect(BudgetTracker.forStage(plan, () => now).critiqueRemainingMs()).toBe(300_000);

@@ -377,6 +377,8 @@ async function startReview(shard: string, diff: string, timeBudgetSeconds: numbe
   setReviewRuntime({
     github: () => new GitHubClient({ auth: { token: GH_TOKEN }, fetch: github.fetch, sleep: async () => undefined }),
     llmFetch: llm.fetch,
+    // These scenarios exercise multi-draft batches; DeepSeek's profile alone would grade one draft per call.
+    critiqueBatchSize: 6,
     ...runtime,
   });
   const repoId = await ok(

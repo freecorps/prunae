@@ -9,6 +9,7 @@ import { SnapshotCache } from "../src/context/snapshotCache.ts";
 import { CONFIG_FILE_NAMES, emptyConfig, parsePrunaeConfig, unreadableConfig, type PrunaeConfig } from "../src/checks/runner.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
+import { guardOutbound } from "../src/github/outbound.ts";
 import { getReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
 import { redactText } from "../src/review/trace.ts";
 
@@ -40,11 +41,11 @@ export async function githubForRepo(ctx: ActionCtx, repo: Doc<"repositories">): 
   const runtime = getReviewRuntime();
   const installationId = await installationIdOf(ctx, repo.fullName);
   try {
-    if (runtime.github) return await runtime.github({ owner: repo.owner, repo: repo.name, installationId, env: ctx.env });
+    if (runtime.github) return guardOutbound(await runtime.github({ owner: repo.owner, repo: repo.name, installationId, env: ctx.env }));
     const appId = typeof ctx.env.GITHUB_APP_ID === "string" ? ctx.env.GITHUB_APP_ID : undefined;
     const privateKey = typeof ctx.env.GITHUB_APP_PRIVATE_KEY === "string" ? ctx.env.GITHUB_APP_PRIVATE_KEY : undefined;
     if (!appId || !privateKey || installationId === null) return null;
-    return createInstallationClient(getGitHubAppAuth({ GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey }), installationId);
+    return guardOutbound(createInstallationClient(getGitHubAppAuth({ GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey }), installationId));
   } catch (error) {
     console.warn(`prunae: GitHub unavailable for ${repo.fullName}: ${describeError(error)}`);
     return null;
