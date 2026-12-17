@@ -6,12 +6,16 @@
  *   bun run eval stats   [--fixtures dir]
  *   bun run eval run     [--repeat N] [--only repo#pr,...] [--limit N] [--concurrency N] [--tolerance N] [--judge llm|proximity]
  *                        [--review-reasoning none|low|medium|high] [--verify-reasoning none|low|medium|high] [--model id]
- *                        [--label name] [--stub] [--cache-only] [--no-cache] [--real-clock] [--max-calls N] [--max-usd X]
+ *                        [--label name] [--stub] [--cache-only] [--no-cache] [--real-clock] [--drafts-only] [--max-calls N] [--max-usd X]
+ *                        [--passes auto|logic,state,…] [--max-passes N] [--pass-budget N] [--lookup-rounds N] [--samples N]
+ *                        [--intent-pass on|off] [--fix-regression-pass on|off] [--part-tokens N]
  *   bun run eval score   <runDir> [--tolerance N] [--judge llm|proximity] [--cache-only]
  *   bun run eval compare <runA> <runB>
  */
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { CONCERN_PASSES, type ConcernPass } from "@freecorps/prunae-core";
+import type { GenerationSettings } from "../src/review/focus.ts";
 import { buildLabelFile } from "./lib/build.ts";
 import { endpointFromEnv, describeEndpoint, parseReasoning, scrub } from "./lib/endpoint.ts";
 import { FIXTURES_DIR, LABELS_DIR, RESULTS_DIR, fixtureFileName, loadFixtures, loadLabelFiles, writeFixture } from "./lib/io.ts";
@@ -25,7 +29,7 @@ interface Args {
 }
 
 /** Flags that never take a value, so `score --cache-only <runDir>` keeps the run directory positional. */
-const BOOLEAN_FLAGS = new Set(["stub", "cache-only", "no-cache", "real-clock"]);
+const BOOLEAN_FLAGS = new Set(["stub", "cache-only", "no-cache", "real-clock", "drafts-only"]);
 
 function parseArgs(argv: string[]): Args {
   const positional: string[] = [];
@@ -66,6 +70,36 @@ function usdFlag(args: Args, name: string): number | undefined {
 function listFlag(args: Args, name: string): Set<string> | undefined {
   const raw = args.flags.get(name);
   return raw ? new Set(raw.split(",").map((s) => s.trim().replace(/^freecorps\//, "").replace("/", "#")).filter(Boolean)) : undefined;
+}
+
+/** `--passes logic,state|auto --max-passes N --pass-budget N --lookup-rounds N --samples N --intent-pass on|off --fix-regression-pass on|off`. */
+function generationFlags(args: Args): { generation?: Partial<GenerationSettings> } {
+  const out: Partial<GenerationSettings> = {};
+  const passes = args.flags.get("passes");
+  if (passes !== undefined) {
+    const list = passes.split(",").map((p) => p.trim()).filter(Boolean);
+    if (list.length === 1 && list[0] === "auto") out.concernPasses = "auto";
+    else {
+      const bad = list.filter((p) => !(CONCERN_PASSES as readonly string[]).includes(p));
+      if (bad.length || list.length === 0) throw new Error(`--passes must be auto or a list of ${CONCERN_PASSES.join(", ")}`);
+      out.concernPasses = list as ConcernPass[];
+    }
+  }
+  const maxPasses = intFlag(args, "max-passes");
+  if (maxPasses !== undefined) out.maxAutoPasses = maxPasses;
+  const budget = intFlag(args, "pass-budget");
+  if (budget !== undefined) out.passBudget = budget;
+  const rounds = intFlag(args, "lookup-rounds");
+  if (rounds !== undefined) out.lookupRounds = rounds;
+  const samples = intFlag(args, "samples");
+  if (samples !== undefined) out.samples = samples;
+  for (const [flag, key] of [["intent-pass", "intentPass"], ["fix-regression-pass", "fixRegressionPass"]] as const) {
+    const raw = args.flags.get(flag);
+    if (raw === undefined) continue;
+    if (raw !== "on" && raw !== "off") throw new Error(`--${flag} must be on or off`);
+    out[key] = raw === "on";
+  }
+  return Object.keys(out).length ? { generation: out } : {};
 }
 
 function judgeFlag(args: Args): "llm" | "proximity" | undefined {
@@ -147,6 +181,9 @@ async function main(): Promise<void> {
         ...(args.flags.has("no-cache") ? { cache: false } : {}),
         ...(cacheOnly ? { cacheOnly: true } : {}),
         ...(args.flags.has("real-clock") ? { realClock: true } : {}),
+        ...(args.flags.has("drafts-only") ? { draftsOnly: true } : {}),
+        ...generationFlags(args),
+        ...(intFlag(args, "part-tokens") ? { partTokens: intFlag(args, "part-tokens")! } : {}),
         ...(intFlag(args, "max-calls") !== undefined ? { maxCallsPerFixture: intFlag(args, "max-calls")! } : {}),
         ...(usdFlag(args, "max-usd") !== undefined ? { maxUsdPerFixture: usdFlag(args, "max-usd")! } : {}),
         ...(args.flags.get("label") ? { label: args.flags.get("label")! } : {}),

@@ -27,7 +27,7 @@ function result(request: LlmRequest, partial: Pick<LlmResult, "text" | "toolCall
 const lastUser = (request: LlmRequest) => [...request.messages].reverse().find((m) => m.role === "user")?.content ?? "";
 
 export function oracleStub(fixtures: readonly EvalFixture[]): (request: LlmRequest) => Promise<LlmResult> {
-  const byHead = new Map(fixtures.map((f) => [f.bundle.headSha.slice(0, 12), f]));
+  const byPr = new Map(fixtures.map((f) => [`${f.bundle.repoFullName}#${f.bundle.prNumber}`, f]));
   return async (request) => {
     const user = lastUser(request);
     const tools = new Set((request.tools ?? []).map((t) => t.name));
@@ -53,8 +53,9 @@ export function oracleStub(fixtures: readonly EvalFixture[]): (request: LlmReque
     if (tools.has("submit_fix_verdict")) {
       return result(request, { text: "", toolCalls: [{ id: "x1", name: "submit_fix_verdict", arguments: JSON.stringify({ verdict: "undetermined", deciding_lines: [], reason: "Stub." }) }] });
     }
-    const head = /→ head ([0-9a-f]{12})/.exec(user)?.[1];
-    const fixture = head ? byHead.get(head) : undefined;
+    const first = request.messages.find((m) => m.role === "user")?.content ?? "";
+    const pr = /Repository: (\S+) · pull request #(\d+)/.exec(first);
+    const fixture = pr ? byPr.get(`${pr[1]}#${pr[2]}`) : undefined;
     // Only part turns (they offer lookups) report findings; side passes report none.
     const findings = fixture && tools.has("read_file")
       ? [

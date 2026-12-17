@@ -143,6 +143,34 @@ describe("summarizeRepeat", () => {
   });
 });
 
+describe("draft recall", () => {
+  it("scores pre-critique drafts with the same matcher, apart from the posted findings", async () => {
+    const labels = [label({ id: "f1", line: 10 }), label({ id: "f2", line: 60 }), label({ id: "n1", kind: "mustNotPost", line: 90, reason: "intended" })];
+    const drafts = [finding({ id: "d0", line: 11, pass: "logic" }), finding({ id: "d1", line: 61, pass: "state" }), finding({ id: "d2", line: 90, pass: "state" }), finding({ id: "d3", line: 200 })];
+    const out = output([finding({ id: "p1", line: 11 })], { drafts });
+    const score = await scoreFixture(fixture(labels), out, { judge: yes });
+    expect(score.labels.filter((l) => l.hit).map((l) => l.labelId)).toEqual(["f1"]);
+    expect(score.drafts).toMatchObject({ count: 4, extras: 1 });
+    expect(score.drafts?.labels.map((l) => [l.labelId, l.hit])).toEqual([["f1", true], ["f2", true], ["n1", true]]);
+
+    const s = summarizeRepeat(0, [fixture(labels)], [out], [score]);
+    expect(s.recall).toMatchObject({ hit: 1, total: 2 });
+    expect(s.drafts).toMatchObject({ recall: { hit: 2, total: 2 }, mustNotPost: { hit: 1, total: 1 }, count: 4, perPr: 4, extras: 1 });
+    expect(s.drafts?.byPass).toEqual({ logic: { drafts: 1, mustFind: 1 }, state: { drafts: 2, mustFind: 1 }, side_pass: { drafts: 1, mustFind: 0 } });
+  });
+
+  it("scores drafts of a replay that failed after the reviewing stage, and leaves draft metrics out of older runs", async () => {
+    const labels = [label({ id: "f1", line: 10 })];
+    const failed = output([], { status: "failed", error: "Incomplete replay at critique", drafts: [finding({ id: "d0", line: 10 })] });
+    const score = await scoreFixture(fixture(labels), failed, { judge: yes });
+    expect(score.labels[0]?.hit).toBe(false);
+    expect(score.drafts?.labels[0]?.hit).toBe(true);
+    const old = await scoreFixture(fixture(labels), output([]), { judge: yes });
+    expect(old.drafts).toBeUndefined();
+    expect(summarizeRepeat(0, [fixture(labels)], [output([])], [old]).drafts).toBeNull();
+  });
+});
+
 describe("judge", () => {
   it("asks a non-thinking yes/no question with both notes", () => {
     const req = judgeRequest("m", { path: "a.ts", line: 3, text: "label text" }, { path: "a.ts", line: 4, endLine: 6, text: "finding text" });

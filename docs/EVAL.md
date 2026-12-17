@@ -101,6 +101,18 @@ bun run eval run --review-reasoning none --verify-reasoning high --model deepsee
 bun run eval run --stub                     # offline oracle: proves the plumbing, scores mean nothing
 ```
 
+Generation can be tuned apart from verification:
+
+```sh
+bun run eval run --drafts-only --label gen       # stop after the reviewing stage: draft metrics only, no critique spend
+bun run eval run --passes logic,state --lookup-rounds 1 --samples 2 --max-passes 3 --intent-pass off
+```
+
+`--passes` (`auto` or a list), `--max-passes` (the `auto` cap per part), `--pass-budget` (the `auto` passes per PR), `--lookup-rounds`, `--samples`, `--intent-pass` and
+`--fix-regression-pass` override the balanced profile's generation knobs for the run (recorded in `run.json`).
+`--part-tokens N` overrides the diff budget of one part, so smaller attention windows can be compared.
+Fixtures carry no PR description and no earlier rounds, so the intent and fix-regression passes never run here.
+
 Other flags: `--concurrency N` fixtures at once (default 4), `--tolerance N`, `--judge llm|proximity`,
 `--cache-only` (fail on any cache miss, no key needed), `--no-cache`, `--real-clock`, `--max-calls N` and
 `--max-usd X` per fixture (defaults 60 and $2).
@@ -139,6 +151,12 @@ still count as misses.
 
 `report.md` and `score.json` give, per repeat:
 
+- **draft recall**: the same matching (path, ±8 lines, judge) over every pre-critique draft of parts and side passes,
+  so generation is measured apart from verification. Also drafts per PR, mustNotPost labels some draft raised (the
+  verifier must drop them), draft recall per repository and category, and drafts and matched labels per generation
+  pass. Each replay records its drafts in `outputs/` (`drafts`), even when a later stage failed;
+- **gated draft recall**: the same metrics over the drafts that survived the evidence gates (`gatedDrafts` in
+  `outputs/`), so the gates' recall cost can be read as the gap between the two rows;
 - mustFind **recall**: overall (failed fixtures count as misses), on labels inside the diff, on completed fixtures
   only, per repository and per category;
 - **mustNotPost posted**: rejected issues Prunae posted anyway, per repository and per rejection reason;
