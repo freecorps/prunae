@@ -1,7 +1,7 @@
 /**
  * An offline stand-in for the endpoint (`eval run --stub`, tests): it exercises the whole harness — staged pipeline,
  * cache, scorer, report — without a key or the network. It is an oracle, not a model: review turns report the
- * fixture's mustFind labels plus one decoy, critique grades everything `proven`, and the judge says yes when the two
+ * fixture's mustFind labels plus one decoy, the verifier confirms every draft, and the judge says yes when the two
  * notes share their first words. Scores from a stub run only prove the plumbing.
  */
 import type { LlmRequest, LlmResult } from "../../src/llm/client.ts";
@@ -37,10 +37,21 @@ export function oracleStub(fixtures: readonly EvalFixture[]): (request: LlmReque
       const b = /Note B[^\n]*\n([^\n]*)/.exec(user)?.[1]?.trim() ?? "";
       return result(request, { text: a !== "" && b.startsWith(a) ? "yes" : "no", toolCalls: [] });
     }
-    if (tools.has("submit_grades")) {
-      const ids = [...user.matchAll(/<finding id="([^"]+)">/g)].map((m) => m[1]!);
-      const grades = ids.map((id) => ({ id, grade: "proven", reason: "Stub grade." }));
-      return result(request, { text: "", toolCalls: [{ id: "g1", name: "submit_grades", arguments: JSON.stringify({ grades }) }] });
+    if (tools.has("submit_verdict")) {
+      // The verifier: confirm every claim at its own location, without lookups.
+      const location = /^Location: (\S+):(\d+)/m.exec(user);
+      const verdict = {
+        verdict: "confirmed",
+        reachable: true,
+        introduced_by_pr: true,
+        actionable: true,
+        deciding_lines: location ? [`${location[1]}:${location[2]}`] : [],
+        reason: "Stub verdict.",
+      };
+      return result(request, { text: "", toolCalls: [{ id: "v1", name: "submit_verdict", arguments: JSON.stringify(verdict) }] });
+    }
+    if (tools.has("submit_fix_verdict")) {
+      return result(request, { text: "", toolCalls: [{ id: "x1", name: "submit_fix_verdict", arguments: JSON.stringify({ verdict: "undetermined", deciding_lines: [], reason: "Stub." }) }] });
     }
     const head = /→ head ([0-9a-f]{12})/.exec(user)?.[1];
     const fixture = head ? byHead.get(head) : undefined;

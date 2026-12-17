@@ -17,7 +17,7 @@ export interface EvalEndpoint {
   /** Reasoning of the review turns and side passes. Default `none`: thinking review calls on DeepSeek Flash tend to
    * reason until the output cap without ever calling `submit_review`. */
   reviewReasoning: BacktestReasoning;
-  /** Reasoning of the self-critique (verification) stage. Default `high`. */
+  /** Reasoning of the per-finding verifier. Default `high`. */
   verifyReasoning: BacktestReasoning;
   /** In-flight LLM requests across all fixtures. */
   maxInFlight: number;

@@ -82,7 +82,7 @@ written to results, caches or logs.
 | `PRUNAE_EVAL_BASE_URL` | preset URL | e.g. `https://amr-link.open-design.ai/v1` |
 | `PRUNAE_EVAL_MODEL` | `deepseek-v4.1-flash` | model for every pipeline stage |
 | `PRUNAE_EVAL_REVIEW_REASONING` | `none` | review turns and side passes (`none`/`low`/`medium`/`high`) |
-| `PRUNAE_EVAL_VERIFY_REASONING` | `high` | self-critique (verification) |
+| `PRUNAE_EVAL_VERIFY_REASONING` | `high` | the per-finding verifier |
 | `PRUNAE_EVAL_JUDGE_MODEL` | the model | same-defect judge (always non-thinking) |
 | `PRUNAE_EVAL_PLAN` / `PRUNAE_EVAL_MAX_IN_FLIGHT` | — / 8 | caps concurrent requests |
 
