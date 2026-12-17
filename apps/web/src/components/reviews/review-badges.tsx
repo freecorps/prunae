@@ -134,10 +134,7 @@ const GRADE_STYLE: Record<CritiqueGrade, string> = {
 /** Self-critique grade: `proven` (verified against code), `likely`, `unverified`. */
 export function GradeBadge({ grade }: { grade: CritiqueGrade }) {
   return (
-    <Chip
-      className={cn("h-4.5 px-1 font-mono text-[10px] tracking-wide uppercase", GRADE_STYLE[grade])}
-      title="Critique grade"
-    >
+    <Chip className={cn("h-5 px-1.5 font-mono text-[11px] font-normal", GRADE_STYLE[grade])} title="Critique grade">
       {grade}
     </Chip>
   );
@@ -157,7 +154,7 @@ export function Tag({
     <span
       title={title}
       className={cn(
-        "inline-flex h-4.5 shrink-0 items-center rounded border px-1 font-mono text-[10px] leading-none whitespace-nowrap",
+        "inline-flex h-[18px] shrink-0 items-center rounded border px-1.5 font-mono text-[11px] leading-none whitespace-nowrap",
         tone === "muted" && "border-border text-muted-foreground",
         tone === "ember" && "border-ember/35 bg-ember-soft text-foreground",
         tone === "warn" && "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",

@@ -254,3 +254,46 @@ export function reviewStateLabel(review: Pick<ReviewRow, "status" | "verdict">):
   if (isRunning(review.status) || !review.verdict) return STATUS_LABEL[review.status];
   return VERDICT_LABEL[review.verdict];
 }
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Compact list formatting
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+/** `now`, `5m`, `2h`, `3d`, `6w`: the age column of a dense list. */
+export function formatAgeShort(at: number, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - at) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return days < 14 ? `${days}d` : `${Math.floor(days / 7)}w`;
+}
+
+/** USD only (`$0.04`); plan credits live in the tooltip and the detail. */
+export function formatUsd(usd: number): string {
+  return `$${usd.toFixed(2)}`;
+}
+
+/** `freecorps/prunae` → `prunae`. */
+export function repoShortName(fullName: string): string {
+  return fullName.split("/").pop() ?? fullName;
+}
+
+/** The pipeline needs attention: a part fell back or was left out, or the review failed. */
+export function pipelineNeedsAttention(detail: Pick<ReviewDetail, "review" | "parts">): boolean {
+  return detail.review.status === "failed" || detail.parts.some((p) => p.degraded || p.status === "failed");
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Detail tabs
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+export type DetailTab = "findings" | "pipeline" | "diagnostics";
+
+/** The tab a review opens on when the person has not picked one: findings, unless there is nothing to read yet. */
+export function defaultDetailTab(detail: ReviewDetail | null | undefined): DetailTab {
+  if (!detail) return "findings";
+  const visibleFindings = detail.findings.filter((f) => f.critiqueGrade !== "dismissed").length;
+  return isRunning(detail.review.status) && visibleFindings === 0 ? "pipeline" : "findings";
+}

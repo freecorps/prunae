@@ -1,106 +1,18 @@
-import { X } from "lucide-react";
-import { motion } from "motion/react";
-import type { KeyboardEvent, Ref } from "react";
-import { INSTANT, PILL_SPRING, type InputSource } from "@/lib/motion";
+import { useMemo, type Ref } from "react";
 import { cn } from "@/lib/utils";
 import {
-  formatCost,
+  formatAgeShort,
   formatDuration,
+  formatUsd,
   isRunning,
-  REVIEW_FILTERS,
+  repoShortName,
   reviewDurationMs,
+  STATUS_LABEL,
   TRIGGER_LABEL,
-  type ReviewFilter,
 } from "./format";
-import { CoverageMeter, ReviewStateBadge, Tag } from "./review-badges";
+import { ReviewStatusGlyph } from "./review-badges";
 import type { ReviewRow } from "./types";
 import { useNow } from "./use-now";
-
-/* -------------------------------------------------------------------------------------------------------------------
- * Filter bar
- * ----------------------------------------------------------------------------------------------------------------- */
-
-export interface ReviewFilterBarProps {
-  value: ReviewFilter;
-  counts: Record<ReviewFilter, number>;
-  /** Where the last change came from: keyboard changes snap the indicator, pointer changes glide it. */
-  source: InputSource;
-  onChange: (filter: ReviewFilter, source: InputSource) => void;
-  repoFilter: string | null;
-  onClearRepo: () => void;
-}
-
-/**
- * Status chips with one shared indicator (`layoutId`, critically damped 220ms spring) that glides on click and snaps
- * on ←/→, so keyboard switching never waits on motion.
- */
-export function ReviewFilterBar({ value, counts, source, onChange, repoFilter, onClearRepo }: ReviewFilterBarProps) {
-  // Roving focus: ←/→ switch the filter and move focus with it (instantly, it is a keyboard action).
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    event.preventDefault();
-    const index = REVIEW_FILTERS.findIndex((f) => f.id === value);
-    const step = event.key === "ArrowRight" ? 1 : -1;
-    const next = REVIEW_FILTERS[(index + step + REVIEW_FILTERS.length) % REVIEW_FILTERS.length];
-    if (!next) return;
-    onChange(next.id, "keyboard");
-    event.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-filter="${next.id}"]`)?.focus();
-  };
-
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <fieldset className="m-0 flex min-w-0 flex-wrap items-center gap-0.5 border-0 p-0">
-        <legend className="sr-only">Filter reviews</legend>
-        {REVIEW_FILTERS.map((filter) => {
-          const active = filter.id === value;
-          return (
-            <button
-              key={filter.id}
-              type="button"
-              data-filter={filter.id}
-              aria-pressed={active}
-              tabIndex={active ? 0 : -1}
-              onKeyDown={onKeyDown}
-              onClick={() => onChange(filter.id, "pointer")}
-              className={cn(
-                "pressable relative inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/50",
-                active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {active ? (
-                <motion.span
-                  layoutId="reviews-filter-indicator"
-                  aria-hidden="true"
-                  className="absolute inset-0 rounded-md border border-border bg-accent"
-                  transition={source === "keyboard" ? INSTANT : PILL_SPRING}
-                />
-              ) : null}
-              <span className="relative">{filter.label}</span>
-              <span className="relative font-mono text-[11px] text-muted-foreground tabular-nums">
-                {counts[filter.id]}
-              </span>
-            </button>
-          );
-        })}
-      </fieldset>
-      {repoFilter ? (
-        <button
-          type="button"
-          onClick={onClearRepo}
-          aria-label={`Clear repository filter ${repoFilter}`}
-          className="pressable inline-flex h-7 items-center gap-1.5 rounded-md border border-dashed border-border px-2 font-mono text-[11px] text-muted-foreground transition-colors duration-150 hover:text-foreground"
-        >
-          {repoFilter}
-          <X className="size-3" aria-hidden="true" />
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-/* -------------------------------------------------------------------------------------------------------------------
- * List
- * ----------------------------------------------------------------------------------------------------------------- */
 
 export interface ReviewListProps {
   reviews: readonly ReviewRow[];
@@ -112,20 +24,33 @@ export interface ReviewListProps {
 }
 
 /**
- * Master list. Selection changes are frequent (j/k, ↑/↓), so they are instant: no row motion, only a static
- * highlight and an ember rule on the selected row.
+ * Master list: two lines per review. A status glyph carries the state (no bordered badges), the title gets the
+ * whole first line, and the second line is plain meta text. Selection changes are frequent (j/k, ↑/↓), so they are
+ * instant: no row motion, only a static highlight and an ember rule on the selected row.
  */
 export function ReviewList({ reviews, selectedId, onSelect, loading = false, emptyLabel, ref }: ReviewListProps) {
   const anyRunning = reviews.some((r) => isRunning(r.status));
   const now = useNow(anyRunning);
 
+  // A canceled run of a PR that has a newer run is noise: keep it listed, but quiet.
+  const superseded = useMemo(() => {
+    const seen = new Set<string>();
+    const result = new Set<string>();
+    for (const review of reviews) {
+      const key = `${review.repoFullName}#${review.prNumber}`;
+      if (review.status === "canceled" && seen.has(key)) result.add(review.id);
+      seen.add(key);
+    }
+    return result;
+  }, [reviews]);
+
   if (loading) {
     return (
       <div className="divide-y divide-border" aria-busy="true" aria-label="Loading reviews">
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="space-y-2 px-3 py-3">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} className="space-y-2 px-4 py-3">
             <div className="h-3 w-2/3 rounded bg-muted" />
-            <div className="h-2.5 w-1/3 rounded bg-muted" />
+            <div className="h-2.5 w-1/3 rounded bg-muted/70" />
           </div>
         ))}
       </div>
@@ -144,6 +69,7 @@ export function ReviewList({ reviews, selectedId, onSelect, loading = false, emp
             review={review}
             now={now}
             selected={review.id === selectedId}
+            quiet={superseded.has(review.id)}
             onSelect={() => onSelect(review.id)}
           />
         </li>
@@ -156,14 +82,19 @@ function ReviewListRow({
   review,
   now,
   selected,
+  quiet,
   onSelect,
 }: {
   review: ReviewRow;
   now: number;
   selected: boolean;
+  quiet: boolean;
   onSelect: () => void;
 }) {
   const running = isRunning(review.status);
+  const failed = review.status === "failed";
+  const coverage = review.filesChanged > 0 ? Math.min(1, review.filesReviewed / review.filesChanged) : 0;
+
   return (
     // Roving tab stop: only the selected row is in the tab order; j/k and ↑/↓ move the selection.
     <button
@@ -175,30 +106,87 @@ function ReviewListRow({
       tabIndex={selected ? 0 : -1}
       onClick={onSelect}
       className={cn(
-        "relative block w-full cursor-default px-3 py-2.5 text-left outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset",
+        "relative grid w-full cursor-default grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-left outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset",
         selected ? "bg-accent" : "hover:bg-accent/50",
+        quiet && !selected && "opacity-55",
       )}
     >
       {selected ? <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5 bg-ember" /> : null}
-      <span className="flex items-center gap-2">
-        <span className="font-mono text-[12px] text-muted-foreground tabular-nums">#{review.prNumber}</span>
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{review.prTitle}</span>
-        <ReviewStateBadge review={review} />
-      </span>
-      <span className="mt-1.5 flex items-center gap-2 text-[11px] text-muted-foreground">
-        <span className="max-w-[45%] truncate rounded border border-border px-1 font-mono text-[10.5px] leading-4">
-          {review.repoFullName}
+      <ReviewStatusGlyph review={review} />
+      <span className="min-w-0 truncate text-[13px] leading-5 font-medium">
+        <span className="mr-1.5 font-mono text-[12px] font-normal text-muted-foreground tabular-nums">
+          #{review.prNumber}
         </span>
-        <span className="truncate">{review.prAuthor}</span>
-        <Tag>{TRIGGER_LABEL[review.trigger]}</Tag>
-        <span className="ml-auto font-mono tabular-nums">{formatDuration(reviewDurationMs(review, now))}</span>
+        {review.prTitle}
       </span>
-      <span className="mt-1.5 flex items-center gap-2">
-        <CoverageMeter reviewed={review.filesReviewed} changed={review.filesChanged} live={running} />
-        <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">
-          {formatCost(review.estimatedUsd, review.estimatedPlanCredits)}
-        </span>
+      <span
+        className={cn("font-mono text-[11px] tabular-nums", running ? "text-ember" : "text-muted-foreground")}
+        title={new Date(review.startedAt).toLocaleString()}
+      >
+        {running ? "live" : formatAgeShort(review.startedAt, now)}
+      </span>
+
+      <span
+        className={cn(
+          "col-span-2 col-start-2 flex min-w-0 items-center gap-1.5 text-[11.5px] leading-4 whitespace-nowrap",
+          failed ? "text-destructive" : "text-muted-foreground",
+        )}
+      >
+        {failed && review.error ? (
+          <span className="truncate" title={review.error}>
+            {review.error}
+          </span>
+        ) : (
+          <>
+            <span className="truncate">{repoShortName(review.repoFullName)}</span>
+            <Sep />
+            <span className="truncate">{review.prAuthor}</span>
+            <Sep />
+            {running ? (
+              <>
+                <span className="text-ember">{STATUS_LABEL[review.status]}</span>
+                <Sep />
+                <span
+                  aria-hidden="true"
+                  className="relative h-[3px] w-8 shrink-0 overflow-hidden rounded-full bg-muted"
+                >
+                  <span
+                    className="absolute inset-0 origin-left rounded-full bg-ember transition-transform duration-300 ease-[var(--ease-out-strong)] motion-reduce:transition-none"
+                    style={{ transform: `scaleX(${coverage})` }}
+                  />
+                </span>
+                <span className="font-mono text-[11px] tabular-nums">
+                  {review.filesReviewed}/{review.filesChanged}
+                  <span className="sr-only"> files reviewed</span>
+                </span>
+              </>
+            ) : (
+              <>
+                <span>{review.status === "canceled" ? "canceled" : TRIGGER_LABEL[review.trigger]}</span>
+                <Sep />
+                <span className="font-mono text-[11px] tabular-nums">
+                  {formatDuration(reviewDurationMs(review, now))}
+                </span>
+                <Sep />
+                <span
+                  className="font-mono text-[11px] tabular-nums"
+                  title={`${review.estimatedPlanCredits.toFixed(3)} plan credits`}
+                >
+                  {formatUsd(review.estimatedUsd)}
+                </span>
+              </>
+            )}
+          </>
+        )}
       </span>
     </button>
+  );
+}
+
+function Sep() {
+  return (
+    <span aria-hidden="true" className="text-muted-foreground/50">
+      ·
+    </span>
   );
 }

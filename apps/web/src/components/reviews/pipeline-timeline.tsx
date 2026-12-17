@@ -1,25 +1,24 @@
-import { Check, FileSearch, Network, PenLine, Send, ShieldCheck, TriangleAlert, X } from "lucide-react";
+import { Check, ChevronDown, FileSearch, Network, PenLine, Send, ShieldCheck, TriangleAlert, X } from "lucide-react";
+import { useState } from "react";
 import {
   ChainOfThought,
   ChainOfThoughtContent,
-  ChainOfThoughtHeader,
   ChainOfThoughtSearchResult,
   ChainOfThoughtSearchResults,
   ChainOfThoughtStep,
 } from "@/components/ai-elements/chain-of-thought";
-import { TaskItemFile } from "@/components/ai-elements/task";
 import { cn } from "@/lib/utils";
-import { formatDuration, STAGES, stageStates, type StageId, type StageState } from "./format";
+import { formatDuration, reviewDurationMs, STAGES, stageStates, type StageId, type StageState } from "./format";
 import { LiveDot, LiveLabel, Tag } from "./review-badges";
 import type { ReviewDetail, ReviewPartRow } from "./types";
 
 /* -------------------------------------------------------------------------------------------------------------------
- * Stage strip: prepare → parts → critique → publish
+ * Timeline: prepare → parts → critique → publish, top to bottom (a CI log, not a stepper)
  * ----------------------------------------------------------------------------------------------------------------- */
 
 const STAGE_RUNNING_LABEL: Record<StageId, string> = {
   prepare: "Preparing",
-  parts: "Reviewing",
+  parts: "Reviewing parts",
   critique: "Critiquing",
   publish: "Publishing",
 };
@@ -31,7 +30,7 @@ function stageCaption(id: StageId, detail: ReviewDetail): string {
       return `${review.filesChanged} files · ${review.filesSkipped} skipped`;
     case "parts": {
       const done = parts.filter((p) => p.status === "completed" || p.status === "degraded").length;
-      return parts.length > 0 ? `${done}/${parts.length} parts` : "no parts";
+      return parts.length > 0 ? `${done}/${parts.length} parts` : "no parts planned";
     }
     case "critique": {
       const graded = findings.filter((f) => f.critiqueGrade !== undefined).length;
@@ -42,41 +41,70 @@ function stageCaption(id: StageId, detail: ReviewDetail): string {
   }
 }
 
-export function StageStrip({ detail }: { detail: ReviewDetail }) {
+/** What the right-hand column can say honestly: parts run in parallel, so the slowest one bounds the stage. */
+function stageTiming(id: StageId, state: StageState, detail: ReviewDetail, now: number): string | null {
+  if (id === "parts") {
+    const longest = Math.max(0, ...detail.parts.map((p) => p.durationMs ?? 0));
+    return longest > 0 ? formatDuration(longest) : null;
+  }
+  if (id === "publish" && state === "done") return `total ${formatDuration(reviewDurationMs(detail.review, now))}`;
+  return null;
+}
+
+export function PipelineTimeline({ detail, now }: { detail: ReviewDetail; now: number }) {
   const states = stageStates(detail);
   return (
-    <ol aria-label="Pipeline stages" className="grid grid-cols-4 gap-0">
+    <ol aria-label="Pipeline stages" className="m-0 list-none p-0">
       {STAGES.map((stage, index) => {
         const state = states[stage.id];
-        const next = STAGES[index + 1];
+        const last = index === STAGES.length - 1;
+        const timing = stageTiming(stage.id, state, detail, now);
         return (
           <li
             key={stage.id}
             aria-label={`${stage.label}: ${state}`}
             data-state={state}
-            className="relative min-w-0 pr-3"
+            className="relative grid grid-cols-[18px_minmax(0,1fr)] gap-x-3 pb-5 last:pb-0"
           >
-            <div className="flex items-center gap-2">
-              <StageIcon state={state} />
-              {next ? <StageConnector filled={state === "done"} /> : null}
-            </div>
-            <p className="mt-2 text-[12px] font-medium">
-              {state === "active" ? (
-                <LiveLabel className="text-[12px] font-medium">{STAGE_RUNNING_LABEL[stage.id]}</LiveLabel>
-              ) : (
-                <span
-                  className={cn(
-                    state === "pending" && "text-muted-foreground",
-                    state === "failed" && "text-destructive",
+            {last ? null : (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "absolute top-[22px] bottom-1 left-[8.5px] w-px",
+                  state === "done" ? "bg-foreground/45" : "bg-border",
+                )}
+              />
+            )}
+            <StageNode state={state} />
+            <div className="min-w-0">
+              <div className="flex min-h-[18px] items-baseline gap-3">
+                <p className="text-[13px] leading-[18px] font-medium">
+                  {state === "active" ? (
+                    <LiveLabel className="text-[13px] font-medium">{STAGE_RUNNING_LABEL[stage.id]}</LiveLabel>
+                  ) : (
+                    <span
+                      className={cn(
+                        state === "pending" && "text-muted-foreground",
+                        state === "failed" && "text-destructive",
+                      )}
+                    >
+                      {stage.label}
+                    </span>
                   )}
-                >
-                  {stage.label}
-                </span>
-              )}
-            </p>
-            <p className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
-              {stageCaption(stage.id, detail)}
-            </p>
+                </p>
+                {timing ? (
+                  <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                    {timing}
+                  </span>
+                ) : null}
+              </div>
+              <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                {stageCaption(stage.id, detail)}
+              </p>
+              {stage.id === "parts" && detail.parts.length > 0 ? (
+                <PartRows parts={detail.parts} critiqued={states.critique === "done"} />
+              ) : null}
+            </div>
           </li>
         );
       })}
@@ -84,46 +112,34 @@ export function StageStrip({ detail }: { detail: ReviewDetail }) {
   );
 }
 
-function StageIcon({ state }: { state: StageState }) {
-  const base = "inline-flex size-4.5 shrink-0 items-center justify-center rounded-full border";
+function StageNode({ state }: { state: StageState }) {
+  const base = "relative z-[1] inline-flex size-[18px] shrink-0 items-center justify-center rounded-full border";
   switch (state) {
     case "done":
       return (
-        <span className={cn(base, "border-foreground/80 bg-foreground text-background")}>
-          <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
+        <span className={cn(base, "border-foreground bg-foreground text-background")}>
+          <Check className="size-2.5" strokeWidth={3.5} aria-hidden="true" />
         </span>
       );
     case "active":
       return (
-        <span className={cn(base, "border-ember/50 bg-ember-soft")}>
+        <span className={cn(base, "border-ember/55 bg-background")}>
           <LiveDot pulse />
         </span>
       );
     case "failed":
       return (
-        <span className={cn(base, "border-destructive/50 text-destructive")}>
-          <X className="size-2.5" strokeWidth={3} aria-hidden="true" />
+        <span className={cn(base, "border-destructive/60 bg-destructive/10 text-destructive")}>
+          <X className="size-2.5" strokeWidth={3.5} aria-hidden="true" />
         </span>
       );
     case "pending":
-      return <span className={cn(base, "border-dashed border-border")} />;
+      return <span className={cn(base, "border-dashed border-muted-foreground/40 bg-background")} />;
   }
 }
 
-/** Hairline between stages; it fills (scaleX, compositor-only) when the stage before it completes. */
-function StageConnector({ filled }: { filled: boolean }) {
-  return (
-    <span aria-hidden="true" className="relative h-px flex-1 overflow-hidden bg-border">
-      <span
-        className="absolute inset-0 origin-left bg-foreground/70 transition-transform duration-300 ease-[var(--ease-out-strong)] motion-reduce:transition-none"
-        style={{ transform: `scaleX(${filled ? 1 : 0})` }}
-      />
-    </span>
-  );
-}
-
 /* -------------------------------------------------------------------------------------------------------------------
- * Part cards
+ * Parts: one bordered table nested in the Parts stage; every row expands to its trail
  * ----------------------------------------------------------------------------------------------------------------- */
 
 const PART_STATUS_LABEL: Record<ReviewPartRow["status"], string> = {
@@ -138,118 +154,178 @@ function basename(path: string): string {
   return path.split("/").pop() ?? path;
 }
 
-export function PartCards({ parts, critiqued }: { parts: readonly ReviewPartRow[]; critiqued: boolean }) {
-  if (parts.length === 0) {
-    return <p className="text-[12px] text-muted-foreground">No parts were planned for this review.</p>;
-  }
+function PartRows({ parts, critiqued }: { parts: readonly ReviewPartRow[]; critiqued: boolean }) {
   return (
-    <ul aria-label="Review parts" className="grid gap-2 sm:grid-cols-2">
+    <ul
+      aria-label="Review parts"
+      className="@container mt-3 divide-y divide-border overflow-hidden rounded-lg border border-border bg-card"
+    >
       {parts.map((part) => (
         <li key={part.id}>
-          <PartCard part={part} critiqued={critiqued} />
+          <PartRow part={part} critiqued={critiqued} />
         </li>
       ))}
     </ul>
   );
 }
 
-function PartCard({ part, critiqued }: { part: ReviewPartRow; critiqued: boolean }) {
+function PartRow({ part, critiqued }: { part: ReviewPartRow; critiqued: boolean }) {
   const running = part.status === "running";
   const pending = part.status === "pending";
-  const shown = part.files.slice(0, 3);
+  const expandable = !pending && part.status !== "failed";
+  const [open, setOpen] = useState(running);
+  const shown = part.files.slice(0, 2);
   const more = part.files.length - shown.length;
 
-  return (
-    <article
-      aria-label={`Part ${part.partIndex + 1}`}
-      data-status={part.status}
-      className={cn(
-        "rounded-lg border bg-card p-3 transition-colors duration-200",
-        running ? "border-ember/40" : "border-border",
-        pending && "bg-transparent",
-      )}
-    >
-      <header className="flex items-center gap-2">
+  const summary = (
+    <>
+      <PartIcon part={part} />
+      <span className="flex min-w-0 items-baseline gap-2 text-[12.5px] whitespace-nowrap">
         <span className="font-mono text-[11px] text-muted-foreground tabular-nums">Part {part.partIndex + 1}</span>
-        <span className="text-[12px]">
-          {running ? (
-            <span className="inline-flex items-center gap-1.5">
-              <LiveDot />
-              <LiveLabel className="text-[12px]">Reviewing</LiveLabel>
-            </span>
-          ) : (
-            <span
-              className={cn(
-                pending && "text-muted-foreground",
-                part.status === "failed" && "text-destructive",
-                part.status === "degraded" && "text-amber-700 dark:text-amber-300",
-              )}
-            >
-              {PART_STATUS_LABEL[part.status]}
-            </span>
+        {running ? (
+          <LiveLabel className="text-[12.5px]">Reviewing</LiveLabel>
+        ) : (
+          <span
+            className={cn(
+              pending && "text-muted-foreground",
+              part.status === "failed" && "text-destructive",
+              part.status === "degraded" && "text-amber-700 dark:text-amber-300",
+            )}
+          >
+            {PART_STATUS_LABEL[part.status]}
+          </span>
+        )}
+      </span>
+      <span className="hidden min-w-0 items-center gap-1 overflow-hidden @xl:flex">
+        {shown.map((file) => (
+          <span
+            key={file}
+            title={file}
+            className="inline-flex h-5 min-w-0 shrink items-center truncate rounded border border-border bg-muted/50 px-1.5 font-mono text-[11px] text-foreground/90"
+          >
+            {basename(file)}
+          </span>
+        ))}
+        {more > 0 ? (
+          <span className="shrink-0 font-mono text-[11px] text-muted-foreground" title={part.files.slice(2).join("\n")}>
+            +{more}
+          </span>
+        ) : null}
+      </span>
+      <dl className="flex items-center gap-2.5 justify-self-end font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
+        <div className="hidden gap-1 @md:flex">
+          <dt>lookups</dt>
+          <dd className="text-foreground">{part.lookupCalls}</dd>
+        </div>
+        <div className="hidden gap-1 @md:flex">
+          <dt>drafts</dt>
+          <dd className="text-foreground">{part.findingsDrafted}</dd>
+        </div>
+        <div className="w-12 text-right">
+          <dt className="sr-only">duration</dt>
+          <dd>{part.durationMs !== undefined ? formatDuration(part.durationMs) : running ? "…" : "—"}</dd>
+        </div>
+      </dl>
+      <span className="flex w-3.5 justify-end">
+        {expandable ? (
+          <ChevronDown
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 text-muted-foreground transition-transform duration-150 ease-[var(--ease-out-strong)] motion-reduce:transition-none",
+              open && "rotate-180",
+            )}
+          />
+        ) : null}
+      </span>
+    </>
+  );
+
+  const rowClass = "grid w-full grid-cols-[16px_auto_minmax(0,1fr)_auto_14px] items-center gap-x-3 px-3 py-2 text-left";
+
+  return (
+    <article aria-label={`Part ${part.partIndex + 1}`} data-status={part.status}>
+      {expandable ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className={cn(
+            rowClass,
+            "outline-none transition-colors duration-100 hover:bg-accent/40 focus-visible:bg-accent/60",
           )}
-        </span>
-        <span className="ml-auto flex items-center gap-1">
-          {part.hedged ? (
-            <Tag tone="ember" title="A hedge call raced the slow one; the first answer won">
-              hedged
-            </Tag>
-          ) : null}
+        >
+          {summary}
+        </button>
+      ) : (
+        <div className={rowClass}>{summary}</div>
+      )}
+
+      {part.degraded || part.hedged || part.error ? (
+        <div className="-mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2 pl-10 text-[11.5px] leading-snug text-muted-foreground">
           {part.degraded ? (
             <Tag tone="warn" title="Answered by the non-thinking fallback model">
               degraded
             </Tag>
           ) : null}
-        </span>
-      </header>
-
-      <div className="mt-2.5 flex flex-wrap gap-1">
-        {shown.map((file) => (
-          <TaskItemFile
-            key={file}
-            title={file}
-            className="h-5 rounded border-border bg-muted/50 px-1.5 font-mono text-[10.5px]"
-          >
-            {basename(file)}
-          </TaskItemFile>
-        ))}
-        {more > 0 ? <span className="self-center font-mono text-[10.5px] text-muted-foreground">+{more}</span> : null}
-      </div>
-
-      <dl className="mt-2.5 flex items-center gap-3 font-mono text-[11px] text-muted-foreground tabular-nums">
-        <div className="flex gap-1">
-          <dt>lookups</dt>
-          <dd className="text-foreground">{part.lookupCalls}</dd>
+          {part.hedged ? (
+            <Tag tone="ember" title="A hedge call raced the slow one; the first answer won">
+              hedged
+            </Tag>
+          ) : null}
+          {part.error ? (
+            <span className={cn(part.status === "failed" && "text-destructive/90")}>{part.error}</span>
+          ) : null}
         </div>
-        <div className="flex gap-1">
-          <dt>drafts</dt>
-          <dd className="text-foreground">{part.findingsDrafted}</dd>
-        </div>
-        <div className="ml-auto flex gap-1">
-          <dt className="sr-only">duration</dt>
-          <dd>{part.durationMs !== undefined ? formatDuration(part.durationMs) : running ? "…" : "—"}</dd>
-        </div>
-      </dl>
+      ) : null}
 
-      {part.error ? <p className="mt-2 text-[11.5px] leading-snug text-muted-foreground">{part.error}</p> : null}
-
-      {!pending && part.status !== "failed" ? <PartTrail part={part} critiqued={critiqued} /> : null}
+      {expandable ? <PartTrail part={part} critiqued={critiqued} open={open} /> : null}
     </article>
   );
+}
+
+function PartIcon({ part }: { part: ReviewPartRow }) {
+  const base = "inline-flex size-4 items-center justify-center rounded-full";
+  switch (part.status) {
+    case "completed":
+      return (
+        <span className={cn(base, "bg-foreground text-background")}>
+          <Check className="size-2.5" strokeWidth={3.5} aria-hidden="true" />
+        </span>
+      );
+    case "degraded":
+      return (
+        <span className={cn(base, "bg-amber-500/15 text-amber-700 dark:text-amber-300")}>
+          <TriangleAlert className="size-2.5" strokeWidth={2.75} aria-hidden="true" />
+        </span>
+      );
+    case "running":
+      return (
+        <span className={cn(base, "border border-ember/55")}>
+          <LiveDot />
+        </span>
+      );
+    case "failed":
+      return (
+        <span className={cn(base, "bg-destructive/12 text-destructive")}>
+          <X className="size-2.5" strokeWidth={3.5} aria-hidden="true" />
+        </span>
+      );
+    case "pending":
+      return <span className={cn(base, "border border-dashed border-muted-foreground/45")} />;
+  }
 }
 
 /**
  * A part's two-call trail as AI Elements' chain of thought: Turn 1 (lookups offered as tools) → the deterministic
  * parallel lookups → Turn 2 (submit only) → the review-wide self-critique. Open by default while the part runs.
  */
-function PartTrail({ part, critiqued }: { part: ReviewPartRow; critiqued: boolean }) {
+function PartTrail({ part, critiqued, open }: { part: ReviewPartRow; critiqued: boolean; open: boolean }) {
   const running = part.status === "running";
   const lookups = part.lookups ?? [];
   const lookupsDone = !running || lookups.length > 0;
   return (
-    <ChainOfThought defaultOpen={running} className="mt-2.5 max-w-none space-y-0 border-t border-border pt-2">
-      <ChainOfThoughtHeader className="text-[11.5px] [&>svg:first-child]:hidden">Trail</ChainOfThoughtHeader>
-      <ChainOfThoughtContent className="mt-2 space-y-2.5 motion-reduce:animate-none">
+    <ChainOfThought open={open} className="max-w-none space-y-0">
+      <ChainOfThoughtContent className="mt-0 space-y-2.5 border-t border-border bg-muted/20 px-3 py-3 pl-10 motion-reduce:animate-none">
         <ChainOfThoughtStep
           icon={PenLine}
           status="complete"
@@ -268,7 +344,7 @@ function PartTrail({ part, critiqued }: { part: ReviewPartRow; critiqued: boolea
               {lookups.map((lookup) => (
                 <ChainOfThoughtSearchResult
                   key={`${lookup.tool}:${lookup.target}`}
-                  className="h-5 rounded border border-border bg-transparent px-1.5 font-mono text-[10.5px]"
+                  className="h-5 rounded border border-border bg-transparent px-1.5 font-mono text-[11px]"
                 >
                   {lookup.tool === "read_file" ? (
                     <FileSearch className="size-3" aria-hidden="true" />

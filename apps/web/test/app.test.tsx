@@ -106,7 +106,7 @@ describe("auth gate", () => {
 
     // Sidebar navigation updates the view and the hash.
     fireEvent.click(within(nav).getByRole("button", { name: /Reviews/ }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Reviews" })).toBeTruthy();
+    expect(await screen.findByRole("main", { name: "Reviews" })).toBeTruthy();
     expect(window.location.hash).toBe("#/reviews");
     expect(
       within(nav)
