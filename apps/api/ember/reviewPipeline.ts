@@ -367,28 +367,34 @@ function withInstructions(profile: ReviewProfile, text: string): string {
   return `## Review instructions (review profile)\n\n${instructions}\n\n${text}`;
 }
 
-function requireModels(context: PipelineContext, profile: ReviewProfile): ResolvedPipelineModels {
-  const roles = context.modelRoles ?? [];
-  const enabled = context.enabledEndpoints ?? [];
-  const roleOf = (role: "review" | "critique" | "chat" | "mechanical") => roles.find((r) => r.role === role);
-  const endpointById = (id: Id<"llmEndpoints"> | undefined) =>
-    id !== undefined ? enabled.find((e) => e._id === id) : undefined;
+function endpointById(context: PipelineContext, id: Id<"llmEndpoints"> | undefined) {
+  return id !== undefined ? (context.enabledEndpoints ?? []).find((e) => e._id === id) : undefined;
+}
 
-  // Endpoints stay dashboard-only (role assignments); models and reasoning come from the profile.
-  const reviewRole = roleOf("review");
-  const critiqueRole = roleOf("critique");
-  const settings = profile.values;
+function roleOf(context: PipelineContext, role: "review" | "critique" | "chat" | "mechanical") {
+  return (context.modelRoles ?? []).find((r) => r.role === role);
+}
 
+/** The review endpoint. Endpoints stay dashboard-only (role assignments), so no profile layer can change it. */
+function requireEndpoint(context: PipelineContext) {
   const endpoint =
     (context.repo.endpointId !== undefined ? context.endpoint : null) ??
-    endpointById(reviewRole?.endpointId) ??
+    endpointById(context, roleOf(context, "review")?.endpointId) ??
     context.endpoint;
   if (!endpoint) throw new ReviewSetupError("no_llm_endpoint", "no enabled LLM endpoint is configured for this repository");
+  return endpoint;
+}
+
+function requireModels(context: PipelineContext, profile: ReviewProfile): ResolvedPipelineModels {
+  // Models and reasoning come from the profile, which may include the `.prunae.yaml` layer.
+  const critiqueRole = roleOf(context, "critique");
+  const settings = profile.values;
+  const endpoint = requireEndpoint(context);
 
   const review = settings["models.review.model"] || PROVIDER_DEFAULT_REVIEW_MODEL[endpoint.provider];
   if (!review) throw new ReviewSetupError("no_review_model", "the repository has no review model configured");
 
-  const critiqueEndpoint = endpointById(critiqueRole?.endpointId) ?? endpoint;
+  const critiqueEndpoint = endpointById(context, critiqueRole?.endpointId) ?? endpoint;
   const critique = settings["models.verify.model"] || review;
   const degraded = settings["models.mechanical.model"] || review;
   // `auto` (the default) defers to the model's per-role recommendation (DeepSeek: review none, verify high).
@@ -525,8 +531,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   const { review, repo } = context;
   const bucket = bucketOf(ctx);
   // Fail before any GitHub or LLM traffic when the endpoint cannot be called at all.
-  const { endpoint } = requireModels(context, resolveProfile(context));
-  resolveApiKey(ctx.env, endpoint.secretRef);
+  resolveApiKey(ctx.env, requireEndpoint(context).secretRef);
   const github = await githubFor(ctx, repo);
   const warnings: string[] = [];
 
@@ -534,6 +539,8 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   // head). A bad or unreadable file only adds warnings: its values fall back to the lower layers.
   const policy = await loadPrunaeConfig(bucket, github, repo, review.baseSha);
   const profile = resolveProfile(context, policy.review);
+  // Models come from the full profile: under `repoFileOverrides: all` the file may be the layer that names them.
+  requireModels(context, profile);
 
   // PR metadata + diff at exactly the reviewed head: on a follow-up round only the commits pushed since the last
   // reviewed head, when that head is still an ancestor.
