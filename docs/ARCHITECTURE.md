@@ -66,7 +66,8 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
 ```
 
 ### Budget & Degradation Contract
-- The Repositories view stores `timeBudgetSeconds` per repository. The default is 300 seconds per stage.
+- The review profile's `budget.time_seconds` (org defaults, the Repositories view, or `.prunae.yaml` when the org
+  allows it; see `docs/CONFIG.md`) sets the budget. The default is 300 seconds per stage.
 - Each part, side pass and critique stage starts its clock on admission to the review lane. All model work shares
   a cutoff of the repository budget plus ten minutes from enqueue. Preparation, queue delays and preceding stages
   count against that grace period. Turns, retries and critique batches never restart the stage clock.

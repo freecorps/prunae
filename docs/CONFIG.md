@@ -1,0 +1,166 @@
+# Review configuration
+
+How a Prunae review behaves (models, time budget, comment volume, verification bars, side passes, scope) is a
+**review profile**: one typed object resolved per review from layered settings, with the source of every value.
+
+The settings descriptor `REVIEW_SETTINGS` in `packages/core/src/profile.ts` is the single source of truth. It drives
+validation, the `.prunae.yaml` reader, level presets, the merge and its provenance, the dashboard editors, the review
+diagnostics line and the "Copy as .prunae.yaml" export. Every key below comes from it.
+
+## Layers and precedence
+
+```text
+level preset  <  org defaults  <  repository (dashboard)  <  .prunae.yaml `review:` (PR base)
+  "default"         "org"              "repo"                          "file"
+```
+
+1. **Level preset.** `quiet`, `balanced` (default) or `thorough` sets the defaults of the behaviour knobs.
+2. **Org defaults.** Settings → Review defaults. Models and reasoning are stored in the org's model roles (the same
+   rows Costs & Models edits, which keep each role's endpoint). Every other key is stored on the org shard
+   (`orgSettings.reviewDefaults`).
+3. **Repository.** Repositories → a repository's profile. Stored on the repository row (`repositories.reviewProfile`).
+   Rows from before review profiles read their `reviewModel`, `mechanicalModel`, `reviewInstructions` and
+   `timeBudgetSeconds` (other than the untouched default of 300) as this layer, so no migration is needed. Saving a
+   profile rewrites those columns from the layer.
+4. **`.prunae.yaml`.** The `review:` section of `.prunae.yaml` (or `.prunae.yml`) at the repository root, read from
+   the **PR base** revision, like every other policy file. A PR that changes it takes effect after it merges.
+
+`level` is itself a setting and can be set in any layer. The highest layer that sets it picks the preset; then the
+explicit values of each layer override the preset in precedence order. A repository that sets `level: quiet` still
+keeps an org's explicit `comments.max_inline: 20`.
+
+Most keys **replace** the lower layer's value. `paths.ignore` and `instructions` **add up**: globs are unioned across
+layers and instruction texts are joined in layer order. A lower layer's globs cannot be removed from a higher one.
+
+The resolved profile is archived with every review (the `prepare` trace in R2, `profile` field) with its per-key
+sources and warnings. The review body's collapsed diagnostics start with a summary line, for example:
+
+```text
+profile: balanced (repo) · max 15 inline · floor medium · nits summary
+```
+
+`(repo)` is where the level came from. Switched-off passes, `incremental off` and the number of extra ignored globs
+are appended when they apply. Warnings follow as `review profile: …` lines.
+
+## Invalid values never fail a review
+
+A value that does not validate, an unknown key, a `review:` section that is not a mapping, or an unreadable or
+malformed `.prunae.yaml` is reported as a warning in the review diagnostics, and the value falls back to the lower
+layer. The review always runs. A malformed `review:` section never affects `checks`, `merge_gate` or `visual`.
+
+Dashboard edits are stricter: the API rejects the whole edit if any value is invalid.
+
+## Cost guard: `repoFileOverrides`
+
+An org setting (Settings → Review defaults → ".prunae.yaml may change") limits which keys a repository's
+`.prunae.yaml` may change:
+
+| Value | `.prunae.yaml` may set |
+|---|---|
+| `behavior` (default) | every key except models, reasoning and the time budget |
+| `all` | every key |
+
+Under `behavior`, the cost keys (`models.*` and `budget.time_seconds`) in `.prunae.yaml` are ignored, each with a
+warning. Level presets never change a cost key, so `level: thorough` in `.prunae.yaml` cannot raise spend either.
+
+Endpoints, API keys and any other credential are never settings: the LLM endpoint of each model role is chosen in
+Costs & Models (or on the repository) only.
+
+## Keys
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `level` | `quiet` \| `balanced` \| `thorough` | `balanced` | Picks the preset for the behaviour knobs. |
+| `models.review.model` | model id | provider default | Model of review parts and side passes. Cost key. |
+| `models.review.reasoning` | `auto` \| `none` \| `low` \| `medium` \| `high` | `auto` | Thinking effort of review turns. `auto` uses the model's recommendation for the role; `none` disables thinking. Cost key. |
+| `models.verify.model` | model id | the review model | Model of the self-critique that grades every draft (the `critique` role). Cost key. |
+| `models.verify.reasoning` | `auto` \| `none` \| `low` \| `medium` \| `high` | `auto` | Thinking effort of critique batches. `auto` uses the model's recommendation for the role. Cost key. |
+| `models.mechanical.model` | model id | the review model | Model of the single non-thinking fallback call. Cost key. |
+| `budget.time_seconds` | integer 1–900 | `300` | Seconds of model work per review stage (see ARCHITECTURE.md, Budget & Degradation Contract). Cost key. |
+| `comments.max_inline` | integer 0–50 | `15` | Inline comments per review. The rest are listed in the summary. |
+| `comments.min_severity` | `critical` \| `high` \| `medium` \| `low` \| `info` | `medium` | Findings below this severity are listed in the summary instead of posted inline. |
+| `comments.nits` | `off` \| `summary` \| `inline` | `summary` | `low` and `info` findings: `off` drops them (recorded as dismissed), `summary` lists them in the summary, `inline` treats them like any other finding (still subject to `min_severity`). |
+| `verify.min_confidence` | number 0–1 | `0.5` | Confidence a draft graded `likely` needs to be kept. `proven` drafts are always kept; `dismissed` never. |
+| `verify.unverified_min_confidence` | number 0–1 | `0.85` | Confidence a draft graded `unverified` needs to be kept. |
+| `passes.system` | boolean | `true` | Whole-PR cross-file pass (runs when the PR has two or more parts). |
+| `passes.security` | boolean | `true` | Dedicated security pass (runs when the PR has two or more parts). |
+| `paths.ignore` | list of globs | `[]` | Extra exclusions on top of the built-in lockfile, generated, vendored, minified and binary rules. Adds up across layers. Excluded files are counted in the summary and listed in the trace. |
+| `incremental` | boolean | `true` | On a push after a completed review, review only the commits since the last reviewed head. `false` reviews the full PR diff every time. |
+| `instructions` | text, up to 4000 characters | empty | Free text added to the repository instructions (`AGENTS.md`, `REVIEW.md`) of every part and side pass. Adds up across layers. |
+
+`models.review`, `models.verify` and `models.mechanical` also accept a model id directly (`models: { review: gpt-5.2 }`).
+
+The mechanical model has no reasoning setting: by the pipeline's contract the fallback call never thinks.
+
+### Reasoning per role
+
+Reasoning is set per role, never globally, and the level presets do not touch it. The default `auto` asks the model
+for its recommendation for that role (`apps/api/src/review/roleReasoning.ts`); a model without one gets no reasoning
+parameter, so the provider default applies. DeepSeek models (`deepseek-*`, including `deepseek-v4.1-flash` and
+`-eco`) recommend:
+
+| Role | `auto` resolves to | Why |
+| --- | --- | --- |
+| review | `none` | Open-ended review turns with thinking do not converge on DeepSeek. |
+| verify | `high` | Closed per-finding verification with thinking converges and grades better. |
+
+Pin a level (in the dashboard, or in `.prunae.yaml` when `repoFileOverrides` is `all`) to override the
+recommendation. The resolved models and reasoning of each review are recorded in its prepare trace (`models`).
+
+### Defaults per level
+
+Only behaviour keys differ between levels.
+
+| Key | `quiet` | `balanced` | `thorough` |
+|---|---|---|---|
+| `comments.max_inline` | 5 | 15 | 30 |
+| `comments.min_severity` | `high` | `medium` | `low` |
+| `comments.nits` | `off` | `summary` | `inline` |
+| `verify.min_confidence` | 0.6 | 0.5 | 0.4 |
+| `verify.unverified_min_confidence` | 0.9 | 0.85 | 0.75 |
+| every other key | default | default | default |
+
+## Example `.prunae.yaml`
+
+```yaml
+# .prunae.yaml (repository root, read from the PR base)
+review:
+  level: quiet
+  comments:
+    max_inline: 8          # quiet would post 5
+    nits: "off"            # quote it, or write `off` (YAML reads a bare off as false; both mean off)
+  verify:
+    min_confidence: 0.7
+  passes:
+    security: true
+  paths:
+    ignore: ["fixtures/**", "docs/generated/**"]
+  incremental: true
+  instructions: |
+    Money is stored in integer cents. Flag any float arithmetic on amounts.
+  # Only honoured when the org sets repoFileOverrides to "all":
+  models:
+    review: { model: deepseek-v4.1-flash-eco, reasoning: auto }   # auto: none for DeepSeek review turns
+    verify: { reasoning: high }
+  budget:
+    time_seconds: 600
+
+checks:                    # pre-merge checks and the merge gate are unchanged
+  - name: Migration safety
+    instructions: Every new SQL migration must be reversible.
+    paths: ["migrations/**"]
+```
+
+The Repositories view's **Copy as .prunae.yaml** button produces this section from a repository's effective
+dashboard configuration (cost keys are left out under `behavior`).
+
+## Adding a setting
+
+1. Add one entry to `REVIEW_SETTINGS` in `packages/core/src/profile.ts`: `key` (the dotted `.prunae.yaml` path),
+   `label`, `description`, `group`, `kind`, `default`, optional per-level `presets`, `cost: true` if it spends money
+   or time, `combine: "append"` if layers should add up.
+2. Read `profile.values["<key>"]` where it takes effect (the pipeline receives one resolved `ReviewProfile`).
+3. Document it in the table above.
+
+Validation, the YAML reader, provenance, the dashboard editors, the effective config panel and the YAML export pick
+it up with no other change.

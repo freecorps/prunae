@@ -27,6 +27,7 @@
 | `apps/web` | Reactive web dashboard + Cloudflare Worker same-origin proxy (`@freecorps/prunae-web`): Overview/Onboarding, Live Reviews & Findings, Repositories, Ask `@prunae` Chat, Quality Lab, Learned Rules, Costs & Models, Settings |
 | `docs/PLAN.md` | Product specification & roadmap |
 | `docs/ARCHITECTURE.md` | Technical contracts: sharding, R2 blob layout, staged workflow DAG, workpool lanes |
+| `docs/CONFIG.md` | Review configuration: levels, org/repository/`.prunae.yaml` precedence, every key, the cost guard |
 
 ## Quick Start
 
@@ -47,6 +48,10 @@ bun run dev:web      # Vite+ dashboard with same-origin proxy to apps/api
 - **README Status Badge:** `https://prunae.dev/badges/<owner>/<repo>.svg`
 
 ## Reviewing on GitHub
+
+Review behaviour (level `quiet` / `balanced` / `thorough`, models, budget, inline comment volume, severity floor, nits,
+verification bars, side passes, ignored paths, incremental follow-ups, instructions) is configured in org defaults,
+per repository, and in the `review:` section of `.prunae.yaml`. See [docs/CONFIG.md](docs/CONFIG.md).
 
 `prunae/review` fails while a published finding remains open, including one carried from an earlier round. A complete clean review succeeds. Incomplete reviews without findings and canceled runs stay neutral. Making this check required also blocks merges on low-severity findings. Repository policies use a separate `prunae/checks` gate. Approval also depends on the current revision and required checks.
 
