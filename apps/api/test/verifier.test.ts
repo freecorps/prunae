@@ -114,6 +114,23 @@ describe("per-finding verifier loop", () => {
     expect(outcome.notices[0]).toBe("verifier: 1 finding(s) checked one at a time (1 confirmed); 2 lookup round(s)");
   });
 
+  it("looks first when a verdict arrives together with lookups, then asks again", async () => {
+    const llm = scripted((meta) => {
+      if (meta.label === "verify/0/turn1") {
+        return tools(call("submit_verdict", { ...CONFIRMED, verdict: "refuted" }, "early"), call("read_file", { path: "src/tax.ts", startLine: 1, endLine: 4 }, "look_1"));
+      }
+      return verdict(CONFIRMED);
+    });
+    const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", rounds: 2, lookups });
+    expect(llm.labels()).toEqual(["verify/0/turn1", "verify/0/turn2"]);
+    // Only the lookup is replayed into the conversation; the premature verdict is not.
+    const second = llm.call("verify/0/turn2")!;
+    expect(second.messages.some((m) => m.role === "tool" && String(m.content).includes("throw new Error('negative')"))).toBe(true);
+    expect(JSON.stringify(second.messages)).not.toContain('"early"');
+    expect(outcome.results[0]).toMatchObject({ status: "verified", lookupRounds: 1, verdict: { verdict: "confirmed" } });
+    expect(outcome.results[0]!.warnings).toContain("verdict sent together with lookups; looked first and asked again");
+  });
+
   it("reads a refuted verdict with its corrected severity", async () => {
     const llm = scripted(() =>
       verdict({ verdict: "refuted", reachable: false, introduced_by_pr: true, actionable: false, deciding_lines: ["src/tax.ts:2"], reason: "tax() guards negatives.", corrected_severity: "low" }),

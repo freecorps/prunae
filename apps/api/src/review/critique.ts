@@ -870,19 +870,29 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
       repair: (repairMessages, repairTool) =>
         holder.result?.toolCalls.some((c) => isLookupTool(c.name)) ? Promise.resolve(null) : repair(repairMessages, repairTool, turnLabel),
     });
-    if (outcome.ok) {
+    const asks = holder.result?.toolCalls.filter((c) => isLookupTool(c.name)) ?? [];
+    // A verdict sent together with lookups was formed before the evidence it asked for: look first, decide after.
+    const premature = outcome.ok && !final && asks.length > 0 && deps.lookups !== undefined;
+    if (outcome.ok && !premature) {
       if (outcome.truncated) warnings.push("verdict cut off by the output cap; read from what arrived");
       return done(outcome.value, outcome.source, false);
     }
-    const asks = holder.result?.toolCalls.filter((c) => isLookupTool(c.name)) ?? [];
-    if (!holder.result || final || asks.length === 0 || !deps.lookups) {
+    const answered = holder.result;
+    const lookups = deps.lookups;
+    if (!outcome.ok && (!answered || final || asks.length === 0 || !lookups)) {
       miss = { code: String(outcome.code), error: outcome.error };
       if (outcome.warnings?.length) warnings.push(...outcome.warnings);
       break;
     }
+    if (!answered || !lookups) {
+      // Unreachable: a premature verdict and a lookup turn both have an answer and a lookup executor.
+      miss = { code: "no_lookups", error: "lookups requested without an executor" };
+      break;
+    }
+    if (premature) warnings.push("verdict sent together with lookups; looked first and asked again");
     let round;
     try {
-      round = await deps.lookups(asks);
+      round = await lookups(asks);
     } catch (error) {
       miss = { code: "lookup_error", error: describe(error).message };
       break;
@@ -894,7 +904,7 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
     }
     messages = [
       ...messages,
-      assistantTurn(holder.result, asks),
+      assistantTurn(answered, asks),
       ...round.results.map(toolMessage),
       ...(countRounds >= rounds ? [{ role: "user" as const, content: LAST_ROUND_INSTRUCTION }] : []),
     ];
