@@ -11,6 +11,7 @@
  *   when the repository has a model), audited and waiting for a human in the dashboard.
  */
 import { EmberError, v } from "@freecorps/ember-server";
+import { findingFingerprint } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalMutation, mutation, type MutationCtx } from "./_generated/server";
@@ -38,6 +39,35 @@ export interface FeedbackResult {
   proposedRuleId?: Id<"learnedRules">;
 }
 
+/**
+ * Remembers a finding the maintainer rejected, so the evidence gates drop drafts that repeat it (same PR, and
+ * near-identical ones in later PRs of the repository). One fingerprint per finding.
+ */
+export function rememberRejection(ctx: MutationCtx, finding: Doc<"findings">, source: "dismissal" | "dispute"): void {
+  const existing = ctx.db.query("rejectedFindings").withIndex("by_finding", (q) => q.eq("findingId", finding._id)).first();
+  if (existing) return;
+  const fingerprint = findingFingerprint({ path: finding.path, category: finding.category, title: finding.title, ...(finding.symbol !== undefined ? { symbol: finding.symbol } : {}) });
+  ctx.db.insert("rejectedFindings", {
+    repoId: finding.repoId,
+    prNumber: finding.prNumber,
+    findingId: finding._id,
+    path: fingerprint.path,
+    symbol: fingerprint.symbol,
+    category: fingerprint.category,
+    tokens: fingerprint.tokens,
+    title: finding.title.slice(0, 200),
+    source,
+    createdAt: ctx.now,
+  });
+}
+
+/** Undoing a rejection (marked helpful again) also clears its fingerprint. */
+export function forgetRejection(ctx: MutationCtx, findingId: Id<"findings">): void {
+  for (const row of ctx.db.query("rejectedFindings").withIndex("by_finding", (q) => q.eq("findingId", findingId)).collect()) {
+    ctx.db.delete(row._id);
+  }
+}
+
 /** Records feedback on a finding inside the caller's mutation (shared by the dashboard, reactions and chat). */
 export function applyFindingFeedback(
   ctx: MutationCtx,
@@ -59,7 +89,9 @@ export function applyFindingFeedback(
   });
 
   const result: FeedbackResult = { status, rulesCounted: 0 };
+  if (feedback === "helpful") forgetRejection(ctx, finding._id);
   if (feedback !== "dismiss" || wasDismissed) return result;
+  rememberRejection(ctx, finding, "dismissal");
 
   // A path match alone says nothing about which rule informed the finding.
   const attributed = finding.ruleId ? ctx.db.get(finding.ruleId) : null;
@@ -174,5 +206,71 @@ export const feedbackFromReaction = internalMutation({
       ...(user !== undefined ? { actor: `github:${user}` } : {}),
     });
     return { findingId: finding._id, status: result.status, ...(result.proposedRuleId ? { proposedRuleId: result.proposedRuleId } : {}) };
+  },
+});
+
+/**
+ * A review thread was resolved or unresolved on GitHub (`pull_request_review_thread` webhook, or seen when a later
+ * round lists the PR's threads). A resolved thread closes its `posted` findings, so they stop counting as "still open
+ * from earlier rounds" and in the check conclusion; unresolving reopens only findings this sync closed. Resolution is
+ * not a rejection: nothing is learned from it.
+ */
+export function applyThreadResolution(
+  ctx: MutationCtx,
+  repoId: Id<"repositories">,
+  prNumber: number,
+  commentIds: readonly number[],
+  resolved: boolean,
+): Id<"findings">[] {
+  const ids = new Set(commentIds);
+  const changed: Id<"findings">[] = [];
+  const findings = ctx.db
+    .query("findings")
+    .withIndex("by_repo_pr", (q) => q.eq("repoId", repoId).eq("prNumber", prNumber))
+    .collect()
+    .filter((f) => f.githubCommentId !== undefined && ids.has(f.githubCommentId));
+  for (const f of findings) {
+    if (resolved && f.status === "posted") {
+      ctx.db.patch(f._id, { status: "resolved", resolvedAt: ctx.now, resolvedVia: "github_thread" });
+      changed.push(f._id);
+    } else if (!resolved && f.status === "resolved" && f.resolvedVia === "github_thread") {
+      ctx.db.patch(f._id, { status: "posted", resolvedAt: undefined, resolvedVia: undefined });
+      changed.push(f._id);
+    }
+  }
+  return changed;
+}
+
+export interface ThreadSyncResult {
+  changed: number;
+  /** Findings of the PR still `posted` after the sync. */
+  stillOpen: number;
+  /** The latest review of the PR whose check run may need a new conclusion. */
+  reviewId?: Id<"reviews">;
+}
+
+/** `pull_request_review_thread` resolved / unresolved, routed to the org shard by the webhook. */
+export const syncThreadResolution = internalMutation({
+  args: { githubRepoId: v.number(), prNumber: v.number(), commentIds: v.array(v.number()), resolved: v.boolean() },
+  handler: (ctx, { githubRepoId, prNumber, commentIds, resolved }): ThreadSyncResult => {
+    const repo = ctx.db
+      .query("repositories")
+      .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", githubRepoId))
+      .first();
+    if (!repo) return { changed: 0, stillOpen: 0 };
+    const changed = applyThreadResolution(ctx, repo._id, prNumber, commentIds, resolved);
+    const all = ctx.db.query("findings").withIndex("by_repo_pr", (q) => q.eq("repoId", repo._id).eq("prNumber", prNumber)).collect();
+    const stillOpen = all.filter((f) => f.status === "posted").length;
+    const latest = ctx.db
+      .query("reviews")
+      .withIndex("by_repo_pr", (q) => q.eq("repoId", repo._id).eq("prNumber", prNumber))
+      .collect()
+      .sort((a, b) => b.startedAt - a.startedAt)[0];
+    const result: ThreadSyncResult = { changed: changed.length, stillOpen };
+    if (latest && latest.status === "completed" && latest.githubCheckRunId !== undefined && changed.length > 0) {
+      result.reviewId = latest._id;
+      ctx.scheduler.runAfter(0, internal.gates.refreshCheck, { reviewId: latest._id, reopened: !resolved });
+    }
+    return result;
   },
 });

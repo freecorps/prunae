@@ -8,6 +8,7 @@ import * as checks from "../ember/checks.ts";
 import * as digests from "../ember/digests.ts";
 import * as endpoints from "../ember/endpoints.ts";
 import * as findings from "../ember/findings.ts";
+import * as gates from "../ember/gates.ts";
 import * as installations from "../ember/installations.ts";
 import * as llm from "../ember/llm.ts";
 import * as mcp from "../ember/mcp.ts";
@@ -29,6 +30,7 @@ export const functions = {
   digests,
   endpoints,
   findings,
+  gates,
   installations,
   llm,
   mcp,

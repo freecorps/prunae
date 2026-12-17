@@ -11,6 +11,8 @@
  * reviewing  Promise.all([part 0..N-1, system_pass (N ≥ 2), security_pass (N ≥ 2)])   ≤ 90% of the stage budget
  *            each part: Turn 1 → (lookups → Turn 2) → else exactly one degraded call; drafts + metrics persisted
  *            finalizeReviewing: file counts, diagnostics (stage_left_out), full trace → R2 (r2TraceKey)
+ *            gates (ember/gates.ts, no LLM): thread sync; quote → re-anchor, unchanged code, hedging, rejected
+ *            memory, refuted absence claims → dropped drafts `dismissed`, outcome per row, counts in the trace
  * critiquing critique: drafts + diff hunk + head excerpt + Turn 1 lookups → parallel batches of 6 (shared deadline)
  *            → critiqueGrade per draft; dismissed / low-confidence drafts → `dismissed`; ungraded drafts withheld
  * publishing publish: drop repeats of still-open earlier findings → dedupe → group (Also at) → map onto the diff
@@ -210,7 +212,7 @@ export interface ReviewingResult {
 }
 
 /** What `prepare` archives for the later steps (`traces/<org>/<reviewId>/prepare.json`). */
-interface PrepareRecord {
+export interface PrepareRecord {
   version: 1;
   reviewId: string;
   org: string;
@@ -265,15 +267,15 @@ interface PartInputRecord {
 
 type PipelineContext = NonNullable<Awaited<ReturnType<typeof loadContext>>>;
 
-function loadContext(ctx: ActionCtx, reviewId: Id<"reviews">, partIndex?: number) {
+export function loadContext(ctx: ActionCtx, reviewId: Id<"reviews">, partIndex?: number) {
   return ctx.runQuery(internal.reviews.pipelineContext, { reviewId, ...(partIndex !== undefined ? { partIndex } : {}) });
 }
 
-function nowFn(): () => number {
+export function nowFn(): () => number {
   return getReviewRuntime().now ?? Date.now;
 }
 
-function bucketOf(ctx: ActionCtx): Bucket {
+export function bucketOf(ctx: ActionCtx): Bucket {
   const bucket = ctx.env.EMBER_FILES as Bucket | undefined;
   if (!bucket || typeof bucket.put !== "function") {
     throw new ReviewSetupError("no_r2_bucket", "the EMBER_FILES R2 bucket is not bound");
@@ -281,7 +283,7 @@ function bucketOf(ctx: ActionCtx): Bucket {
   return bucket;
 }
 
-function describe(error: unknown): string {
+export function describe(error: unknown): string {
   return redactText(error instanceof Error ? `${error.name === "Error" ? "" : `${error.name}: `}${error.message}` : String(error));
 }
 
@@ -295,7 +297,7 @@ async function installationIdOf(ctx: ActionCtx, fullName: string): Promise<numbe
 }
 
 /** The repository's GitHub adapter: the runtime override, else the App installation client. */
-async function githubFor(ctx: ActionCtx, repo: Doc<"repositories">): Promise<ReviewGitHub> {
+export async function githubFor(ctx: ActionCtx, repo: Doc<"repositories">): Promise<ReviewGitHub> {
   const runtime = getReviewRuntime();
   const installationId = await installationIdOf(ctx, repo.fullName);
   if (runtime.github) {
@@ -361,7 +363,7 @@ function resolveProfile(context: PipelineContext, file?: LayerResult): ReviewPro
 }
 
 /** The profile `prepare` resolved for this review, else (a record from before profiles) the dashboard layers. */
-function profileOf(context: PipelineContext, record: Pick<PrepareRecord, "profile"> | null | undefined): ReviewProfile {
+export function profileOf(context: PipelineContext, record: Pick<PrepareRecord, "profile"> | null | undefined): ReviewProfile {
   return reviveReviewProfile(record?.profile) ?? resolveProfile(context);
 }
 
@@ -471,7 +473,7 @@ function completer(ctx: ActionCtx, endpoint: Doc<"llmEndpoints">, reviewId: Id<"
   };
 }
 
-async function withTimeout<T>(work: Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; timedOut: boolean; error: string }> {
+export async function withTimeout<T>(work: Promise<T>, ms: number): Promise<{ ok: true; value: T } | { ok: false; timedOut: boolean; error: string }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), Math.max(0, ms));
@@ -487,7 +489,7 @@ async function withTimeout<T>(work: Promise<T>, ms: number): Promise<{ ok: true;
   }
 }
 
-function toSnapshotSource(github: ReviewGitHub): SnapshotSource {
+export function toSnapshotSource(github: ReviewGitHub): SnapshotSource {
   return {
     getFileContent: (owner, repo, path, ref) => github.getFileContent(owner, repo, path, ref),
     getRepoTree: (owner, repo, sha, recursive) => github.getRepoTree(owner, repo, sha, recursive),
@@ -495,7 +497,7 @@ function toSnapshotSource(github: ReviewGitHub): SnapshotSource {
 }
 
 /** A snapshot source for lookups when GitHub cannot be reached: R2 hits still work, misses report the error. */
-function unavailableSource(reason: string): SnapshotSource {
+export function unavailableSource(reason: string): SnapshotSource {
   const fail = () => Promise.reject(new Error(`GitHub unavailable: ${reason}`));
   return { getFileContent: fail, getRepoTree: fail };
 }
@@ -867,7 +869,7 @@ export const prepare = internalAction({
 // Stage 2: reviewing
 // ---------------------------------------------------------------------------------------------------------------
 
-async function loadPrepareRecord(ctx: ActionCtx, bucket: Bucket, reviewId: Id<"reviews">): Promise<PrepareRecord> {
+export async function loadPrepareRecord(ctx: ActionCtx, bucket: Bucket, reviewId: Id<"reviews">): Promise<PrepareRecord> {
   const record = await getJson<PrepareRecord>(bucket, prepareTraceKey(orgKeyOfShard(ctx.shard), reviewId));
   if (!record) throw new Error("prepare record missing from R2");
   return record;
@@ -903,6 +905,7 @@ function findingArgs(findings: readonly DraftFinding[], ruleIds = new Map<string
     ...(f.suggestion !== undefined ? { suggestion: f.suggestion } : {}),
     ...(f.rule && ruleIds.has(f.rule) ? { ruleId: ruleIds.get(f.rule)! } : {}),
     ...(f.evidence !== undefined ? { evidence: f.evidence } : {}),
+    ...(f.quote !== undefined ? { quote: f.quote } : {}),
     source: f.source,
     ...(f.partIndex !== undefined ? { partIndex: f.partIndex } : {}),
   }));
@@ -1811,6 +1814,8 @@ async function afterReviewing(
   plan: ReviewBudgetPlan,
   reviewed: ReviewingResult,
 ): Promise<ReviewWorkflowResult> {
+  // Evidence gates (ember/gates.ts): deterministic checks between the drafts and critique. Never fails the review.
+  await step.runAction(internal.gates.run, { reviewId }, { name: "gates" }).catch(() => null);
   await step.runMutation(internal.reviews.markStatus, { reviewId, status: "critiquing" });
   let critiqued: CritiqueStepSummary;
   try {

@@ -21,6 +21,7 @@ import {
   computeVerdict,
   dedupeFindings,
   excerpt,
+  formatGateSummary,
   formatInlineComment,
   formatLocation,
   formatReviewSummary,
@@ -444,6 +445,8 @@ export function diagnosticNotes(
     if (diagnostics.secretsDetected !== undefined && diagnostics.secretsDetected > 0) {
       notes.push(`secret scanner: ${diagnostics.secretsDetected} leaked credential(s) detected before any model call`);
     }
+    if (diagnostics.gates && diagnostics.gates.checked > 0) notes.push(formatGateSummary(diagnostics.gates));
+    for (const n of diagnostics.gates?.notices ?? []) notes.push(n);
   }
   if (extra.critique) {
     notes.push(`self-critique: ${extra.critique.graded} draft(s) graded, ${extra.critique.dismissed} dismissed, ${extra.critique.filtered} below the confidence bar`);

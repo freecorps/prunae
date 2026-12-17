@@ -37,8 +37,13 @@ const FINDING_SCHEMA = {
     suggestion: { type: "string", description: "Replacement code for the anchored lines (optional)." },
     rule: { type: "string", description: "If a learned rule led to this finding, quote its exact rule text without scope or rationale." },
     evidence: { type: "string", description: "The exact code or lookup result that proves the defect." },
+    quote: {
+      type: "string",
+      description:
+        "The head-side code line(s) this finding is about, copied verbatim from the file (no diff markers or line numbers). The finding is anchored where this quote occurs and discarded when it occurs nowhere in the file.",
+    },
   },
-  required: ["path", "line", "severity", "category", "confidence", "title", "body", "evidence"],
+  required: ["path", "line", "severity", "category", "confidence", "title", "body", "evidence", "quote"],
 } as const;
 
 export const SUBMIT_REVIEW_TOOL: LlmToolDefinition = {
@@ -229,6 +234,18 @@ function evidenceText(value: unknown): string | null {
   return text(value);
 }
 
+/** Longest quote kept: enough for a few lines of code, never a whole file. */
+export const MAX_QUOTE_CHARS = 1_200;
+
+/** The verbatim quote: a string, or lines given as an array. Indentation is kept; only blank edges are trimmed. */
+function quoteText(value: unknown): string | null {
+  const raw = Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").join("\n") : value;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.replace(/^\s*\n|\n\s*$/g, "").replace(/\s+$/, "");
+  if (trimmed.trim() === "") return null;
+  return trimmed.length > MAX_QUOTE_CHARS ? trimmed.slice(0, MAX_QUOTE_CHARS) : trimmed;
+}
+
 export function normalizeFindingPath(path: string): string {
   return path.trim().replace(/^\.\//, "").replace(/^[ab]\//, "").replace(/^\/+/, "");
 }
@@ -293,6 +310,8 @@ function readFinding(raw: unknown, index: number, options: ParseSubmissionOption
   if (typeof raw.rule === "string") finding.rule = raw.rule.trim();
   const evidence = evidenceText(raw.evidence);
   if (evidence !== null) finding.evidence = clip(evidence, 4_000);
+  const quote = quoteText(raw.quote ?? raw.code ?? raw.snippet);
+  if (quote !== null) finding.quote = quote;
   if (options.partIndex !== undefined) finding.partIndex = options.partIndex;
   return finding;
 }

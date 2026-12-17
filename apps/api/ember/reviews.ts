@@ -410,6 +410,7 @@ export const vDraftFinding = v.object({
   body: v.string(),
   suggestion: v.optional(v.string()),
   evidence: v.optional(v.string()),
+  quote: v.optional(v.string()),
   source: v.union(v.literal("review_part"), v.literal("system_pass"), v.literal("security_pass")),
   partIndex: v.optional(v.number()),
 });
@@ -539,6 +540,7 @@ type DraftFindingArg = {
   title: string;
   body: string;
   suggestion?: string;
+  quote?: string;
 };
 
 function insertDrafts(
@@ -562,6 +564,7 @@ function insertDrafts(
       body: f.body,
       ...(f.ruleId ? { ruleId: f.ruleId } : {}),
       ...(f.suggestion !== undefined ? { suggestion: f.suggestion } : {}),
+      ...(f.quote !== undefined ? { quote: f.quote } : {}),
       status: "draft",
       ...(r2EvidenceKey !== undefined ? { r2EvidenceKey } : {}),
       createdAt: ctx.now,
