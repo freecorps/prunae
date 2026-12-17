@@ -23,7 +23,7 @@
           "path": "packages/auth/src/shards/directory.ts",
           "line": 276,
           "description": "Holder query reads every row of the owner instead of looking up the key",
-          "category": "ui-state",
+          "category": "logic",
           "sources": [
             {
               "bot": "mira",
@@ -89,7 +89,7 @@
           "path": "packages/auth/src/shards/directory.ts",
           "line": 131,
           "description": "Shared-key held clause may admit a row under another holder's binding",
-          "category": "ui-state",
+          "category": "security",
           "reason": "misread",
           "sources": [
             {
@@ -440,7 +440,7 @@
           "path": "packages/auth/src/shards/admin.ts",
           "line": 201,
           "description": "End-of-list detection cannot distinguish an exhausted shard from one with more rows",
-          "category": "ui-state",
+          "category": "logic",
           "sources": [
             {
               "bot": "mira",
@@ -659,7 +659,7 @@
           "path": "packages/auth/src/define.ts",
           "line": 226,
           "description": "Plugin allowlist may refuse plugins the repository itself uses",
-          "category": "ui-state",
+          "category": "logic",
           "reason": "misread",
           "sources": [
             {
@@ -687,7 +687,7 @@
           "path": "packages/auth/src/shards/boot.ts",
           "line": 34,
           "description": "Schema row may also exist on a shard that already booted multi-shard",
-          "category": "ui-state",
+          "category": "logic",
           "reason": "misread",
           "sources": [
             {
@@ -1004,7 +1004,7 @@
           "line": 197,
           "endLine": 198,
           "description": "Some rounds get a NaN tick and borrow another op's tick",
-          "category": "ui-state",
+          "category": "logic",
           "reason": "intended",
           "sources": [
             {
@@ -1068,7 +1068,7 @@
           "path": "docs/spikes/remote/scripts/auth-r8.ts",
           "line": 1196,
           "description": "Null per-user value makes the rows-per-user helper fall back to zero",
-          "category": "ui-state",
+          "category": "logic",
           "reason": "misread",
           "sources": [
             {
@@ -1102,7 +1102,7 @@
           "path": "packages/cli/src/keys.ts",
           "line": 271,
           "description": "Older-secret list is computed from the stale list read at the start instead of the fresh one",
-          "category": "concurrency",
+          "category": "logic",
           "sources": [
             {
               "bot": "mira",
@@ -1230,7 +1230,7 @@
           "line": 540,
           "endLine": 554,
           "description": "Precheck logic is duplicated between two routing functions",
-          "category": "concurrency",
+          "category": "logic",
           "sources": [
             {
               "bot": "gitar",
@@ -1328,7 +1328,7 @@
           "path": "packages/auth/src/rate-limit-check.ts",
           "line": 202,
           "description": "Secondary-storage retryAfter disagrees with the increment TTL",
-          "category": "concurrency",
+          "category": "logic",
           "reason": "intended",
           "sources": [
             {
@@ -1342,7 +1342,7 @@
           "path": "packages/auth/src/shards/route.ts",
           "line": 543,
           "description": "Precheck flag may be stale after a redirect re-send",
-          "category": "concurrency",
+          "category": "logic",
           "reason": "misread",
           "sources": [
             {
@@ -1390,7 +1390,7 @@
           "path": "packages/runtime/test/replicated-migrate.test.ts",
           "line": 710,
           "description": "Missing test for the split commit where deletes are refused",
-          "category": "docs",
+          "category": "test-gap",
           "reason": "low-value",
           "sources": [
             {

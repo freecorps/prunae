@@ -10,7 +10,7 @@
           "path": "apps/web/package.json",
           "line": 27,
           "description": "Unrelated cn npm package was added as a dependency and is unused",
-          "category": "docs",
+          "category": "config",
           "sources": [
             {
               "bot": "cursor",
@@ -27,7 +27,7 @@
           "path": "apps/web/src/model/today.ts",
           "line": 45,
           "description": "Overdue 'more' flag misses stale threads when a page mixes recent and stale rows",
-          "category": "concurrency",
+          "category": "logic",
           "sources": [
             {
               "bot": "mira",
@@ -104,7 +104,7 @@
           "path": "apps/mobile/src/components/native/undo-banner.android.tsx",
           "line": 31,
           "description": "Android undo snackbar ignores the store's undo duration",
-          "category": "error-handling",
+          "category": "logic",
           "sources": [
             {
               "bot": "cursor",
@@ -117,7 +117,7 @@
           "path": "apps/mobile/src/components/swipe-row.tsx",
           "line": 65,
           "description": "Open-swipe flag can stay true and block taps on every row",
-          "category": "concurrency",
+          "category": "ui-state",
           "sources": [
             {
               "bot": "cursor",
@@ -144,7 +144,7 @@
           "path": "apps/mobile/src/screens/ThreadsScreen.tsx",
           "line": 106,
           "description": "Undo of archive misses rows that already dropped out of the list query",
-          "category": "error-handling",
+          "category": "logic",
           "sources": [
             {
               "bot": "cursor",
@@ -163,7 +163,7 @@
           "path": "apps/web/src/features/Inbox.tsx",
           "line": 281,
           "description": "Selection keeps ids of threads that left the list, so Escape is swallowed",
-          "category": "concurrency",
+          "category": "ui-state",
           "sources": [
             {
               "bot": "cursor",
@@ -202,7 +202,7 @@
           "path": "apps/web/src/features/ThreadList.tsx",
           "line": 425,
           "description": "Timestamp overlaps hover actions while the assign menu is open",
-          "category": "concurrency",
+          "category": "ui-state",
           "sources": [
             {
               "bot": "cursor",
@@ -215,7 +215,7 @@
           "path": "apps/web/src/model/actions.ts",
           "line": 59,
           "description": "Archive undo records a fallback status instead of the real previous status",
-          "category": "error-handling",
+          "category": "logic",
           "sources": [
             {
               "bot": "cursor",
@@ -292,7 +292,7 @@
           "path": "apps/mobile/src/app/_layout.tsx",
           "line": 63,
           "description": "Flushing the outbox on background leaves a stale undo banner",
-          "category": "concurrency",
+          "category": "ui-state",
           "sources": [
             {
               "bot": "cursor",
@@ -430,7 +430,7 @@
           "path": "apps/mobile/app.config.ts",
           "line": 44,
           "description": "Portrait orientation keeps iPad from multitasking",
-          "category": "concurrency",
+          "category": "config",
           "reason": "missing-context",
           "sources": [
             {
@@ -521,7 +521,7 @@
           "path": "apps/api/ember/inbox.ts",
           "line": 1391,
           "description": "Spam report marks the thread as spam before validating the domain block",
-          "category": "concurrency",
+          "category": "error-handling",
           "sources": [
             {
               "bot": "mira",
@@ -534,7 +534,7 @@
           "path": "apps/mobile/src/model/list-actions.ts",
           "line": 160,
           "description": "Spam filter drops threads from Sent lists that do not filter by status",
-          "category": "ui-state",
+          "category": "logic",
           "sources": [
             {
               "bot": "mira",
@@ -591,7 +591,7 @@
           "path": "apps/mobile/src/screens/ThreadsScreen.tsx",
           "line": 173,
           "description": "List 'not spam' keeps the sender block while the detail screen removes it",
-          "category": "concurrency",
+          "category": "logic",
           "sources": [
             {
               "bot": "mira",
@@ -617,7 +617,7 @@
           "path": "apps/web/src/features/SendersSettings.tsx",
           "line": 42,
           "description": "Initial mailbox selection is computed once before async data arrives",
-          "category": "concurrency",
+          "category": "ui-state",
           "sources": [
             {
               "bot": "mira",

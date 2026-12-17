@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { judgeRequest, parseJudgeVerdict } from "../lib/judge.ts";
 import { failureStage, scoreFixture, spread, summarizeRepeat, type FixtureOutput, type Judge, type PostedFinding } from "../lib/score.ts";
-import type { EvalFixture, EvalLabel } from "../lib/types.ts";
+import type { EvalLabel, ScoredFixture } from "../lib/types.ts";
 
 const label = (over: Partial<EvalLabel> & Pick<EvalLabel, "id">): EvalLabel => ({
   kind: "mustFind",
@@ -92,10 +92,10 @@ describe("scoreFixture", () => {
 
 describe("summarizeRepeat", () => {
   it("aggregates recall, mustNotPost hits, extras, cost and stages", async () => {
-    const fx = (id: string, repo: string, labels: EvalLabel[]) => ({ id, repo, labels }) as unknown as EvalFixture;
+    const fx = (id: string, repo: string, labels: EvalLabel[]): ScoredFixture => ({ id, repo, labels });
     const fixtures = [
       fx("a#1", "a", [label({ id: "f1", category: "logic" }), label({ id: "f2", line: 50, category: "docs", inDiff: false }), label({ id: "n1", kind: "mustNotPost", reason: "intended", line: 90 })]),
-      fx("b#2", "b", [label({ id: "f1", category: "logic" })]),
+      fx("b#2", "b", [label({ id: "f1", category: "logic" }), label({ id: "n1", kind: "mustNotPost", reason: "speculative", line: 90 })]),
     ];
     const outA = output([finding({ id: "p1" }), finding({ id: "p2", line: 90 }), finding({ id: "p3", line: 200 })], {
       fixtureId: "a#1",
@@ -114,7 +114,9 @@ describe("summarizeRepeat", () => {
     expect(s.recallCompleted).toEqual({ hit: 1, total: 2, rate: 0.5 });
     expect(s.recallByRepo.b).toEqual({ hit: 0, total: 1, rate: 0 });
     expect(s.recallByCategory.docs).toEqual({ hit: 0, total: 1, rate: 0 });
+    // b#2 failed, so its mustNotPost label stays out of the rate instead of counting as clean.
     expect(s.mustNotPost).toEqual({ hit: 1, total: 1, rate: 1 });
+    expect(s.mustNotPostByReason.speculative).toBeUndefined();
     expect(s.mustNotPostByReason.intended?.hit).toBe(1);
     expect(s.extras).toBe(1);
     expect(s.comments).toBe(3);

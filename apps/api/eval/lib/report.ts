@@ -119,7 +119,7 @@ export function renderReport(meta: RunMeta, score: RunScore, fixtures: readonly 
     "",
     `- endpoint: ${meta.endpoint}`,
     `- commit: ${meta.gitSha ?? "unknown"} · clock: ${meta.clock} · repeats: ${meta.repeat} · fixtures: ${meta.fixtures.length}`,
-    `- scoring: ±${score.tolerance} lines, judge=${score.judge} (${score.judgeCost.calls} calls, ${score.judgeCost.cachedCalls} cached, ${usd(score.judgeCost.usd)}, ${score.judgeCost.unclear} unclear)`,
+    `- scoring: ±${score.tolerance} lines, judge=${score.judge} (${score.judgeCost.calls} calls, ${score.judgeCost.cachedCalls} cached, ${usd(score.judgeCost.usd)}, ${score.judgeCost.unclear} unclear${score.judgeCost.errors ? `, **${score.judgeCost.errors} failed — those pairs count as misses**` : ""})`,
     "",
     "Recall is relative to what any peer bot raised and the maintainer then fixed; extras are findings no label covers.",
     "",
@@ -211,6 +211,7 @@ export function compareRuns(dirA: string, dirB: string): string {
     const y = rb.recallByRepo[repo] ?? { hit: 0, total: 0, rate: 0 };
     rows.push([`recall ${repo}`, pct(x), pct(y), delta(x.rate, y.rate, 3, true)]);
   }
+  // Flips cover the fixtures both runs replayed; a label only one run saw has nothing to flip from.
   const flips = (kind: "mustFind" | "mustNotPost") => {
     const hitsA = new Map<string, boolean>();
     for (const s of a.fixtures.filter((x) => x.repeat === 0)) for (const l of s.labels) if (l.kind === kind) hitsA.set(`${s.fixtureId}/${l.labelId}`, l.hit);
@@ -238,6 +239,7 @@ export function compareRuns(dirA: string, dirB: string): string {
     "",
     table(["metric", "A", "B", "Δ"], rows),
     "",
+    `label flips (shared fixtures only):`,
     `mustFind newly found (${f.gained.length}): ${f.gained.join(", ") || "–"}`,
     `mustFind no longer found (${f.lost.length}): ${f.lost.join(", ") || "–"}`,
     `mustNotPost newly posted (${n.gained.length}): ${n.gained.join(", ") || "–"}`,

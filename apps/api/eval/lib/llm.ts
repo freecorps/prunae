@@ -129,6 +129,11 @@ export class BudgetExhaustedError extends Error {
   override name = "BudgetExhaustedError";
 }
 
+/** `--cache-only` asked for a request that was never recorded. */
+export class CacheMissError extends Error {
+  override name = "CacheMissError";
+}
+
 /** One fixture's completer. `calls` grows as the pipeline runs. */
 export function createCompleter(options: CompleterOptions) {
   const calls: CallRecord[] = [];
@@ -165,7 +170,7 @@ export function createCompleter(options: CompleterOptions) {
       spent += cost.usd;
       return hit;
     }
-    if (options.cacheOnly) throw new BudgetExhaustedError(`cache miss in --cache-only mode (${stage})`);
+    if (options.cacheOnly) throw new CacheMissError(`cache miss in --cache-only mode (${stage})`);
     if ((options.maxCalls !== undefined && live >= options.maxCalls) || (options.maxUsd !== undefined && spent >= options.maxUsd)) {
       throw new BudgetExhaustedError(`fixture budget exhausted after ${live} live calls / $${spent.toFixed(4)}`);
     }

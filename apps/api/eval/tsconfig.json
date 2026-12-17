@@ -4,7 +4,6 @@
     "composite": false,
     "declaration": false,
     "emitDeclarationOnly": false,
-    "exactOptionalPropertyTypes": false,
     "noEmit": true,
     "lib": ["ES2023"],
     "types": ["node", "@cloudflare/workers-types"]

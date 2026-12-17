@@ -6,7 +6,7 @@ import type { LlmRequest, LlmResult } from "../../src/llm/client.ts";
 import { getReviewRuntime } from "../../src/review/runtime.ts";
 import { callCost, describeEndpoint, endpointFromEnv, scrub, type EvalEndpoint } from "../lib/endpoint.ts";
 import { loadFixtures } from "../lib/io.ts";
-import { DiskCache, Semaphore, createCompleter, invalidToolArgCount, requestKey } from "../lib/llm.ts";
+import { BudgetExhaustedError, CacheMissError, DiskCache, Semaphore, createCompleter, invalidToolArgCount, requestKey } from "../lib/llm.ts";
 import { compareRuns } from "../lib/report.ts";
 import { runEval, scoreRunDir, type RunScore } from "../lib/run.ts";
 import { oracleStub } from "../lib/stub.ts";
@@ -81,14 +81,15 @@ describe("cached completer", () => {
     const again = await second.complete(request({ deadlineMs: 5 }), { stage: "review_part", label: "t1" });
     expect(again.text).toBe("yes");
     expect(live).toBe(1);
-    expect(second.calls[0]).toMatchObject({ cached: true, stage: "review_part", latencyMs: 42, usd: 0.14 });
-    await expect(second.complete(request({ temperature: 1 }))).rejects.toThrow(/cache miss/);
+    const original = callCost("opendesign", "deepseek-v4.1-flash-eco", reply("yes").usage);
+    expect(second.calls[0]).toMatchObject({ cached: true, stage: "review_part", latencyMs: 42, usd: original.usd });
+    await expect(second.complete(request({ temperature: 1 }))).rejects.toThrow(CacheMissError);
   });
 
   it("stops spending past the per-fixture caps and records errors scrubbed", async () => {
     const capped = createCompleter({ endpoint, cache: null, salt: "", semaphore: new Semaphore(1), stub: async () => reply("x"), maxCalls: 1 });
     await capped.complete(request());
-    await expect(capped.complete(request())).rejects.toThrow(/budget exhausted/);
+    await expect(capped.complete(request())).rejects.toThrow(BudgetExhaustedError);
     const failing = createCompleter({ endpoint, cache: null, salt: "", semaphore: new Semaphore(1), stub: async () => { throw new Error(`bad key ${KEY}`); } });
     await expect(failing.complete(request())).rejects.toThrow();
     expect(failing.calls[0]?.error).toContain("[redacted]");

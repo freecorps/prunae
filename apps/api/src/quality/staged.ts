@@ -83,6 +83,7 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
       collect(pass);
     }
   }
+  // `critiqueReasoning` covers only the critique (verification) stage; parts and side passes keep `reasoning`.
   const critique = await runCritique(pr, items, { complete, budget, model: config.model, reasoningEffort: config.critiqueReasoning ?? config.reasoning, concurrency: 1 });
   if (critique.ungradedIds.length) throw new Error("Incomplete replay at critique");
   const findings: PublishFinding[] = [];

@@ -16,7 +16,7 @@ import { getReviewRuntime, setReviewRuntime } from "../../src/review/runtime.ts"
 import { describeEndpoint, endpointIdentity, scrub, type EvalEndpoint } from "./endpoint.ts";
 import { CACHE_DIR, RESULTS_DIR, readJson, writeJson } from "./io.ts";
 import { judgeRequest, parseJudgeVerdict } from "./judge.ts";
-import { DiskCache, Semaphore, createCompleter, type CallRecord } from "./llm.ts";
+import { CacheMissError, DiskCache, Semaphore, createCompleter, type CallRecord } from "./llm.ts";
 import { renderReport } from "./report.ts";
 import {
   DEFAULT_LINE_TOLERANCE,
@@ -31,7 +31,7 @@ import {
   type RepeatSummary,
   type Spread,
 } from "./score.ts";
-import type { EvalFixture, EvalLabel } from "./types.ts";
+import type { EvalFixture, ScoredFixture } from "./types.ts";
 
 export type JudgeMode = "llm" | "proximity";
 
@@ -63,7 +63,7 @@ export interface RunScore {
   variance: Record<"recall" | "mustNotPost" | "commentsPerPr" | "extrasPerPr" | "usdPerPr", Spread>;
   /** `<fixture>/<label>` → repeats that hit it. */
   labelHits: Record<string, number>;
-  judgeCost: { calls: number; cachedCalls: number; usd: number; unclear: number };
+  judgeCost: { calls: number; cachedCalls: number; usd: number; unclear: number; errors?: number };
   fixtures: FixtureScore[];
 }
 
@@ -94,6 +94,7 @@ export interface RunOptions {
 const FROZEN_NOW = Date.UTC(2026, 0, 1);
 
 function gitSha(): string | null {
+  if (process.env.GITHUB_SHA) return process.env.GITHUB_SHA;
   try {
     return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
@@ -253,14 +254,13 @@ export function readOutputs(dir: string): FixtureOutput[] {
 /** Scores (or re-scores) a run directory: judge verdicts come from the cache when the same pair was judged before. */
 export async function scoreRunDir(dir: string, options: ScoreDirOptions): Promise<RunScore> {
   const meta = readJson<RunMeta>(join(dir, "run.json"));
-  const fixtures: EvalFixture[] = readJson<{ id: string; repo: string; labels: EvalLabel[] }[]>(join(dir, "labels.json")).map(
-    (f) => ({ id: f.id, repo: f.repo, labels: f.labels }) as unknown as EvalFixture,
-  );
+  const fixtures: ScoredFixture[] = readJson<ScoredFixture[]>(join(dir, "labels.json")).map((f) => ({ id: f.id, repo: f.repo, labels: f.labels }));
   const byId = new Map(fixtures.map((f) => [f.id, f]));
   const outputs = readOutputs(dir);
   const mode: JudgeMode = options.judge ?? "llm";
   const tolerance = options.tolerance ?? DEFAULT_LINE_TOLERANCE;
-  const judgeCalls: CallRecord[] = [];
+  let judgeCalls: readonly CallRecord[] = [];
+  let judgeErrors = 0;
   let judge: Judge = async () => true;
   if (mode === "llm") {
     if (!options.endpoint) throw new Error("the llm judge needs an endpoint (or pass --judge proximity)");
@@ -284,12 +284,15 @@ export async function scoreRunDir(dir: string, options: ScoreDirOptions): Promis
           { stage: "judge" },
         );
         return parseJudgeVerdict(result.text);
-      } catch {
+      } catch (error) {
+        // A replay that is missing a verdict must fail, not score the pair as a miss.
+        if (error instanceof CacheMissError) throw error;
+        // Transport failures (after retries) leave the pair unmatched; they are counted and flagged in the report.
+        judgeErrors++;
         return null;
-      } finally {
-        judgeCalls.splice(0, judgeCalls.length, ...completer.calls);
       }
     };
+    judgeCalls = completer.calls;
   }
   const scores: FixtureScore[] = [];
   for (const output of outputs) {
@@ -318,12 +321,14 @@ export async function scoreRunDir(dir: string, options: ScoreDirOptions): Promis
       calls: judgeCalls.length,
       cachedCalls: judgeCalls.filter((c) => c.cached).length,
       usd: judgeCalls.reduce((a, c) => a + c.usd, 0),
-      unclear: scores.reduce((a, s) => a + s.judgeUnclear, 0),
+      unclear: Math.max(0, scores.reduce((a, s) => a + s.judgeUnclear, 0) - judgeErrors),
+      errors: judgeErrors,
     },
     fixtures: scores,
   };
   writeJson(join(dir, "score.json"), score);
   writeFileSync(join(dir, "report.md"), renderReport(meta, score, fixtures, outputs));
+  if (judgeErrors) options.log?.(`warning: ${judgeErrors} judge calls failed; those pairs count as misses`);
   options.log?.(`scored ${scores.length} replays: recall ${(score.repeats[0]?.recall.rate ?? 0).toFixed(3)}, mustNotPost hits ${score.repeats[0]?.mustNotPost.hit ?? 0}`);
   return score;
 }

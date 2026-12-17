@@ -643,7 +643,7 @@
           "path": "apps/web/src/lib/workspaces.ts",
           "line": 102,
           "description": "Lists with a null owner are treated as foreign and hidden",
-          "category": "ui-state",
+          "category": "logic",
           "sources": [
             {
               "bot": "cursor",
@@ -669,7 +669,7 @@
           "path": "apps/web/src/lib/workspaces.ts",
           "line": 197,
           "description": "Members hook keeps the previous workspace's error flag after switching",
-          "category": "concurrency",
+          "category": "ui-state",
           "sources": [
             {
               "bot": "mira",
@@ -778,7 +778,7 @@
           "path": "apps/relay/test/fcm.test.ts",
           "line": 482,
           "description": "Test asserts a fragile exact FCM request count",
-          "category": "docs",
+          "category": "test-gap",
           "reason": "misread",
           "sources": [
             {

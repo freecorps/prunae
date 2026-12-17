@@ -5,7 +5,9 @@ the maintainer actually did with peer review bots' findings. Run it before and a
 critique policy, models, budgets) and compare the two runs.
 
 It lives in `apps/api/eval/` and runs under Bun/Node. It is never imported by the Worker (`apps/api/tsconfig.json`
-does not include it, and nothing under `ember/` or `src/` imports it), and `packages/core` stays untouched.
+does not include it, and nothing under `ember/` or `src/` imports it), and `packages/core` stays untouched. Because it
+is offline tooling, it may use Node APIs the Worker cannot: `node:fs`, `node:zlib`, and `child_process` for `gh api`
+(dataset build only) and `git rev-parse` (to record the commit a run measured; `GITHUB_SHA` wins when set).
 
 ```text
 apps/api/eval/
@@ -31,7 +33,7 @@ apps/api/eval/
 
 - **mustFind**: an issue a peer bot (mira = `freecorps-review[bot]`, gitar, cursor, coderabbit, or Prunae itself on
   the prunae repo) raised and the maintainer **fixed**. Categories: logic, ui-state, error-handling, concurrency,
-  test-gap, docs, security.
+  test-gap, docs, security, config (dependencies, app configuration, module wiring).
 - **mustNotPost**: an issue a bot raised and the maintainer **rejected**, with the reason category (`intended`,
   `misread`, `missing-context`, `already-handled`, `speculative`, `low-value`). Posting it is a measured false positive.
 - Findings nobody decided (IGNORED) are not labels and are not scored.
@@ -118,7 +120,11 @@ production, where parts run in parallel on their own stage clocks. `--real-clock
 A posted finding and a label are a **candidate pair** when they are on the same path and within ±8 lines (ranges;
 `--tolerance`). Candidates are visited nearest first (mustFind before mustNotPost on ties). Each is confirmed by a
 cheap non-thinking judge call ("do these two describe the same underlying defect? yes/no"), and a confirmed pair uses
-up both sides. Judge verdicts are cached like every other call. `--judge proximity` skips the judge.
+up both sides. Judge verdicts are cached like every other call. `--judge proximity` skips the judge. A judge call that
+fails after retries leaves its pair unmatched; the report counts those failures and flags them next to the judge
+cost, and `--cache-only` scoring stops on a missing verdict instead of scoring it as a miss. A replay that failed is
+left out of the mustNotPost rate (it posted nothing, which says nothing about precision) but its mustFind labels
+still count as misses.
 
 `report.md` and `score.json` give, per repeat:
 

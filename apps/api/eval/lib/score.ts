@@ -10,7 +10,7 @@
  */
 import { lineDistance, normalizeFindingPathKey, type Severity } from "@freecorps/prunae-core";
 import type { CallRecord } from "./llm.ts";
-import type { EvalFixture, EvalLabel, LabelKind } from "./types.ts";
+import type { EvalLabel, LabelKind, ScoredFixture } from "./types.ts";
 
 export const DEFAULT_LINE_TOLERANCE = 8;
 
@@ -71,7 +71,7 @@ export interface ScoreOptions {
   judge: Judge;
 }
 
-export async function scoreFixture(fixture: Pick<EvalFixture, "id" | "repo" | "labels">, output: FixtureOutput, options: ScoreOptions): Promise<FixtureScore> {
+export async function scoreFixture(fixture: ScoredFixture, output: FixtureOutput, options: ScoreOptions): Promise<FixtureScore> {
   const tolerance = Math.max(0, options.tolerance ?? DEFAULT_LINE_TOLERANCE);
   const findings = output.status === "ok" ? output.findings : [];
   const pairs: { label: EvalLabel; li: number; finding: PostedFinding; fi: number; distance: number }[] = [];
@@ -204,7 +204,7 @@ export function failureStage(error: string | undefined): string {
   return error.split(/[:.]/, 1)[0]!.slice(0, 40);
 }
 
-export function summarizeRepeat(repeat: number, fixtures: readonly EvalFixture[], outputs: readonly FixtureOutput[], scores: readonly FixtureScore[]): RepeatSummary {
+export function summarizeRepeat(repeat: number, fixtures: readonly ScoredFixture[], outputs: readonly FixtureOutput[], scores: readonly FixtureScore[]): RepeatSummary {
   const byId = new Map(fixtures.map((f) => [f.id, f]));
   let recallHit = 0, recallTotal = 0, inDiffHit = 0, inDiffTotal = 0, completedHit = 0, completedTotal = 0, nHit = 0, nTotal = 0;
   const recallByRepo: Record<string, Rate> = {};
@@ -235,7 +235,8 @@ export function summarizeRepeat(repeat: number, fixtures: readonly EvalFixture[]
         }
         bump(recallByRepo, fixture.repo, outcome.hit);
         bump(recallByCategory, label.category, outcome.hit);
-      } else {
+      } else if (score.status === "ok") {
+        // A failed replay posts nothing, so its mustNotPost labels would read as clean; they stay out of the rate.
         nTotal++;
         if (outcome.hit) nHit++;
         bump(mustNotPostByRepo, fixture.repo, outcome.hit);

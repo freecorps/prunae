@@ -52,7 +52,7 @@
           "path": "platform/convex/lib/privacyPolicyArchive.ts",
           "line": 32,
           "description": "First version repeats the same text in two notice fields",
-          "category": "concurrency",
+          "category": "logic",
           "reason": "intended",
           "sources": [
             {
@@ -292,7 +292,7 @@
           "line": 122,
           "endLine": 128,
           "description": "Kept-endpoints query may truncate before active rows",
-          "category": "ui-state",
+          "category": "logic",
           "reason": "misread",
           "sources": [
             {
@@ -307,7 +307,7 @@
           "line": 172,
           "endLine": 179,
           "description": "Listing may truncate before active destinations",
-          "category": "ui-state",
+          "category": "logic",
           "reason": "misread",
           "sources": [
             {
@@ -445,7 +445,7 @@
           "line": 67,
           "endLine": 75,
           "description": "A crashed read leaves the row pending and blocks retries",
-          "category": "concurrency",
+          "category": "error-handling",
           "reason": "intended",
           "sources": [
             {
@@ -863,7 +863,7 @@
           "line": 221,
           "endLine": 229,
           "description": "Clearing all exceptions writes one audit row per exception",
-          "category": "ui-state",
+          "category": "logic",
           "reason": "intended",
           "sources": [
             {
@@ -1094,7 +1094,7 @@
           "path": "platform/convex/webhookDelivery.ts",
           "line": 110,
           "description": "Deferred claim leaves the delivery without a re-dispatch",
-          "category": "docs",
+          "category": "concurrency",
           "reason": "misread",
           "sources": [
             {
@@ -1161,7 +1161,7 @@
           "line": 196,
           "endLine": 200,
           "description": "Coarse-pointer override of the small control height contradicts the small size token",
-          "category": "concurrency",
+          "category": "ui-state",
           "sources": [
             {
               "bot": "mira",
@@ -1211,7 +1211,7 @@
           "path": "apps/console/src/stripe/stripe-setup.tsx",
           "line": 10,
           "description": "Setup guide imports a label helper from the config module, creating a circular dependency",
-          "category": "ui-state",
+          "category": "config",
           "sources": [
             {
               "bot": "mira",

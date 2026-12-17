@@ -24,6 +24,9 @@ interface Args {
   flags: Map<string, string>;
 }
 
+/** Flags that never take a value, so `score --cache-only <runDir>` keeps the run directory positional. */
+const BOOLEAN_FLAGS = new Set(["stub", "cache-only", "no-cache", "real-clock"]);
+
 function parseArgs(argv: string[]): Args {
   const positional: string[] = [];
   const flags = new Map<string, string>();
@@ -36,6 +39,7 @@ function parseArgs(argv: string[]): Args {
     const [name, inline] = arg.slice(2).split("=", 2) as [string, string | undefined];
     const next = argv[i + 1];
     if (inline !== undefined) flags.set(name, inline);
+    else if (BOOLEAN_FLAGS.has(name)) flags.set(name, "true");
     else if (next !== undefined && !next.startsWith("--")) flags.set(name, (i++, next));
     else flags.set(name, "true");
   }
@@ -47,6 +51,15 @@ function intFlag(args: Args, name: string): number | undefined {
   if (raw === undefined) return undefined;
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 0) throw new Error(`--${name} must be a non-negative integer`);
+  return n;
+}
+
+function usdFlag(args: Args, name: string): number | undefined {
+  const raw = args.flags.get(name);
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  // A malformed cap must not silently disable the spend limit.
+  if (raw.trim() === "" || !Number.isFinite(n) || n <= 0) throw new Error(`--${name} must be a positive number of USD`);
   return n;
 }
 
@@ -135,7 +148,7 @@ async function main(): Promise<void> {
         ...(cacheOnly ? { cacheOnly: true } : {}),
         ...(args.flags.has("real-clock") ? { realClock: true } : {}),
         ...(intFlag(args, "max-calls") !== undefined ? { maxCallsPerFixture: intFlag(args, "max-calls")! } : {}),
-        ...(args.flags.get("max-usd") ? { maxUsdPerFixture: Number(args.flags.get("max-usd")) } : {}),
+        ...(usdFlag(args, "max-usd") !== undefined ? { maxUsdPerFixture: usdFlag(args, "max-usd")! } : {}),
         ...(args.flags.get("label") ? { label: args.flags.get("label")! } : {}),
         ...(args.flags.has("stub") ? { stub: oracleStub(fixtures) } : {}),
         log: (l) => console.log(l),

@@ -11,7 +11,7 @@
 import type { BacktestFixtureBundle } from "../../src/quality/backtest.ts";
 
 /** Defect families used to break recall down. */
-export const LABEL_CATEGORIES = ["logic", "ui-state", "error-handling", "concurrency", "test-gap", "docs", "security"] as const;
+export const LABEL_CATEGORIES = ["logic", "ui-state", "error-handling", "concurrency", "test-gap", "docs", "security", "config"] as const;
 export type LabelCategory = (typeof LABEL_CATEGORIES)[number];
 
 /** Why the maintainer rejected a finding. */
@@ -86,3 +86,6 @@ export interface EvalFixture {
     droppedDiffFiles: number;
   };
 }
+
+/** What scoring needs from a fixture (`labels.json` of a run stores only this). */
+export type ScoredFixture = Pick<EvalFixture, "id" | "repo" | "labels">;

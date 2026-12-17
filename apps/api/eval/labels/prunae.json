@@ -487,7 +487,7 @@
           "line": 1159,
           "endLine": 1160,
           "description": "Live score mixes paired-only accuracy with spend over all attempts",
-          "category": "docs",
+          "category": "logic",
           "sources": [
             {
               "bot": "mira",
@@ -727,7 +727,7 @@
           "line": 789,
           "endLine": 791,
           "description": "Still-open query runs after the patches, so the shared-thread guard never fires",
-          "category": "concurrency",
+          "category": "logic",
           "sources": [
             {
               "bot": "mira",
@@ -901,7 +901,7 @@
           "line": 300,
           "endLine": 314,
           "description": "Live deltas stop permanently once DSML markup is seen in the stream",
-          "category": "concurrency",
+          "category": "logic",
           "sources": [
             {
               "bot": "gitar",
@@ -1031,7 +1031,7 @@
           "line": 74,
           "endLine": 75,
           "description": "Attention header count adds one for pending rules instead of their number",
-          "category": "ui-state",
+          "category": "logic",
           "sources": [
             {
               "bot": "mira",
