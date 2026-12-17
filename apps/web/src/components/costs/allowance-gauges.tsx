@@ -1,4 +1,4 @@
-import { Gauge, Info } from "lucide-react";
+import { Info } from "lucide-react";
 import { motion } from "motion/react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { EASE_OUT } from "@/lib/motion";
@@ -32,18 +32,11 @@ export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
   const gauges = allowanceGauges(endpoint, usage);
   const plan = planPreset(endpoint.planId);
   return (
-    <section
-      aria-label={`${endpoint.name} allowance`}
-      className="overflow-hidden rounded-xl border border-border bg-card"
-    >
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-3">
-        <Gauge className="size-3.5 text-muted-foreground" aria-hidden="true" />
-        <h2 className="text-[13px] font-medium">{endpoint.name}</h2>
-        {plan ? (
-          <span className="rounded border border-ember/35 bg-ember-soft px-1.5 font-mono text-[10.5px] leading-[18px]">
-            {plan.label} plan
-          </span>
-        ) : null}
+    <section aria-label={`${endpoint.name} allowance`} className="space-y-2.5">
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className="text-[13px] font-medium">
+          Allowance <span className="font-normal text-muted-foreground">· {endpoint.name}</span>
+        </h2>
         <Tooltip>
           <TooltipTrigger asChild>
             <button
@@ -60,12 +53,12 @@ export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
           </TooltipContent>
         </Tooltip>
       </header>
-      <div className="grid gap-px bg-border sm:grid-cols-2">
+      <div className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.15fr]">
         {gauges.map((gauge) => (
           <AllowanceMeter key={gauge.id} gauge={gauge} now={now} />
         ))}
+        <LaneSlots endpoint={endpoint} planLabel={plan?.label} />
       </div>
-      <LaneSlots endpoint={endpoint} />
     </section>
   );
 }
@@ -82,7 +75,9 @@ export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: num
         </span>
       </div>
       <div className="mt-1.5 flex items-baseline gap-2">
-        <span className="font-mono text-xl tracking-tight tabular-nums">{formatPercent(gauge.ratio)}</span>
+        <span className={cn("font-mono text-xl tracking-tight tabular-nums", warn && "text-destructive")}>
+          {formatPercent(gauge.ratio)}
+        </span>
         <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
           {formatCredits(gauge.usedCredits)} / {formatCredits(gauge.limitCredits)}
         </span>
@@ -97,7 +92,7 @@ export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: num
         value={gauge.usedCredits}
         high={gauge.limitCredits * WARN_RATIO}
       />
-      <div aria-hidden="true" className="relative mt-2.5 h-1.5 overflow-hidden rounded-full bg-muted">
+      <div aria-hidden="true" className="relative mt-2.5 h-1 overflow-hidden rounded-full bg-muted">
         {/* scaleX, not width: the fill stays on the compositor. Enters from 0 once; later updates retarget. */}
         <motion.div
           className={cn("absolute inset-0 origin-left rounded-full", warn ? "bg-destructive" : "bg-ember")}
@@ -118,28 +113,39 @@ export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: num
   );
 }
 
-/** Pips for every concurrency slot: review lanes in neutral, the chat headroom outlined in ember. */
-function LaneSlots({ endpoint }: { endpoint: EndpointRow }) {
+/** One square per concurrency slot: review lanes in neutral, the chat headroom outlined in ember. */
+function LaneSlots({ endpoint, planLabel }: { endpoint: EndpointRow; planLabel: string | undefined }) {
   const { review, chat } = endpoint.lanes;
   const headroom = chat - review;
   const showPips = chat <= 64;
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border px-4 py-3">
-      <span className="text-[12px] text-muted-foreground">Concurrency</span>
+    <div className="flex flex-col bg-card px-4 py-3.5 sm:col-span-2 lg:col-span-1">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-[12px] text-muted-foreground">Concurrency</h3>
+        {planLabel ? (
+          <span className="rounded border border-ember/35 bg-ember-soft px-1.5 font-mono text-[11px] leading-[18px] text-ember">
+            {planLabel} plan
+          </span>
+        ) : null}
+      </div>
+      <div className="mt-1.5 flex items-baseline gap-2">
+        <span className="font-mono text-xl tracking-tight tabular-nums">{chat}</span>
+        <span className="font-mono text-[12px] text-muted-foreground">slots</span>
+      </div>
       {showPips ? (
-        <span aria-hidden="true" className="flex flex-wrap gap-[3px]">
+        <span aria-hidden="true" className="mt-2.5 flex max-w-full gap-[3px]">
           {Array.from({ length: chat }, (_, i) => (
             <span
               key={i}
               className={cn(
-                "size-1.5 rounded-[2px]",
-                i < review ? "bg-foreground/35" : "border border-ember bg-ember-soft",
+                "h-2.5 max-w-2 min-w-[3px] flex-1 rounded-[2px]",
+                i < review ? "bg-foreground/30" : "border border-ember bg-ember-soft",
               )}
             />
           ))}
         </span>
       ) : null}
-      <span className="ml-auto flex items-center gap-3 font-mono text-[11.5px] tabular-nums" data-testid="lane-summary">
+      <p className="mt-auto flex flex-wrap gap-x-3 pt-2 font-mono text-[11px] tabular-nums" data-testid="lane-summary">
         <span>
           <span className="text-foreground">{review}</span> <span className="text-muted-foreground">review</span>
         </span>
@@ -147,7 +153,7 @@ function LaneSlots({ endpoint }: { endpoint: EndpointRow }) {
           <span className="text-ember">{headroom}</span>{" "}
           <span className="text-muted-foreground">reserved for chat</span>
         </span>
-      </span>
+      </p>
     </div>
   );
 }

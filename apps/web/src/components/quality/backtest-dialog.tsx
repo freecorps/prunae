@@ -105,9 +105,9 @@ export function BacktestDialog({ open, onOpenChange, initialA, initialB, fixture
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="gap-0 p-0 sm:max-w-2xl">
+      <DialogContent className="max-h-[88svh] gap-0 overflow-y-auto p-0 sm:max-w-2xl">
         {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- ⌘↵ submits from any field */}
-        <form onSubmit={(e) => void submit(e)} onKeyDown={onKeyDown} noValidate>
+        <form className="min-w-0" onSubmit={(e) => void submit(e)} onKeyDown={onKeyDown} noValidate>
           <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle className="text-[15px] tracking-tight">New paired backtest</DialogTitle>
             <DialogDescription className="text-[12.5px]">
@@ -142,9 +142,9 @@ export function BacktestDialog({ open, onOpenChange, initialA, initialB, fixture
               fixture. The final call can exceed $1.
             </p>
           )}
-          <fieldset className="m-0 border-0 border-t border-solid border-border p-0">
+          <fieldset className="m-0 min-w-0 border-0 border-t border-solid border-border p-0">
             <legend className="sr-only">Fixtures</legend>
-            <div className="flex items-center gap-2 px-5 pt-3 pb-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-5 pt-3 pb-2">
               <span className="text-[12px] font-medium">R2 fixtures</span>
               <span className="font-mono text-[11px] text-muted-foreground tabular-nums" data-testid="fixture-summary">
                 {chosen.length}/{fixtures.length} PRs · {labelled} labelled issues · {formatBytes(totalBytes)}
@@ -205,8 +205,8 @@ export function BacktestDialog({ open, onOpenChange, initialA, initialB, fixture
 
           <DialogFooter className="items-center border-t border-border px-5 py-3">
             <span className="mr-auto hidden text-[11.5px] text-muted-foreground sm:block">
-              <kbd className="rounded border border-border px-1 font-mono text-[10.5px]">{isMac ? "⌘" : "Ctrl"}</kbd>{" "}
-              <kbd className="rounded border border-border px-1 font-mono text-[10.5px]">↵</kbd> to start
+              <kbd className="rounded border border-border px-1 font-mono text-[11px]">{isMac ? "⌘" : "Ctrl"}</kbd>{" "}
+              <kbd className="rounded border border-border px-1 font-mono text-[11px]">↵</kbd> to start
             </span>
             <Button
               type="button"

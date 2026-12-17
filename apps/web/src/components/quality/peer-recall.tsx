@@ -11,6 +11,7 @@ import {
   type PeerRecallReport,
   type PeerSourceRow,
 } from "@/lib/use-quality-data";
+import { InlineCode } from "@/components/common/inline-code";
 import { cn } from "@/lib/utils";
 
 const HEAD = "py-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase";
@@ -121,7 +122,9 @@ export function PeerRecallPanel({ report, now, onOpenRules }: PeerRecallPanelPro
                     </span>
                     <span className="ml-auto shrink-0">{sourceLabel.get(miss.sourceId) ?? miss.sourceId}</span>
                   </div>
-                  <p className="mt-1 text-[12.5px] leading-snug">{miss.summary}</p>
+                  <p className="mt-1 text-[12.5px] leading-snug">
+                    <InlineCode text={miss.summary} />
+                  </p>
                 </li>
               ))}
             </ul>
@@ -149,11 +152,13 @@ export function PeerRecallPanel({ report, now, onOpenRules }: PeerRecallPanelPro
           <ul className="m-0 list-none p-0">
             {report.proposals.map((proposal) => (
               <li key={proposal.id} className="border-b border-border/60 px-4 py-2.5 last:border-0">
-                <p className="text-[12.5px] leading-snug">{proposal.rule}</p>
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <p className="text-[12.5px] leading-snug">
+                  <InlineCode text={proposal.rule} />
+                </p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
                   <Tag tone={proposal.status === "pending" ? "ember" : "muted"}>{proposal.status}</Tag>
-                  {proposal.pathGlob ? <Tag>{proposal.pathGlob}</Tag> : null}
-                  {proposal.repoFullName ? <Tag>{proposal.repoFullName}</Tag> : null}
+                  {proposal.pathGlob ? <span>{proposal.pathGlob}</span> : null}
+                  {proposal.repoFullName ? <span>· {proposal.repoFullName}</span> : null}
                   <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">
                     {proposal.evidence} misses · +{formatRatio(proposal.projectedRecallGain)} recall
                   </span>
@@ -212,7 +217,7 @@ function SourceRow({ source }: { source: PeerSourceRow }) {
               transition={{ duration: 0.3, ease: EASE_OUT }}
             />
           </span>
-          <span className="w-12 text-right font-mono text-[12px] tabular-nums">
+          <span className="w-9 text-right font-mono text-[12px] tabular-nums">
             {recall === null ? "—" : formatRatio(recall, 0)}
           </span>
         </span>

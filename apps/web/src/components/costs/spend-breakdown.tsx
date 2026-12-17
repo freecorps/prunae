@@ -1,14 +1,7 @@
 import { Layers, Cpu } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
-import {
-  formatCredits,
-  formatPercent,
-  formatTokens,
-  formatUsd,
-  stageLabel,
-  type SpendSlice,
-} from "@/lib/use-costs-data";
+import { cn } from "@/lib/utils";
+import { formatCredits, formatPercent, formatUsd, stageLabel, type SpendSlice } from "@/lib/use-costs-data";
 import { SegmentedControl } from "@/components/common/segmented-control";
 
 type Grouping = "stage" | "model";
@@ -56,27 +49,42 @@ export interface SpendBreakdownProps {
   scope: string;
 }
 
+/** Ember shades for the largest slices, then neutral greys: one hue family, ranked by intensity. */
+const SLICE_TONES = [
+  "bg-ember",
+  "bg-ember/65",
+  "bg-ember/40",
+  "bg-foreground/35",
+  "bg-foreground/22",
+  "bg-foreground/14",
+] as const;
+
+function sliceTone(index: number): string {
+  return SLICE_TONES[Math.min(index, SLICE_TONES.length - 1)] ?? "bg-foreground/14";
+}
+
 /**
- * Where the money goes: one restrained horizontal bar per review stage (or model), monochrome, with the hovered bar
- * in ember and a ranked table carrying the exact figures. The chart itself never animates (it is data being read).
+ * Where the money goes, in one block: the total, a 100% stacked bar for the proportions at a glance, and a ranked
+ * table whose share column carries its own inline bar (the old chart and table said the same thing twice). Data
+ * being read never animates; only hover highlights a slice.
  */
 export function SpendBreakdown({ spend, scope }: SpendBreakdownProps) {
   const [grouping, setGrouping] = useState<Grouping>("stage");
+  const [hovered, setHovered] = useState<string | null>(null);
   const rows = useMemo(() => groupSpend(spend, grouping), [spend, grouping]);
   const total = rows.reduce(
     (acc, r) => ({ usd: acc.usd + r.usd, credits: acc.credits + r.credits, calls: acc.calls + r.calls }),
     { usd: 0, credits: 0, calls: 0 },
   );
-  const chartHeight = Math.max(120, rows.length * 34 + 28);
 
   return (
-    <section aria-label="Spend breakdown" className="rounded-xl border border-border bg-card">
-      <header className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3">
-        <div className="min-w-0">
-          <h2 className="text-[13px] font-medium">Spend breakdown</h2>
+    <section aria-label="Spend breakdown" className="overflow-hidden rounded-xl border border-border bg-card">
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-3.5">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <h2 className="text-[13px] font-medium">Spend</h2>
+          <span className="font-mono text-xl tracking-tight tabular-nums">{formatUsd(total.usd)}</span>
           <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
-            {scope} · {formatUsd(total.usd)} · {formatCredits(total.credits)} ·{" "}
-            {Math.round(total.calls).toLocaleString("en-US")} calls
+            {scope} · {formatCredits(total.credits)} · {Math.round(total.calls).toLocaleString("en-US")} calls
           </p>
         </div>
         <SegmentedControl
@@ -100,121 +108,101 @@ export function SpendBreakdown({ spend, scope }: SpendBreakdownProps) {
       ) : (
         <>
           <figure
-            className="m-0 px-2 pt-3"
-            aria-label={`Spend by ${grouping}`}
-            style={{ height: chartHeight }}
+            className="mx-4 mt-3.5 mb-3 flex h-2.5 gap-0.5 overflow-hidden rounded-[3px]"
+            aria-label={`Spend by ${grouping}: ${rows.map((r) => `${r.label} ${formatPercent(r.share)}`).join(", ")}`}
             data-testid="spend-chart"
           >
-            <BarChart
-              responsive
-              data={rows}
-              layout="vertical"
-              margin={{ top: 0, right: 16, bottom: 0, left: 0 }}
-              barCategoryGap={8}
-              style={{ width: "100%", height: "100%" }}
-            >
-              <CartesianGrid horizontal={false} stroke="var(--color-border)" strokeDasharray="2 3" />
-              <XAxis
-                type="number"
-                tickFormatter={(v: number) => `$${v}`}
-                tick={{ fontSize: 10.5, fill: "var(--color-muted-foreground)", fontFamily: "var(--font-mono)" }}
-                axisLine={false}
-                tickLine={false}
-              />
-              <YAxis
-                type="category"
-                dataKey="label"
-                width={grouping === "stage" ? 104 : 176}
-                tick={{ fontSize: 11.5, fill: "var(--color-muted-foreground)" }}
-                axisLine={false}
-                tickLine={false}
-              />
-              <Tooltip
-                cursor={{ fill: "var(--color-accent)", opacity: 0.6 }}
-                isAnimationActive={false}
-                content={({ active, payload }) => (
-                  <SpendTooltip active={Boolean(active)} row={payload?.[0]?.payload as SpendRow | undefined} />
-                )}
-              />
-              <Bar
-                dataKey="usd"
-                name="USD"
-                fill="var(--color-foreground)"
-                fillOpacity={0.72}
-                radius={[0, 3, 3, 0]}
-                maxBarSize={18}
-                isAnimationActive={false}
-                activeBar={{ fill: "var(--color-ember)", fillOpacity: 1 }}
-              />
-            </BarChart>
+            {rows.map((row, index) =>
+              row.share > 0 ? (
+                <span
+                  key={row.key}
+                  title={`${row.label} · ${formatUsd(row.usd)} · ${formatPercent(row.share)}`}
+                  onPointerEnter={() => setHovered(row.key)}
+                  onPointerLeave={() => setHovered(null)}
+                  className={cn(
+                    "h-full transition-opacity duration-150",
+                    sliceTone(index),
+                    hovered !== null && hovered !== row.key && "opacity-40",
+                  )}
+                  style={{ flexGrow: row.share, flexBasis: 0, minWidth: 2 }}
+                />
+              ) : null,
+            )}
           </figure>
 
-          <table className="w-full border-t border-border text-[12.5px]" aria-label={`Spend by ${grouping} table`}>
-            <thead>
-              <tr className="border-b border-border/60 text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
-                <th scope="col" className="py-1.5 pl-4 text-left font-medium">
-                  {grouping === "stage" ? "Stage" : "Model"}
-                </th>
-                <th scope="col" className="py-1.5 text-right font-medium">
-                  Share
-                </th>
-                <th scope="col" className="py-1.5 text-right font-medium">
-                  USD
-                </th>
-                <th scope="col" className="py-1.5 text-right font-medium">
-                  Credits
-                </th>
-                <th scope="col" className="py-1.5 pr-4 text-right font-medium">
-                  Calls
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.key} className="border-b border-border/60 last:border-0">
-                  <th
-                    scope="row"
-                    className={`py-1.5 pl-4 text-left font-normal ${grouping === "model" ? "font-mono text-[12px]" : ""}`}
-                  >
-                    {row.label}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[520px] text-[12.5px]" aria-label={`Spend by ${grouping} table`}>
+              <thead>
+                <tr className="border-y border-border text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                  <th scope="col" className="h-8 pl-4 text-left font-medium">
+                    {grouping === "stage" ? "Stage" : "Model"}
                   </th>
-                  <td className="py-1.5 text-right font-mono text-[11.5px] text-muted-foreground tabular-nums">
-                    {formatPercent(row.share)}
-                  </td>
-                  <td className="py-1.5 text-right font-mono tabular-nums">{formatUsd(row.usd)}</td>
-                  <td className="py-1.5 text-right font-mono text-[11.5px] text-muted-foreground tabular-nums">
-                    {formatCredits(row.credits)}
-                  </td>
-                  <td className="py-1.5 pr-4 text-right font-mono text-[11.5px] text-muted-foreground tabular-nums">
-                    {Math.round(row.calls).toLocaleString("en-US")}
-                  </td>
+                  <th scope="col" className="h-8 w-[34%] pl-4 text-left font-medium">
+                    Share
+                  </th>
+                  <th scope="col" className="h-8 text-right font-medium">
+                    USD
+                  </th>
+                  <th scope="col" className="h-8 text-right font-medium">
+                    Credits
+                  </th>
+                  <th scope="col" className="h-8 pr-4 text-right font-medium">
+                    Calls
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((row, index) => (
+                  <tr
+                    key={row.key}
+                    onPointerEnter={() => setHovered(row.key)}
+                    onPointerLeave={() => setHovered(null)}
+                    className={cn(
+                      "border-b border-border/60 transition-colors duration-150 last:border-0",
+                      hovered === row.key && "bg-accent/40",
+                    )}
+                  >
+                    <th
+                      scope="row"
+                      className={cn(
+                        "h-9 pl-4 text-left font-normal whitespace-nowrap",
+                        grouping === "model" && "font-mono text-[12px]",
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn("mr-2 inline-block size-2 rounded-[2px] align-[1px]", sliceTone(index))}
+                      />
+                      {row.label}
+                    </th>
+                    <td className="h-9 pl-4 whitespace-nowrap">
+                      <span
+                        aria-hidden="true"
+                        className="inline-block h-1.5 w-[calc(100%-3rem)] overflow-hidden rounded-full bg-muted align-middle"
+                      >
+                        <span
+                          className={cn("block h-full origin-left rounded-full", sliceTone(index))}
+                          style={{ transform: `scaleX(${row.share})` }}
+                        />
+                      </span>
+                      <span className="ml-3 inline-block w-9 text-right align-middle font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                        {formatPercent(row.share)}
+                      </span>
+                    </td>
+                    <td className="h-9 pl-4 text-right font-mono tabular-nums">{formatUsd(row.usd)}</td>
+                    <td className="h-9 pl-4 text-right font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                      {formatCredits(row.credits)}
+                    </td>
+                    <td className="h-9 pr-4 pl-4 text-right font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                      {Math.round(row.calls).toLocaleString("en-US")}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
     </section>
-  );
-}
-
-function SpendTooltip({ active, row }: { active: boolean; row: SpendRow | undefined }) {
-  if (!active || !row) return null;
-  return (
-    <div className="min-w-44 rounded-md border border-border bg-popover px-2.5 py-2 text-[12px] text-popover-foreground shadow-md">
-      <p className="mb-1.5 font-medium">{row.label}</p>
-      <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 font-mono text-[11.5px] tabular-nums">
-        <dt className="font-sans text-muted-foreground">Spend</dt>
-        <dd className="text-right">{formatUsd(row.usd)}</dd>
-        <dt className="font-sans text-muted-foreground">Credits</dt>
-        <dd className="text-right">{formatCredits(row.credits)}</dd>
-        <dt className="font-sans text-muted-foreground">Calls</dt>
-        <dd className="text-right">{Math.round(row.calls).toLocaleString("en-US")}</dd>
-        <dt className="font-sans text-muted-foreground">Tokens</dt>
-        <dd className="text-right">{formatTokens(row.tokens)}</dd>
-        <dt className="font-sans text-muted-foreground">Share</dt>
-        <dd className="text-right">{formatPercent(row.share)}</dd>
-      </dl>
-    </div>
   );
 }

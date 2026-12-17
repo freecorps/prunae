@@ -111,7 +111,7 @@ export function RuleDialog({ open, onOpenChange, mode, rule, repositories, onSub
               />
               <span
                 className={cn(
-                  "self-end font-mono text-[10.5px] tabular-nums",
+                  "self-end font-mono text-[11px] tabular-nums",
                   text.trim().length > RULE_MAX_LENGTH ? "text-destructive" : "text-muted-foreground",
                 )}
               >

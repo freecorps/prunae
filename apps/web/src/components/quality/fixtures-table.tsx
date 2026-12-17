@@ -15,25 +15,25 @@ export interface FixturesTableProps {
 export function FixturesTable({ fixtures, running }: FixturesTableProps) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[640px] text-[12.5px]" aria-label="R2 fixtures">
+      <table className="w-full min-w-[680px] table-fixed text-[12.5px]" aria-label="R2 fixtures">
         <thead>
           <tr className="border-b border-border">
             <th scope="col" className={cn(HEAD, "pl-4 text-left")}>
               Pull request
             </th>
-            <th scope="col" className={cn(HEAD, "text-left")}>
-              R2 bundle
+            <th scope="col" className={cn(HEAD, "w-[88px] text-right")}>
+              Bundle
             </th>
-            <th scope="col" className={cn(HEAD, "text-right")}>
+            <th scope="col" className={cn(HEAD, "w-[76px] text-right")}>
               Labelled
             </th>
-            <th scope="col" className={cn(HEAD, "text-right")}>
+            <th scope="col" className={cn(HEAD, "w-[76px] text-right")}>
               A caught
             </th>
-            <th scope="col" className={cn(HEAD, "text-right")}>
+            <th scope="col" className={cn(HEAD, "w-[76px] text-right")}>
               B caught
             </th>
-            <th scope="col" className={cn(HEAD, "pr-4 text-right")}>
+            <th scope="col" className={cn(HEAD, "w-[132px] pr-4 text-right")}>
               Latency A / B
             </th>
           </tr>
@@ -44,30 +44,29 @@ export function FixturesTable({ fixtures, running }: FixturesTableProps) {
               <th
                 scope="row"
                 aria-label={`${fixture.repoFullName}#${fixture.prNumber} ${fixture.title}`}
-                className="max-w-0 py-1.5 pl-4 text-left font-normal"
+                className="py-2 pl-4 text-left font-normal"
               >
-                <span className="flex items-baseline gap-1.5">
-                  <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground">
+                <span className="block leading-snug text-pretty">
+                  <span className="mr-1.5 font-mono text-[11.5px] whitespace-nowrap text-muted-foreground">
                     {fixture.repoFullName.split("/")[1]}#{fixture.prNumber}
                   </span>
-                  <span className="truncate" title={fixture.title}>
-                    {fixture.title}
-                  </span>
+                  {fixture.title}
                 </span>
               </th>
-              <td className="max-w-0 py-1.5 pr-3">
-                <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+              <td className="py-2 text-right">
+                <span
+                  className="relative inline-flex cursor-help items-center gap-1.5 font-mono text-[11px] text-muted-foreground tabular-nums"
+                  title={fixture.r2Key}
+                >
                   <Archive className="size-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate" title={fixture.r2Key}>
-                    {fixture.r2Key}
-                  </span>
-                  <span className="shrink-0 text-muted-foreground/70">{formatBytes(fixture.sizeBytes)}</span>
+                  {formatBytes(fixture.sizeBytes)}
+                  <span className="sr-only">{fixture.r2Key}</span>
                 </span>
               </td>
-              <td className="py-1.5 text-right font-mono tabular-nums">{fixture.groundTruth}</td>
+              <td className="py-2 text-right font-mono tabular-nums">{fixture.groundTruth}</td>
               <CaughtCell result={fixture.a} truth={fixture.groundTruth} running={running} />
               <CaughtCell result={fixture.b} truth={fixture.groundTruth} running={running} />
-              <td className="py-1.5 pr-4 text-right font-mono text-[11.5px] text-muted-foreground tabular-nums">
+              <td className="py-2 pr-4 text-right font-mono text-[11.5px] text-muted-foreground tabular-nums">
                 {fixture.a && fixture.b
                   ? `${formatLatency(fixture.a.latencyMs)} / ${formatLatency(fixture.b.latencyMs)}`
                   : "—"}
@@ -91,14 +90,14 @@ function CaughtCell({
 }) {
   if (!result) {
     return (
-      <td className="py-1.5 text-right text-[11.5px] text-muted-foreground">
+      <td className="py-2 text-right text-[11.5px] text-muted-foreground">
         {running ? <LiveLabel className="text-[11.5px]">queued</LiveLabel> : "—"}
       </td>
     );
   }
   const full = result.matched === truth;
   return (
-    <td className="py-1.5 text-right font-mono tabular-nums">
+    <td className="py-2 text-right font-mono tabular-nums">
       <span className={cn(full ? "text-foreground" : "text-muted-foreground")}>
         {result.matched}/{truth}
       </span>

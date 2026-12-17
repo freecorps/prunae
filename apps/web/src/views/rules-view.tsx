@@ -10,7 +10,7 @@ import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { useRulesData, type RuleInput, type RuleRow, type RuleSource, type RuleStatus } from "@/lib/use-rules-data";
-import { ViewHeader } from "./placeholder-view";
+import { PageHeader } from "@/components/common/page-header";
 
 type StatusFilter = "all" | RuleStatus;
 type SourceFilter = "any" | RuleSource;
@@ -155,21 +155,21 @@ export function RulesView() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-end justify-between gap-4">
-        <ViewHeader
-          title="Rules"
-          description="Learned and written review rules: approve proposals, scope them, and see how they perform."
-        />
-        <Button
-          type="button"
-          size="sm"
-          className="pressable mb-0.5 h-7 shrink-0 gap-1.5 px-2.5 text-[12.5px]"
-          onClick={() => openDialog("create")}
-        >
-          <Plus className="size-3.5" aria-hidden="true" />
-          New rule
-        </Button>
-      </div>
+      <PageHeader
+        title="Rules"
+        description="Learned and written review rules: approve proposals, scope them, and see how they perform."
+        actions={
+          <Button
+            type="button"
+            size="sm"
+            className="pressable h-7 shrink-0 gap-1.5 px-2.5 text-[12.5px]"
+            onClick={() => openDialog("create")}
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+            New rule
+          </Button>
+        }
+      />
 
       {data.error ? (
         <p
@@ -188,10 +188,9 @@ export function RulesView() {
           onChange={setStatus}
           options={STATUS_FILTERS.map((f) => ({ ...f, count: counts[f.id] }))}
         />
+        <span aria-hidden="true" className="mx-1 hidden h-4 w-px bg-border sm:block" />
         <SegmentedControl
-          className="ml-auto"
           label="Filter rules by source"
-          variant="track"
           layoutId="rules-source-filter"
           value={source}
           onChange={setSource}
