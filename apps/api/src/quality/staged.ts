@@ -122,8 +122,9 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
   // the count visible.
   if (verified.failedIds.length) notes.push(`verifier: ${verified.failedIds.length} draft(s) without a verdict`);
   const findings: PublishFinding[] = [];
-  items.forEach(({ draft }, i) => {
-    const result = verified.results[i];
+  const resultOf = new Map(verified.results.map(r => [r.findingId, r]));
+  items.forEach(({ draft }) => {
+    const result = resultOf.get(draft.id);
     const answer = result?.verdict;
     const decision = decideVerification(draft, answer ? { ...answer, decidesInChange: answer.decidingLines.some(l => isAddedLine(byPath, l.path, l.line)) } : null);
     // One line per draft, so a run can be read against its labels (where the verifier agreed and where it did not).

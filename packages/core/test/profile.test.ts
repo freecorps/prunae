@@ -236,6 +236,11 @@ describe(".prunae.yaml review section", () => {
       ".prunae.yaml review.toString: unknown setting; ignored",
     ]);
     expect(sanitizeLayer({ constructor: 1 }, "t").warnings).toEqual(['t: unknown setting "constructor"']);
+    // A dashboard edit that still sends the retired key is rejected with the reason.
+    expect(validateLayerInput({ "verify.unverified_min_confidence": 0.9, "verify.rounds": 1 })).toEqual({
+      layer: { "verify.rounds": 1 },
+      errors: [expect.stringMatching(/^verify\.unverified_min_confidence: retired: .*verify\.inline$/)],
+    });
     expect(fileLayerFromYaml({ verify: { rounds: 5 } }).warnings).toEqual([
       ".prunae.yaml review.verify.rounds expected an integer from 0 to 4; using the lower layer",
     ]);

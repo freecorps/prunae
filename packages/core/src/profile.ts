@@ -512,7 +512,15 @@ export function fileLayerFromYaml(review: unknown): LayerResult {
 /** Validates a dashboard edit: every problem, so the mutation can reject it as a whole. */
 export function validateLayerInput(raw: unknown): { layer: ProfileLayer; errors: string[] } {
   const { layer, warnings } = sanitizeLayer(raw, "review settings");
-  return { layer, errors: warnings.map((w) => w.replace(/^review settings: /, "")) };
+  const errors = warnings.map((w) => w.replace(/^review settings: /, ""));
+  // Stored layers drop retired keys silently; an edit that still sends one is told why it is gone.
+  if (isPlainObject(raw)) {
+    for (const key of Object.keys(raw)) {
+      const retired = BY_KEY.has(key) ? undefined : retiredSetting(key);
+      if (retired !== undefined) errors.push(`${key}: ${retired}`);
+    }
+  }
+  return { layer, errors };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

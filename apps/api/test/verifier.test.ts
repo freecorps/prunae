@@ -131,6 +131,21 @@ describe("per-finding verifier loop", () => {
     expect(outcome.results[0]!.warnings).toContain("verdict sent together with lookups; looked first and asked again");
   });
 
+  it("keeps the verdict sent with the lookups when the follow-up turn fails", async () => {
+    const llm = scripted((meta) => {
+      if (meta.label === "verify/0/turn1") {
+        return tools(call("submit_verdict", { ...CONFIRMED, verdict: "refuted" }, "early"), call("read_file", { path: "src/tax.ts" }, "look_1"));
+      }
+      throw Object.assign(new Error("stream stalled"), { category: "timeout" });
+    });
+    const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", rounds: 2, lookups });
+    // No retry: a thinking verdict is already in hand.
+    expect(llm.labels()).toEqual(["verify/0/turn1", "verify/0/turn2"]);
+    expect(outcome.results[0]).toMatchObject({ status: "verified", retried: false, lookupRounds: 1, verdict: { verdict: "refuted" } });
+    expect(outcome.results[0]!.warnings.some((w) => w.startsWith("no answer after the lookups"))).toBe(true);
+    expect(outcome.failedIds).toEqual([]);
+  });
+
   it("reads a refuted verdict with its corrected severity", async () => {
     const llm = scripted(() =>
       verdict({ verdict: "refuted", reachable: false, introduced_by_pr: true, actionable: false, deciding_lines: ["src/tax.ts:2"], reason: "tax() guards negatives.", corrected_severity: "low" }),

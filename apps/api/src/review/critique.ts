@@ -837,6 +837,8 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
     { role: "user", content: userFor(rounds) },
   ];
   let miss: { code: string; error: string };
+  // A verdict sent together with lookups: set aside while the lookups run, kept if no later turn answers.
+  let early: { value: Read<Answer>; source: Parameters<typeof done>[1] } | undefined;
   for (;;) {
     const cap = thinking ? VERIFY_THINKING_CALL_CAP_MS : VERIFY_CALL_CAP_MS;
     const left = deps.budget.critiqueRemainingMs();
@@ -889,7 +891,10 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
       miss = { code: "no_lookups", error: "lookups requested without an executor" };
       break;
     }
-    if (premature) warnings.push("verdict sent together with lookups; looked first and asked again");
+    if (premature && outcome.ok) {
+      warnings.push("verdict sent together with lookups; looked first and asked again");
+      early = { value: outcome.value, source: outcome.source };
+    }
     let round;
     try {
       round = await lookups(asks);
@@ -908,6 +913,12 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
       ...round.results.map(toolMessage),
       ...(countRounds >= rounds ? [{ role: "user" as const, content: LAST_ROUND_INSTRUCTION }] : []),
     ];
+  }
+
+  if (early) {
+    // The follow-up turn did not answer: the verdict that came with the lookups still beats none.
+    warnings.push(`no answer after the lookups (${miss.code}); kept the verdict sent with them`);
+    return done(early.value, early.source, false);
   }
 
   // One retry without thinking: submit only, with what the lookups gathered as plain text.
