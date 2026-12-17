@@ -3,7 +3,7 @@ import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
-import { CRITIQUE_SYSTEM_PROMPT } from "../src/review/critique.ts";
+import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT } from "../src/review/critique.ts";
 import { DEGRADED_SYSTEM_PROMPT, PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime } from "../src/review/runtime.ts";
 
@@ -354,9 +354,11 @@ function toolCall(name: string, args: unknown): Response {
 
 const submit = (findings: unknown[], summary = "ok") => toolCall("submit_review", { findings, summary });
 
-function provenGrades(user: string): Response {
-  const ids = [...user.matchAll(/<finding id="(F\d+)">/g)].map((m) => m[1]!);
-  return toolCall("submit_grades", { grades: ids.map((id) => ({ id, grade: "proven", reason: "the quoted line shows it" })) });
+/** Confirms the claim, citing its own location and the invoice line this PR changed. */
+function confirmed(user: string): Response {
+  const at = /^Location: (\S+?):(\d+)/m.exec(user);
+  const lines = [...(at ? [`${at[1]}:${at[2]}`] : []), "src/billing/invoice.ts:5"];
+  return toolCall("submit_verdict", { verdict: "confirmed", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: lines, reason: "the quoted line shows it" });
 }
 
 type Kind = "degraded" | "part" | "system" | "security" | "critique";
@@ -380,17 +382,19 @@ function fakeLlm(onPart: (call: LlmCall) => Response | Promise<Response>, rechec
           ? "system"
           : system === SECURITY_PASS_PROMPT
             ? "security"
-            : system === CRITIQUE_SYSTEM_PROMPT
+            : system === VERIFY_SYSTEM_PROMPT || system === RECHECK_SYSTEM_PROMPT
               ? "critique"
               : (() => {
                   throw new Error(`unexpected prompt: ${system.slice(0, 60)}`);
                 })();
     const call = { kind, user };
     calls.push(call);
-    if (kind === "critique" && recheckLine && user.includes("RECHECK: previously posted")) {
-      return toolCall("submit_grades", { grades: [{ id: "F1", grade: "dismissed", fixedLine: recheckLine, reason: "The response includes currency." }] });
+    if (kind === "critique" && system === RECHECK_SYSTEM_PROMPT) {
+      return recheckLine
+        ? toolCall("submit_fix_verdict", { verdict: "fixed", deciding_lines: [`src/billing/invoice.ts:${recheckLine}`], reason: "The response includes currency." })
+        : toolCall("submit_fix_verdict", { verdict: "undetermined", deciding_lines: [], reason: "Cannot tell." });
     }
-    if (kind === "critique") return provenGrades(user);
+    if (kind === "critique") return confirmed(user);
     if (kind !== "part") return submit([]);
     return onPart(call);
   };
@@ -453,6 +457,7 @@ const ROUNDING = {
   title: "Tax is added to totals without rounding",
   body: "computeTax returns amount * RATE unrounded, so totals carry fractional cents.",
   evidence: "const total = amount + computeTax(amount);",
+  quote: "  const total = amount + computeTax(amount);",
 };
 
 const RATE_BUMP = {
@@ -464,6 +469,7 @@ const RATE_BUMP = {
   title: "Tax rate changed without a migration for open invoices",
   body: "Invoices created before the deploy are recomputed at 21%.",
   evidence: "export const RATE = 0.21;",
+  quote: "export const RATE = 0.21;",
 };
 
 afterEach(() => {
@@ -765,13 +771,13 @@ describe("incremental follow-up reviews", () => {
     const shard = "org:recheck-" + line;
     const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 },
       compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE } } };
-    const currency = { ...ROUNDING, title: "Invoice lacks currency", body: "Consumers cannot display the amount.", line: 6, evidence: "return { id, total };" };
+    const currency = { ...ROUNDING, title: "Invoice lacks currency", body: "Consumers cannot display the amount.", line: 6, evidence: "return { id, total };", quote: undefined };
     const { llm } = await setup(shard, repo, () => submit(repo.head === H1 ? [currency] : []), line);
     const first = await push(shard, H1, "opened");
     await waitForReview(shard, first.reviewId);
     repo.head = H2;
     const next = await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
-    expect(llm.calls.filter(c => c.user.includes("RECHECK: previously posted"))).toHaveLength(1);
+    expect(llm.calls.filter(c => c.user.includes("<reported_finding>"))).toHaveLength(1);
     expect(next.review.verdict).toBe(line === 6 ? "approve" : "request_changes");
     const prior = await waitForReview(shard, first.reviewId);
     expect(prior.findings[0].status).toBe(line === 6 ? "resolved" : "posted");

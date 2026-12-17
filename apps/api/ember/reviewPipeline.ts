@@ -7,14 +7,18 @@
  *            reviewParts rows; check run `in_progress`
  *            follow-up round (synchronize after a completed review): `priorHeadSha...headSha` only when the last
  *            reviewed head is an ancestor of the new one and that round was complete (no degraded or failed parts,
- *            no critique batch left without grades, no withheld drafts), else the full PR diff (`incrementalFallback`)
+ *            no draft left without a verifier answer, no withheld drafts), else the full PR diff (`incrementalFallback`)
  * reviewing  Promise.all([part 0..N-1, system_pass (N ≥ 2), security_pass (N ≥ 2)])   ≤ 90% of the stage budget
  *            each part: Turn 1 → (lookups → Turn 2) → else exactly one degraded call; drafts + metrics persisted
  *            finalizeReviewing: file counts, diagnostics (stage_left_out), full trace → R2 (r2TraceKey)
  *            gates (ember/gates.ts, no LLM): thread sync; quote → re-anchor, unchanged code, hedging, rejected
  *            memory, refuted absence claims → dropped drafts `dismissed`, outcome per row, counts in the trace
- * critiquing critique: drafts + diff hunk + head excerpt + Turn 1 lookups → parallel batches of 6 (shared deadline)
- *            → critiqueGrade per draft; dismissed / low-confidence drafts → `dismissed`; ungraded drafts withheld
+ * critiquing critique: dedupe drafts → one verifier task per draft (fresh context: claim, numbered hunk, ±40 head
+ *            lines, enclosing symbol, context excerpt) and per earlier finding to recheck, parallel up to the lane's
+ *            slots, shared deadline → ≤ verify.rounds lookup rounds → submit_verdict (confirmed | refuted | undetermined
+ *            + reachable / introduced_by_pr / actionable rubric); a failed call is retried once without thinking
+ *            → core decideVerification: post (confirmed) | pre-existing (summary) | needs a human look | drop;
+ *            severity computed, downgrade only; drafts without any answer withheld
  * publishing publish: drop repeats of still-open earlier findings → dedupe → group (Also at) → map onto the diff
  *            → cap inline comments → verdict (+ carried-forward findings) → blast-radius diagram
  *            → GitHub review (inline comments + summary) → check run `completed` → finding/review rows; trace → R2
@@ -24,7 +28,7 @@
  * The handler only sequences steps; every effect is a step. Action steps never retry (`retry` unset), so a part is
  * never re-run from scratch: its own runner already degrades once on failure.
  *
- * LLM concurrency: every stage that calls the model (each part, each side pass, the self-critique) runs as one item of
+ * LLM concurrency: every stage that calls the model (each part, each side pass, the verifier) runs as one item of
  * the `review` lane of `components.llmPool` (ember/llm.ts, `enqueueLaneAction`), never as a bare step action. The
  * workflow enqueues the item in a mutation step and waits for its `onComplete` as an event (`step.waitForEvent`), so
  * the endpoint's `maxConcurrency - headroomSlots` cap and chat's headroom and priority govern review traffic exactly
@@ -36,7 +40,10 @@ import { WorkflowManager, type WorkflowStep } from "@freecorps/ember-workflows";
 import { vOnCompleteArgs, type WorkResult } from "@freecorps/ember-workpool";
 import {
   chunkDiffFiles,
+  decideVerification,
+  dedupeFindings,
   DEFAULT_REPO_FILE_OVERRIDES,
+  DEFAULT_VERIFICATION_POLICY,
   detectLanguage,
   diffFilePath,
   filterDiffFiles,
@@ -55,6 +62,7 @@ import {
   type LayerResult,
   type ReviewPart,
   type ReviewProfile,
+  type VerificationPolicy,
 } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -81,14 +89,17 @@ import type { ReasoningLevel } from "../src/llm/types.ts";
 import { resolveRoleReasoning } from "../src/review/roleReasoning.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings, STAGE_WAIT_GRACE_MS, type ReviewBudgetPlan } from "../src/review/budget.ts";
 import {
+  contextExcerpt,
+  enclosingSymbolExcerpt,
   hunkExcerpt,
+  isAddedLine,
   replacementLine,
-  keepAfterCritique,
-  lookupResultsFromCalls,
-  runCritique,
+  runVerification,
   surroundingExcerpt,
-  type CritiqueItem,
-  type CritiqueOutcome,
+  VERIFY_LOOKUP_LIMITS,
+  type VerificationOutcome,
+  type VerificationResult,
+  type VerifyItem,
 } from "../src/review/critique.ts";
 import { executeLookups } from "../src/review/lookups.ts";
 import {
@@ -343,7 +354,6 @@ interface ResolvedPipelineModels {
   critiqueReasoning?: ReasoningLevel;
 }
 
-const withBatchSize = (size: number | undefined) => (size !== undefined ? { batchSize: size } : {});
 
 // ---------------------------------------------------------------------------------------------------------------
 // Review profile (docs/CONFIG.md)
@@ -1190,8 +1200,17 @@ export const finalizeReviewing = internalAction({
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// Stage 3: critiquing
+// Stage 3: critiquing (per-finding verification)
 // ---------------------------------------------------------------------------------------------------------------
+
+const vSummaryFinding = v.object({
+  path: v.string(),
+  line: v.number(),
+  endLine: v.optional(v.number()),
+  severity: v.union(v.literal("critical"), v.literal("high"), v.literal("medium"), v.literal("low"), v.literal("info")),
+  title: v.string(),
+  body: v.optional(v.string()),
+});
 
 const vCritiqueSummary = v.object({
   drafts: v.number(),
@@ -1204,6 +1223,7 @@ const vCritiqueSummary = v.object({
   timedOutBatches: v.number(),
   failedBatches: v.number(),
   notices: v.array(v.string()),
+  confirmed: v.optional(v.number()),
   needsHumanLook: v.optional(
     v.array(
       v.object({
@@ -1216,43 +1236,50 @@ const vCritiqueSummary = v.object({
       }),
     ),
   ),
+  preExisting: v.optional(v.array(vSummaryFinding)),
 });
 
 /** What the critique step journals (small: per-finding results live on the rows and in R2). */
 export interface CritiqueStepSummary {
   drafts: number;
+  /** Drafts that received a verdict (their own, or their duplicate's). */
   graded: number;
-  /** Graded `dismissed` by the critic. */
+  /** Refuted, unreachable or not actionable. */
   dismissed: number;
-  /** Dropped by the confidence policy (unverified / ungraded below the bar). */
+  /** Not confirmed (undetermined or no verdict) and not posted. */
   filtered: number;
+  /** Posted (confirmed, or likely under `verify.inline: confirmed_and_likely`). */
   kept: number;
+  /** Drafts with no verdict at all (every call failed or no time was left), plus drafts left as drafts. */
   ungraded: number;
+  /** Verification tasks run (one per distinct draft, plus rechecks). */
   batches: number;
+  /** Tasks that ran out of time. */
   timedOutBatches: number;
+  /** Tasks that failed otherwise. */
   failedBatches: number;
   notices: string[];
-  /** Serious ungraded drafts listed under "Needs a human look" (never inline). */
+  confirmed?: number;
+  /** Serious drafts the verifier could not confirm or refute (never inline). */
   needsHumanLook?: NeedsHumanLook[];
+  /** Confirmed defects this PR did not introduce (never inline, not in the verdict). */
+  preExisting?: SummaryFindingRow[];
 }
 
 type NeedsHumanLook = { path: string; line: number; endLine?: number; severity: "critical" | "high"; title: string; body?: string };
+type SummaryFindingRow = { path: string; line: number; endLine?: number; severity: Doc<"findings">["severity"]; title: string; body?: string };
 
-/** Ungraded `high` / `critical` drafts at or above this confidence are listed for a human, not silently withheld. */
-const HUMAN_LOOK_MIN_CONFIDENCE = 0.7;
+const MAX_SUMMARY_LISTED = 10;
 
-function needsHumanLook(drafts: readonly Doc<"findings">[], ungraded: ReadonlySet<string>): NeedsHumanLook[] {
-  return drafts
-    .filter((d) => ungraded.has(d._id) && (d.severity === "critical" || d.severity === "high") && d.confidence >= HUMAN_LOOK_MIN_CONFIDENCE)
-    .slice(0, 10)
-    .map((d) => ({
-      path: d.path,
-      line: d.line,
-      ...(d.endLine !== undefined ? { endLine: d.endLine } : {}),
-      severity: d.severity as "critical" | "high",
-      title: d.title.slice(0, 200),
-      body: d.body.slice(0, 400),
-    }));
+function summaryRow(d: Pick<Doc<"findings">, "path" | "line" | "endLine" | "title" | "body">, severity: Doc<"findings">["severity"]): SummaryFindingRow {
+  return {
+    path: d.path,
+    line: d.line,
+    ...(d.endLine !== undefined ? { endLine: d.endLine } : {}),
+    severity,
+    title: d.title.slice(0, 200),
+    body: d.body.slice(0, 400),
+  };
 }
 
 function emptyCritique(drafts: number, notices: string[] = []): CritiqueStepSummary {
@@ -1261,7 +1288,7 @@ function emptyCritique(drafts: number, notices: string[] = []): CritiqueStepSumm
 
 /** Stage trace of a part or side pass, as `reviewPart` / `sidePass` archived it. */
 interface StageTraceRecord {
-  outcome?: { findings?: DraftFinding[]; calls?: { messages: unknown[] }[]; summary?: string };
+  outcome?: { findings?: (DraftFinding & { quote?: unknown })[]; summary?: string };
 }
 
 async function readDiffFiles(bucket: Bucket, key: string | undefined): Promise<DiffFile[]> {
@@ -1278,13 +1305,37 @@ function filesByPath(files: readonly DiffFile[]): Map<string, DiffFile> {
   return map;
 }
 
+/** The verifier's answer as stored on the finding row (small; the full trace is in R2). */
+function rowVerifier(result: VerificationResult | undefined, duplicateOf?: string): Doc<"findings">["verifier"] {
+  if (!result) return undefined;
+  const base = {
+    calls: result.calls.length,
+    lookups: result.lookups.length,
+    rounds: result.lookupRounds,
+    ...(result.retried ? { retried: true } : {}),
+    ...(duplicateOf !== undefined ? { duplicateOf } : {}),
+  };
+  const v = result.verdict;
+  if (!v) return { ...base, verdict: "undetermined" as const, reachable: false, introducedByPr: false, actionable: false, decidingLines: [], failed: true };
+  return {
+    ...base,
+    verdict: v.verdict,
+    reachable: v.reachable,
+    introducedByPr: v.introducedByPr,
+    actionable: v.actionable,
+    decidingLines: v.decidingLines.map((l) => `${l.path}:${l.line}`),
+    ...(v.reason !== "" ? { reason: redactText(v.reason).slice(0, 1_000) } : {}),
+    ...(v.correctedSeverity !== undefined ? { correctedSeverity: v.correctedSeverity } : {}),
+  };
+}
+
 async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: ReviewBudgetPlan): Promise<CritiqueStepSummary> {
   const now = nowFn();
   const runtime = getReviewRuntime();
   const context = await loadContext(ctx, reviewId);
   if (!context) throw new Error("review not found");
   if (context.review.status === "canceled") return emptyCritique(0, ["review canceled"]);
-  // Deterministic drafts (secret scanner) arrive already graded `proven`: nothing for the critic to judge.
+  // Deterministic drafts (secret scanner) arrive already graded `proven`: nothing for the verifier to judge.
   const drafts = (await ctx.runQuery(internal.reviews.draftFindings, { reviewId })).filter((d) => d.critiqueGrade === undefined);
   const previous = context.review.diffMode === "incremental" && context.review.priorReviewId
     ? (await ctx.runQuery(internal.reviews.publishInputs, { reviewId }))?.priorOpen.filter(f => f.reviewId === context.review.priorReviewId) ?? []
@@ -1309,7 +1360,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   }).slice(0, 3);
   if (!drafts.length && !rechecks.length) return emptyCritique(0);
 
-  // Evidence recorded by the reviewing stage: the reviewer's quoted proof and Turn 1 lookup results, per stage trace.
+  // What the reviewing stage recorded with each draft: its quoted code, evidence, source and part.
   const traceKeys = [...new Set(drafts.flatMap((d) => (d.r2EvidenceKey !== undefined ? [d.r2EvidenceKey] : [])))];
   const traces = new Map<string, StageTraceRecord | null>();
   await Promise.all(
@@ -1322,7 +1373,8 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     }),
   );
 
-  // Head-side excerpts (R2 snapshot cache first, GitHub on a miss), bounded so a slow source never eats the critique.
+  // Head-side files and part inputs (R2 snapshot cache first, GitHub on a miss), bounded so a slow source never eats
+  // the verification time.
   let source: SnapshotSource;
   let github: ReviewGitHub | null = null;
   try {
@@ -1340,14 +1392,33 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
       texts.set(path, read.ok ? read.value : null);
     }),
   );
-
-  const absentClaims = drafts.map(d => missingPaths(d.title + "\n" + d.body));
-  const tree = absentClaims.some(paths => paths.length) ? await withTimeout(cache.getTree(record.pr.headSha), excerptMs) : null;
-  const present = new Set(tree?.ok ? tree.value.files.map(file => file.path) : []);
-  const items: CritiqueItem[] = drafts.map((d) => {
+  const drafted = new Map(drafts.map((d) => {
     const trace = d.r2EvidenceKey !== undefined ? traces.get(d.r2EvidenceKey) : undefined;
-    const drafted = trace?.outcome?.findings?.find((f) => f.path === d.path && f.line === d.line && f.title === d.title);
-    const draft: CritiqueItem["draft"] = {
+    return [d._id, trace?.outcome?.findings?.find((f) => f.path === d.path && f.line === d.line && f.title === d.title)] as const;
+  }));
+  const partIndexes = [...new Set([...drafted.values()].flatMap((f) => (f?.partIndex !== undefined ? [f.partIndex] : [])))];
+  const packs = new Map<number, string>();
+  await withTimeout(
+    Promise.all(partIndexes.map(async (index) => {
+      const input = await getJson<PartInputRecord>(bucket, partInputKey(org, reviewId, index)).catch(() => null);
+      if (input?.context) packs.set(index, input.context);
+    })),
+    excerptMs,
+  );
+
+  // Near-duplicates (same place, same defect) are verified once; the others inherit the verdict.
+  const { findings: distinct, duplicates } = dedupeFindings(drafts.map((d) => ({
+    id: d._id as string, path: d.path, line: d.line, ...(d.endLine !== undefined ? { endLine: d.endLine } : {}),
+    severity: d.severity, category: d.category, confidence: d.confidence, title: d.title,
+    ...(d.groupKey !== undefined ? { groupKey: d.groupKey } : {}),
+  })));
+  const duplicateOf = new Map(duplicates.map((l) => [l.droppedId, l.keptId]));
+  const byId = new Map(drafts.map((d) => [d._id as string, d]));
+
+  const items: VerifyItem[] = distinct.map(({ id }) => {
+    const d = byId.get(id) as Doc<"findings">;
+    const stage = drafted.get(d._id);
+    const draft: VerifyItem["draft"] = {
       id: d._id,
       path: d.path,
       line: d.line,
@@ -1359,56 +1430,87 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     };
     if (d.endLine !== undefined) draft.endLine = d.endLine;
     if (d.suggestion !== undefined) draft.suggestion = d.suggestion;
-    if (drafted?.evidence !== undefined) draft.evidence = drafted.evidence;
-    if (drafted?.source !== undefined) draft.source = drafted.source;
-    if (drafted?.partIndex !== undefined) draft.partIndex = drafted.partIndex;
+    const quote = d.quote ?? (typeof stage?.quote === "string" ? stage.quote : undefined);
+    if (quote !== undefined && quote.trim() !== "") draft.quote = quote;
+    if (d.gateOutcome === "unanchored") draft.unanchored = true;
+    if (stage?.evidence !== undefined) draft.evidence = stage.evidence;
+    if (stage?.source !== undefined) draft.source = stage.source;
+    if (stage?.partIndex !== undefined) draft.partIndex = stage.partIndex;
+    const text = texts.get(d.path) ?? null;
+    const symbol = enclosingSymbolExcerpt(text, d.path, d.line, d.endLine);
+    const pack = stage?.partIndex !== undefined ? packs.get(stage.partIndex) : undefined;
+    const symbolName = /^\S+ ([\w$]+)/.exec(symbol)?.[1];
+    const contextText = pack ? contextExcerpt(pack, { path: d.path, ...(symbolName ? { symbol: symbolName } : {}) }) : "";
     return {
       draft,
       material: {
-        hunk: hunkExcerpt(diffFiles.get(d.path), d.line, d.endLine),
-        surrounding: surroundingExcerpt(texts.get(d.path) ?? null, d.line, d.endLine),
-        lookups: lookupResultsFromCalls(trace?.outcome?.calls ?? []),
+        hunk: hunkExcerpt(diffFiles.get(d.path), d.line, d.endLine, 12),
+        surrounding: surroundingExcerpt(text, d.line, d.endLine),
+        ...(symbol !== "" ? { symbol } : {}),
+        ...(contextText !== "" ? { context: contextText } : {}),
       },
     };
   });
 
   let skippedRechecks = 0;
-  for (const { f, line } of rechecks) {
+  for (const { f, line, content } of rechecks) {
     const text = texts.get(f.path);
     if (!text) {
       skippedRechecks++;
       continue;
     }
+    const symbol = enclosingSymbolExcerpt(text, f.path, line, undefined);
     items.push({
-      recheck: true,
+      recheck: { originalLine: f.line, line, content },
       draft: { id: f._id, path: f.path, line, severity: f.severity, category: f.category, confidence: f.confidence, title: f.title, body: f.body },
-      material: { hunk: hunkExcerpt(diffFiles.get(f.path), line, undefined), surrounding: surroundingExcerpt(text, line, undefined), lookups: "" },
+      material: {
+        hunk: hunkExcerpt(diffFiles.get(f.path), line, undefined, 12),
+        surrounding: surroundingExcerpt(text, line, undefined),
+        ...(symbol !== "" ? { symbol } : {}),
+      },
     });
   }
   const notices = skippedRechecks
     ? [`Kept ${skippedRechecks} previous finding${skippedRechecks === 1 ? "" : "s"} open because the head file was unavailable.`]
     : [];
   if (!items.length) return emptyCritique(0, notices);
-  const outcome: CritiqueOutcome = await runCritique(record.pr, items, {
+
+  const outcome: VerificationOutcome = await runVerification(record.pr, items, {
     complete: completer(ctx, models.critiqueEndpoint, reviewId),
     budget,
     model: models.critique,
     ...(models.critiqueReasoning !== undefined ? { reasoningEffort: models.critiqueReasoning } : {}),
-    ...withBatchSize(runtime.critiqueBatchSize ?? resolveModelProfile(endpointConfig(models.critiqueEndpoint, undefined), models.critique).critiqueBatchSize),
-    // The critique holds one review-lane slot; its batches never run more calls at once than the lane allows.
+    rounds: profile.values["verify.rounds"],
+    lookups: (calls) =>
+      executeLookups(
+        calls,
+        {
+          source: cache,
+          headSha: record.pr.headSha,
+          baseSha: record.pr.baseSha,
+          priorityPaths: record.reviewedPaths,
+          limits: { ...VERIFY_LOOKUP_LIMITS, ...runtime.lookupLimits },
+        },
+        now,
+      ),
+    // The critique holds one review-lane slot; its verifications never run more calls at once than the lane allows.
     concurrency: laneCapacity(models.critiqueEndpoint).review,
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
   });
-
   outcome.notices.push(...notices);
+  const results = new Map(outcome.results.map((r) => [r.findingId, r]));
+
+  // A recheck closes a finding only when the verifier names an added line of this diff as the fix, and the replaced
+  // line still reads as it did when the diff was taken.
   const fixed = rechecks.filter(({ f, line, content }) => {
-    const grade = outcome.grades[f._id];
-    if (!grade || grade.grade !== "dismissed" || !grade.reason || grade.fixedLine !== line) return false;
-    // Unified diffs and fixedLine are one-based. Only normalize CRLF, since indentation can be semantic.
-    const at = line;
-    const code = texts.get(f.path)?.split(/\r?\n/)[at - 1];
-    return content === code;
+    const answer = results.get(f._id)?.fixVerdict;
+    if (answer?.verdict !== "fixed" || !answer.reason) return false;
+    if (!answer.decidingLines.some((l) => isAddedLine(diffFiles, l.path, l.line))) return false;
+    // Unified diffs are one-based. Only normalize CRLF, since indentation can be semantic.
+    return content === texts.get(f.path)?.split(/\r?\n/)[line - 1];
   });
+  const unproven = rechecks.filter(({ f }) => results.get(f._id)?.fixVerdict?.verdict === "fixed" && !fixed.some((x) => x.f._id === f._id)).length;
+  if (unproven) outcome.notices.push(`verifier: ${unproven} claimed fix(es) kept open: no added line of this diff was named as the fix`);
   if (fixed.length) {
     const { owner, name } = context.repo;
     const pr = await github?.getPullRequest(owner, name, context.review.prNumber).catch(() => null);
@@ -1424,59 +1526,94 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     }
   }
 
-  const policy = {
-    minConfidence: profile.values["verify.min_confidence"],
-    highConfidence: profile.values["verify.unverified_min_confidence"],
-    ...runtime.critiquePolicy,
+  const policy: VerificationPolicy = {
+    ...DEFAULT_VERIFICATION_POLICY,
+    inline: profile.values["verify.inline"],
+    likelyMinConfidence: profile.values["verify.min_confidence"],
+    ...runtime.verificationPolicy,
   };
+  const absentClaims = drafts.map(d => missingPaths(d.title + "\n" + d.body));
+  const tree = absentClaims.some(paths => paths.length) ? await withTimeout(cache.getTree(record.pr.headSha), excerptMs) : null;
+  const present = new Set(tree?.ok ? tree.value.files.map(file => file.path) : []);
+  const failed = new Set(outcome.failedIds);
   const decisions = drafts.map((d, index) => {
     const claims = absentClaims[index] ?? [];
     const disproved = claims.some(path => present.has(path));
     const unknown = claims.length > 0 && !disproved && (!tree?.ok || tree.value.truncated);
     if (unknown) {
-      // Leave the draft ungraded. Publication excludes it and reports partial coverage.
-      if (!outcome.ungradedIds.includes(d._id)) outcome.ungradedIds.push(d._id);
-      return { findingId: d._id, deferred: true, grade: undefined, keep: false,
-        explanation: "Incomplete head tree; file absence unverified" };
+      // Leave the draft as a draft. Publication excludes it and reports partial coverage.
+      return { findingId: d._id, deferred: true as const, explanation: "Incomplete head tree; file absence unverified" };
     }
-    const grade = disproved ? "dismissed" as const : outcome.grades[d._id]?.grade;
-    return { findingId: d._id, deferred: false, grade, keep: keepAfterCritique(d.confidence, grade, policy),
-      explanation: disproved ? "The head tree contains the cited file" : undefined };
+    const keeper = duplicateOf.get(d._id);
+    const result = results.get(keeper ?? d._id);
+    const answer = result?.verdict;
+    const rubric = disproved
+      ? { verdict: "refuted" as const, reachable: false, introducedByPr: false, actionable: false }
+      : answer
+        ? { ...answer, decidesInChange: answer.decidingLines.some((l) => isAddedLine(diffFiles, l.path, l.line)) }
+        : null;
+    const decision = decideVerification({ ...d, unanchored: d.gateOutcome === "unanchored" }, rubric, policy);
+    return {
+      findingId: d._id,
+      deferred: false as const,
+      decision,
+      ...(keeper !== undefined ? { duplicateOf: keeper } : {}),
+      explanation: disproved ? "The head tree contains the cited file" : result?.verdict?.reason,
+      verifier: rowVerifier(result, keeper),
+      noVerdict: !disproved && failed.has(keeper ?? d._id),
+    };
   });
-  const decided = decisions.filter(r => !r.deferred);
+  const decided = decisions.filter((r) => !r.deferred);
   const deferred = decisions.length - decided.length;
   if (deferred) outcome.notices.push(`Withheld ${deferred} draft${deferred === 1 ? "" : "s"} because the head tree could not confirm file absence. Run @prunae review to retry.`);
   await ctx.runMutation(internal.reviews.recordCritique, {
     reviewId,
-    results: decided.map((r) => ({ findingId: r.findingId, keep: r.keep, ...(r.grade !== undefined ? { critiqueGrade: r.grade } : {}) })),
+    results: decided.map((r) => ({
+      findingId: r.findingId,
+      keep: r.decision.disposition === "post",
+      critiqueGrade: r.decision.grade,
+      severity: r.decision.severity,
+      ...(r.verifier !== undefined ? { verifier: r.verifier } : {}),
+    })),
   });
 
   try {
     await putJson(bucket, `${traceBase(org, reviewId)}/critique.json`, {
-      version: 1,
+      version: 2,
       reviewId,
       policy,
-      decisions: decisions.map((r) => ({ ...r, reason: r.explanation ?? outcome.grades[r.findingId]?.reason })),
-      outcome,
+      rounds: profile.values["verify.rounds"],
+      decisions: decisions.map((r) => (r.deferred ? r : { ...r, reason: r.explanation })),
+      outcome: { verifications: outcome.results, ungradedIds: [...decided.filter((r) => r.noVerdict).map((r) => r.findingId), ...decisions.filter((r) => r.deferred).map((r) => r.findingId)], notices: outcome.notices, durationMs: outcome.durationMs },
     });
   } catch (error) {
     outcome.notices.push(`critique trace not archived: ${describe(error)}`);
   }
 
-  // Single-finding retries are part of their batch's story, not batches of their own.
-  const status = (s: string) => outcome.batches.filter((b) => b.retryOf === undefined && b.status === s).length;
-  const forHuman = needsHumanLook(drafts, new Set(outcome.ungradedIds));
+  const draftOf = (id: Id<"findings">) => byId.get(id) as Doc<"findings">;
+  const forHuman: NeedsHumanLook[] = decided
+    .filter((r) => r.decision.disposition === "human_look" && (r.decision.severity === "critical" || r.decision.severity === "high"))
+    .slice(0, MAX_SUMMARY_LISTED)
+    .map((r) => summaryRow(draftOf(r.findingId), r.decision.severity) as NeedsHumanLook);
+  const preExisting = decided
+    .filter((r) => r.decision.disposition === "pre_existing" && r.duplicateOf === undefined)
+    .slice(0, MAX_SUMMARY_LISTED)
+    .map((r) => summaryRow(draftOf(r.findingId), r.decision.severity));
+  const findingTasks = outcome.results.filter((r) => r.kind === "finding");
+  const noVerdict = decided.filter((r) => r.noVerdict).length;
   return {
     ...(forHuman.length > 0 ? { needsHumanLook: forHuman } : {}),
+    ...(preExisting.length > 0 ? { preExisting } : {}),
     drafts: drafts.length,
-    graded: decisions.filter(r => r.grade !== undefined).length,
-    dismissed: decisions.filter((r) => r.grade === "dismissed").length,
-    filtered: decided.filter((r) => !r.keep && r.grade !== "dismissed").length,
-    kept: decisions.filter((r) => r.keep).length,
-    ungraded: outcome.ungradedIds.length,
-    batches: outcome.batches.filter((b) => b.retryOf === undefined).length,
-    timedOutBatches: status("timed_out") + status("skipped"),
-    failedBatches: status("failed") + status("unparseable"),
+    graded: decided.filter((r) => !r.noVerdict).length,
+    confirmed: decided.filter((r) => r.decision.why === "confirmed" || r.decision.why === "pre_existing").length,
+    dismissed: decided.filter((r) => r.decision.grade === "dismissed").length,
+    filtered: decided.filter((r) => r.decision.disposition !== "post" && r.decision.grade !== "dismissed").length,
+    kept: decided.filter((r) => r.decision.disposition === "post").length,
+    ungraded: noVerdict + deferred,
+    batches: findingTasks.length,
+    timedOutBatches: findingTasks.filter((r) => r.status === "skipped" || r.code === "timeout" || r.code === "budget").length,
+    failedBatches: findingTasks.filter((r) => r.status === "failed" && r.code !== "timeout" && r.code !== "budget").length,
     notices: outcome.notices,
   };
 }
@@ -1494,7 +1631,7 @@ export const critique = internalAction({
       } catch {
         // keep 0
       }
-      return emptyCritique(drafts, [`self-critique did not run: ${describe(error)}`]);
+      return emptyCritique(drafts, [`verifier did not run: ${describe(error)}`]);
     }
   },
 });
@@ -1615,6 +1752,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     files,
     priorOpen,
     ...(critiqued.needsHumanLook?.length ? { needsHumanLook: critiqued.needsHumanLook } : {}),
+    ...(critiqued.preExisting?.length ? { preExisting: critiqued.preExisting } : {}),
     ...(blastRadius !== "" ? { blastRadius } : {}),
     ...(prepared?.incremental ? { incremental: prepared.incremental } : {}),
     filesChanged: review.filesChanged,
@@ -1634,7 +1772,12 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
         ? ["Policy changes apply after merge. This review uses instructions from the PR base."] : []),
       ...diagnosticNotes(trace?.diagnostics ?? null, {
       critiqueNotices: critiqued.notices,
-      critique: { graded: critiqued.graded, dismissed: critiqued.dismissed, filtered: critiqued.filtered },
+      critique: {
+        graded: critiqued.graded,
+        dismissed: critiqued.dismissed,
+        filtered: critiqued.filtered,
+        ...(critiqued.confirmed !== undefined ? { confirmed: critiqued.confirmed } : {}),
+      },
     })],
     maxInlineComments: runtime.maxInlineComments ?? profile.values["comments.max_inline"],
     minInlineSeverity: profile.values["comments.min_severity"],
@@ -1828,7 +1971,7 @@ async function afterReviewing(
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    critiqued = emptyCritique(reviewed.findingsDrafted, [`self-critique step failed: ${message}`.slice(0, 500)]);
+    critiqued = emptyCritique(reviewed.findingsDrafted, [`verifier step failed: ${message}`.slice(0, 500)]);
   }
 
   await step.runMutation(internal.reviews.markStatus, { reviewId, status: "publishing" });

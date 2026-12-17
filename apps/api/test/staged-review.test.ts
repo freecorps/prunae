@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../src/review/budget.ts";
-import { CRITIQUE_SYSTEM_PROMPT } from "../src/review/critique.ts";
+import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT } from "../src/review/critique.ts";
 import { DEGRADED_SYSTEM_PROMPT, PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
 import { parseSubmitReview } from "../src/review/tools.ts";
@@ -295,11 +295,10 @@ function submit(findings: unknown[], summary = "ok"): Response {
   return toolCalls([{ name: "submit_review", args: { findings, summary } }]);
 }
 
-/** Self-critique answer: every finding id in the batch gets `grade`. */
-function gradeAll(call: LlmCall, grade = "proven"): Response {
-  const user = call.messages.find((m) => m.role === "user")?.content ?? "";
-  const ids = [...user.matchAll(/<finding id="(F\d+)">/g)].map((m) => m[1]);
-  return toolCalls([{ name: "submit_grades", args: { grades: ids.map((id) => ({ id, grade, reason: "line 5 shows it" })) } }]);
+/** Verifier answer for the one finding of the call: confirmed unless `extra` says otherwise. */
+function gradeAll(_call: LlmCall, extra: Record<string, unknown> = {}): Response {
+  const args = { verdict: "confirmed", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: ["src/billing/invoice.ts:5"], reason: "line 5 shows it", ...extra };
+  return toolCalls([{ name: "submit_verdict", args }]);
 }
 
 /** Never answers; rejects when the client aborts (deadline or lost hedge). */
@@ -324,7 +323,7 @@ function classify(body: any): Omit<LlmCall, "nth"> {
           ? "system"
           : system === SECURITY_PASS_PROMPT
             ? "security"
-            : system === CRITIQUE_SYSTEM_PROMPT
+            : system === VERIFY_SYSTEM_PROMPT || system === RECHECK_SYSTEM_PROMPT
               ? "critique"
               : (() => {
                 throw new Error(`unknown prompt: ${system.slice(0, 60)}`);
@@ -461,7 +460,7 @@ describe("staged review workflow", () => {
       githubCheckRunId: 9001,
       githubReviewId: 777,
       findingsPosted: 1,
-      // Review part + one self-critique call.
+      // Review part + one verifier call.
       totalInputTokens: 2000,
       totalCachedTokens: 800,
       totalOutputTokens: 400,
@@ -492,7 +491,7 @@ describe("staged review workflow", () => {
     });
 
     // Turn 1: all lookup tools plus submit_review; hedged once. No whole-PR or security pass for 1 part. DeepSeek's
-    // profile runs open-ended review turns without thinking (it never converges there); self-critique still thinks.
+    // profile runs open-ended review turns without thinking (it never converges there); the verifier still thinks.
     const turn1 = llm.of("turn1", "billing");
     expect(turn1).toHaveLength(2);
     expect(turn1[0]).toMatchObject({ reasoningEffort: "none", tools: ["read_file", "search_files", "find_usages", "submit_review"] });
@@ -530,7 +529,8 @@ describe("staged review workflow", () => {
     expect(trace.parts[0].outcome).toMatchObject({ path: "one_turn", status: "completed" });
     expect(trace.parts[0].outcome.calls[0].deadlineMs).toBeGreaterThan(180_000);
     const critique = JSON.parse(await r2Text(`traces/staged-one-turn/${reviewId}/critique.json`));
-    expect(critique.outcome.batches[0].call.deadlineMs).toBe(120_000);
+    expect(critique.outcome.verifications[0].calls[0].deadlineMs).toBe(90_000);
+    expect(findings[0].verifier).toMatchObject({ verdict: "confirmed", reachable: true, introducedByPr: true, actionable: true, decidingLines: ["src/billing/invoice.ts:5"], calls: 1, lookups: 0 });
     expect(trace.parts[0].outcome.calls[0]).toMatchObject({ label: "part-0/turn1", ok: true, hedged: true, attempts: 2 });
 
     // One ledger row per call: the hedge's losing stream is not billed twice.
@@ -552,8 +552,8 @@ describe("staged review workflow", () => {
       diff: INVOICE_DIFF + ROUTES_DIFF + LOCK_DIFF,
       // Parts deadline at 3.5 s, self-critique until 9 s.
       timeBudgetSeconds: 10,
-      // Opted in to thinking on open-ended turns (off by default for DeepSeek) and to multi-draft critique batches.
-      runtime: { chunk: twoPartChunk, openEndedThinking: true, critiqueBatchSize: 6, budget: { partsShare: 0.35, hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 0.5 } },
+      // Opted in to thinking on open-ended turns (off by default for DeepSeek).
+      runtime: { chunk: twoPartChunk, openEndedThinking: true, budget: { partsShare: 0.35, hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 0.5 } },
       script: (call, signal) => {
         switch (call.kind) {
           case "critique":
@@ -647,8 +647,9 @@ describe("staged review workflow", () => {
 
     const usage = await ok("query", "usage:byReview", { reviewId }, shard);
     const stages = Object.fromEntries(usage.stages.map((s: any) => [s.stage, s.calls]));
-    expect(stages).toEqual({ review_part: 3, system_pass: 1, critique: 1 });
-    expect(review.totalInputTokens).toBe(5000);
+    // One verifier call per finding.
+    expect(stages).toEqual({ review_part: 3, system_pass: 1, critique: 2 });
+    expect(review.totalInputTokens).toBe(6000);
   });
 
   it("runs every LLM stage as a review-lane item of components.llmPool: lane cap, chat headroom and priority apply", async () => {
@@ -735,7 +736,7 @@ describe("staged review workflow", () => {
       timeBudgetSeconds: 10,
       runtime: { chunk: twoPartChunk, budget: { partsShare: 0.35, hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 1 } },
       script: (call, signal) => {
-        if (call.kind === "critique") return gradeAll(call, "likely");
+        if (call.kind === "critique") return gradeAll(call, { corrected_severity: "medium" });
         if (call.kind === "system" || call.kind === "security") return submit([]);
         if (call.part === "billing") {
           if (call.kind === "turn1") return hang(signal); // runs into its deadline
@@ -778,8 +779,8 @@ describe("staged review workflow", () => {
 
     // The degraded finding was normalized (severity synonym, percent confidence) and saved as a draft.
     expect(findings).toHaveLength(1);
-    // Self-critique graded it likely: posted, but the review stays partial (a file went unread), never approve.
-    expect(findings[0]).toMatchObject({ path: "src/billing/invoice.ts", severity: "medium", confidence: 0.85, status: "posted", critiqueGrade: "likely" });
+    // Confirmed at a corrected (lower) severity: posted, but the review stays partial (a file went unread), never approve.
+    expect(findings[0]).toMatchObject({ path: "src/billing/invoice.ts", severity: "medium", confidence: 0.85, status: "posted", critiqueGrade: "proven" });
 
     const trace = JSON.parse(await r2Text(review.r2TraceKey));
     expect(trace.diagnostics.parts).toMatchObject({ total: 2, degraded: 1, failed: 1 });

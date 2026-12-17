@@ -272,6 +272,25 @@ describe("Markdown formatting", () => {
     expect(text).toContain("- security_pass left out: timeout");
   });
 
+  it("lists pre-existing issues and drafts for a human without counting them", () => {
+    const text = formatReviewSummary({
+      verdict: computeVerdict({ findings: [], filesSkipped: 0 }),
+      filesChanged: 1,
+      filesReviewed: 1,
+      filesSkipped: 0,
+      inlineCount: 0,
+      needsHumanLook: [{ severity: "high", path: "src/a.ts", line: 4, title: "Token may leak into logs" }],
+      preExisting: [{ severity: "medium", path: "src/b.ts", line: 9, title: "Retry loop never backs off" }],
+    });
+    expect(text).toContain("**Findings:** none");
+    expect(text).toContain(
+      "### Needs a human look\n\nThe verifier could not confirm or refute these drafts, so they are not posted as comments. Please check them by hand.\n\n- **🔴 High** `src/a.ts:4` — Token may leak into logs",
+    );
+    expect(text).toContain(
+      "### Pre-existing issues\n\nConfirmed in code this pull request did not introduce. Not counted in the verdict.\n\n- **🟠 Medium** `src/b.ts:9` — Retry loop never backs off",
+    );
+  });
+
   it("keeps a clean summary short", () => {
     const text = formatReviewSummary({ verdict: computeVerdict({ findings: [], filesSkipped: 0 }), filesChanged: 2, filesReviewed: 2, filesSkipped: 0, inlineCount: 0 });
     expect(text).toBe("## Prunae review: No issues found\n\n**Coverage:** 2/2 files reviewed\n**Findings:** none");

@@ -83,7 +83,7 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
       ))}
       {dropped > 0 ? (
         <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
-          {dropped} {dropped === 1 ? "draft" : "drafts"} dropped in self-critique
+          {dropped} {dropped === 1 ? "draft" : "drafts"} dropped by the verifier
         </p>
       ) : null}
     </div>

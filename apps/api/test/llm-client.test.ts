@@ -823,7 +823,7 @@ describe("DeepSeek failure shapes", () => {
     expect(openEndedReasoning(OPENDESIGN, "deepseek-v4.1-flash-eco", undefined)).toBe("none");
     expect(openEndedReasoning(OPENDESIGN, "deepseek-v4.1-flash", "medium", true)).toBe("medium");
     expect(openEndedReasoning({ provider: "openai" }, "gpt-5.2", "medium")).toBe("medium");
-    expect(resolveModelProfile(OPENDESIGN, "deepseek-v4.1-flash")).toMatchObject({ critiqueBatchSize: 1, openEndedThinking: false, creditMultiplier: 0.5 });
+    expect(resolveModelProfile(OPENDESIGN, "deepseek-v4.1-flash")).toMatchObject({ openEndedThinking: false, creditMultiplier: 0.5 });
   });
 
   it("reads reasoning that hit the cap (finish_reason length) as a length miss and never repairs it", async () => {

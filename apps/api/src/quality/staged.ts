@@ -1,6 +1,6 @@
-import { chunkDiffFiles, DEFAULT_GATE_SETTINGS, diffFilePath, filterDiffFiles, formatGateSummary, parseUnifiedDiff, renderReviewPart, runEvidenceGates, type AbsenceClaim, type GateDraft } from "@freecorps/prunae-core";
+import { chunkDiffFiles, decideVerification, DEFAULT_GATE_SETTINGS, diffFilePath, filterDiffFiles, formatGateSummary, parseUnifiedDiff, renderReviewPart, runEvidenceGates, type AbsenceClaim, type GateDraft } from "@freecorps/prunae-core";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../review/budget.ts";
-import { hunkExcerpt, keepAfterCritique, lookupResultsFromCalls, runCritique, surroundingExcerpt, type CritiqueItem } from "../review/critique.ts";
+import { enclosingSymbolExcerpt, hunkExcerpt, isAddedLine, runVerification, surroundingExcerpt, VERIFY_LOOKUP_LIMITS, type VerifyItem } from "../review/critique.ts";
 import { missingPaths } from "../review/focus.ts";
 import { executeLookups, type LookupSource } from "../review/lookups.ts";
 import { buildPrMap, buildSecurityDigest } from "../review/prompts.ts";
@@ -37,10 +37,9 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
   const now = runtime.now ?? Date.now;
   const budget = new BudgetTracker(planReviewBudget(now(), resolveBudgetSettings(runtime.budget)), now);
   const deps = { complete, budget, models: { review: config.model, degraded: config.model }, reasoningEffort: config.reasoning };
-  const drafts: { draft: DraftFinding & { id: string }; lookups: ReturnType<typeof lookupResultsFromCalls> }[] = [];
+  const drafts: { draft: DraftFinding & { id: string } }[] = [];
   const collect = (outcome: PartOutcome | SidePassOutcome) => {
-    const lookups = lookupResultsFromCalls(outcome.calls);
-    for (const d of outcome.findings) drafts.push({ draft: { ...d, id: String(drafts.length) }, lookups });
+    for (const d of outcome.findings) drafts.push({ draft: { ...d, id: String(drafts.length) } });
   };
   notes.push(`head=${pr.headSha} parts=${parts.length} context=archived subset`, ...fixture.notes);
   for (const part of parts) {
@@ -90,7 +89,7 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
     absence: { tree: fixture.files.map(f => f.path), read: async path => snapshot.get(path) ?? null, priorityPaths },
     extraClaims: (d): AbsenceClaim[] => missingPaths(`${d.title}\n${d.body}`).map(name => ({ kind: "path", name })),
   });
-  const items: CritiqueItem[] = [];
+  const items: VerifyItem[] = [];
   for (const result of gated.results) {
     const entry = drafts[Number(result.id)];
     if (!entry) continue;
@@ -100,27 +99,44 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
       continue;
     }
     const { endLine: _old, ...rest } = d;
-    const draft = { ...rest, line: result.line, ...(result.endLine !== undefined ? { endLine: result.endLine } : {}) };
+    const draft = { ...rest, line: result.line, ...(result.endLine !== undefined ? { endLine: result.endLine } : {}), ...(result.outcome === "unanchored" ? { unanchored: true } : {}) };
+    const text = snapshot.get(draft.path) ?? null;
+    const symbol = enclosingSymbolExcerpt(text, draft.path, draft.line, draft.endLine);
     items.push({
       draft,
       material: {
-        hunk: hunkExcerpt(byPath.get(draft.path), draft.line, draft.endLine),
-        surrounding: surroundingExcerpt(snapshot.get(draft.path) ?? null, draft.line, draft.endLine),
-        lookups: entry.lookups,
+        hunk: hunkExcerpt(byPath.get(draft.path), draft.line, draft.endLine, 12),
+        surrounding: surroundingExcerpt(text, draft.line, draft.endLine),
+        ...(symbol !== "" ? { symbol } : {}),
       },
     });
   }
   notes.push(formatGateSummary(gated.summary));
-  // `critiqueReasoning` covers only the critique (verification) stage; parts and side passes keep `reasoning`.
-  const critique = await runCritique(pr, items, { complete, budget, model: config.model, reasoningEffort: config.critiqueReasoning ?? config.reasoning, concurrency: 1 });
-  if (critique.ungradedIds.length) throw new Error("Incomplete replay at critique");
+  // The production verifier: one fresh investigation per draft, with lookups over the archived snapshot.
+  // `critiqueReasoning` covers only the verification stage; parts and side passes keep `reasoning`.
+  const verified = await runVerification(pr, items, {
+    complete, budget, model: config.model, reasoningEffort: config.critiqueReasoning ?? config.reasoning, concurrency: 1,
+    lookups: calls => executeLookups(calls, { source, headSha: pr.headSha, priorityPaths, limits: VERIFY_LOOKUP_LIMITS }),
+  });
+  // As in production, a draft no verifier call answered is withheld (never inline), not a failed replay. The note keeps
+  // the count visible.
+  if (verified.failedIds.length) notes.push(`verifier: ${verified.failedIds.length} draft(s) without a verdict`);
   const findings: PublishFinding[] = [];
-  for (const { draft } of items) {
-    const grade = critique.grades[draft.id]?.grade;
-    if (!keepAfterCritique(draft.confidence, grade) || missingPaths(draft.title + " " + draft.body).length) continue;
-    const cap = grade !== "proven" && (draft.severity === "high" || draft.severity === "critical");
-    findings.push({ ...draft, ...(grade ? { critiqueGrade: grade } : {}), severity: cap ? "medium" : draft.severity });
-  }
+  const resultOf = new Map(verified.results.map(r => [r.findingId, r]));
+  items.forEach(({ draft }) => {
+    const result = resultOf.get(draft.id);
+    const answer = result?.verdict;
+    const decision = decideVerification(draft, answer ? { ...answer, decidesInChange: answer.decidingLines.some(l => isAddedLine(byPath, l.path, l.line)) } : null);
+    // One line per draft, so a run can be read against its labels (where the verifier agreed and where it did not).
+    notes.push(JSON.stringify({
+      draft: { path: draft.path, line: draft.line, ...(draft.unanchored ? { unanchored: true } : {}), severity: draft.severity, category: draft.category, confidence: draft.confidence, title: draft.title.slice(0, 160) },
+      verdict: result?.verdict ? { v: result.verdict.verdict, r: result.verdict.reachable, i: result.verdict.introducedByPr, a: result.verdict.actionable, reason: result.verdict.reason.slice(0, 300) } : { status: result?.status ?? "missing", code: result?.code },
+      rounds: result?.lookupRounds ?? 0,
+      disposition: decision.disposition,
+    }));
+    if (decision.disposition !== "post" || missingPaths(draft.title + " " + draft.body).length) return;
+    findings.push({ ...draft, critiqueGrade: decision.grade, severity: decision.severity });
+  });
   const plan = planPublication({ files, findings, filesChanged: files.length, filesReviewed: kept.length, filesSkipped: 0, filesExcluded: skipped.length, skippedFiles: [] });
   const posted = new Set(plan.updates.filter(u => u.status === "posted").map(u => u.findingId));
   notes.push(JSON.stringify({ detected: drafts.length, gated: drafts.length - items.length, withheld: items.length - findings.length, ...plan.counts }));

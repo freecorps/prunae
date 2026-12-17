@@ -63,9 +63,22 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
   ├──► evidence gates (deterministic, no LLM; ember/gates.ts)
   │      thread sync → quote re-anchor → unchanged code → hedging → rejected memory → absence claims
   │
-  ├──► [after parts complete, parallel batches sharing one deadline]
-  │      └── self-critique batches (grade each draft finding: proven | likely | unverified | dismissed)
-  │            a batch that fails, times out or answers unparseably is retried one draft at a time
+  ├──► [after parts complete: dedupe drafts, then one verifier task per draft, parallel up to the lane's slots,
+  │      sharing one deadline]
+  │      ├── verify draft 1..M (fresh context each: claim + quote, numbered diff hunk, ±40 head lines,
+  │      │     enclosing symbol, context-pack excerpt; closed question: real, reachable, introduced by this PR,
+  │      │     actionable?)
+  │      │     round 1..verify.rounds: lookup tools (read_file head/base, search_files, find_usages) or submit_verdict
+  │      │     final round: submit_verdict only → verdict + rubric + deciding_lines (+ corrected_severity)
+  │      │     failed / timed out / unparseable → 1 non-thinking retry with the lookups gathered so far
+  │      ├── recheck earlier finding 1..K (same loop; "does the new code fix the reported failure?")
+  │      └── core decideVerification (pure, thresholds as data):
+  │            confirmed + reachable + actionable + introduced ─► post inline        (grade proven)
+  │            confirmed + reachable + actionable, pre-existing ─► summary list     (grade proven, not counted)
+  │            refuted, or confirmed but unreachable / not actionable ─► drop      (grade dismissed)
+  │            undetermined or no answer ─► never inline; high/critical ─► "Needs a human look"
+  │                                                                     (grade likely | unverified)
+  │            severity: downgrade only; critical needs a confirmed security / data-loss finding
   │
   └──► publish (dedupe, group repeated findings, compute verdict, post GitHub review + check-run, write trace to R2)
 ```
@@ -75,10 +88,11 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
   allows it; see `docs/CONFIG.md`) sets the budget. The default is 300 seconds per stage.
 - Each part, side pass and critique stage starts its clock on admission to the review lane. All model work shares
   a cutoff of the repository budget plus ten minutes from enqueue. Preparation, queue delays and preceding stages
-  count against that grace period. Turns, retries and critique batches never restart the stage clock.
+  count against that grace period. Turns, retries and verifier calls never restart the stage clock.
 - Parts and side passes get 90% of the stage budget. Each part reserves 30 seconds for fallback, leaving up to
   four minutes of analysis by default. A thinking turn or side pass gets at most five minutes. Fallback calls
-  and critique batches get at most two minutes each. A non-thinking stream idle for 25 seconds is aborted; a
+  get at most two minutes each. A verifier turn gets at most 90 seconds with thinking and 45 without, and each
+  verifier task keeps up to 15 seconds (at most half of what is left) for its non-thinking retry. A non-thinking stream idle for 25 seconds is aborted; a
   thinking stream gets 90 seconds, because some gateways forward no reasoning deltas.
 - Side passes keep the same fallback reserve as a thinking turn, so a failed side pass can still run its fast
   non-thinking pass before the parts deadline.
@@ -89,7 +103,7 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
   `partial`.
 
 ### Structured Output Contract
-Every stage that expects a tool call (parts, side passes, self-critique, checks, chat verification) reads the
+Every stage that expects a tool call (parts, side passes, the verifier, checks, chat verification) reads the
 completion through `src/llm/structured.ts`. Providers that ignore `tool_choice`, stream calls as text, or spend
 the output cap on reasoning can't turn a failed answer into "nothing to report":
 - **Accepted answers**, most trusted first: a proper tool call; DSML or DeepSeek-native tool markup in the text;
@@ -107,13 +121,18 @@ the output cap on reasoning can't turn a failed answer into "nothing to report":
   call's `max_tokens` where reasoning counts against it. `maxOutputTokens` clamps the result.
   `openEndedThinking: false` runs parts and side passes without thinking. DeepSeek reasons until any cap on
   open-ended review prompts. The `openEndedThinking` runtime flag opts back in. Closed questions keep their
-  configured reasoning: self-critique, verification and checks. `critiqueBatchSize` sets the drafts per critique
-  call when the deployment sets none.
-- **Self-critique retries.** A batch with no grade is retried one draft at a time while the critique deadline
-  allows. A retry runs without thinking when the batch ran out of tokens or time, or was already a single draft.
-  Serious drafts that still have no grade are withheld from inline comments. These are high or critical drafts
-  with confidence of at least 0.7. They are listed under "Needs a human look" in the summary, and the review never
-  approves.
+  configured reasoning: the per-finding verifier, chat verification and checks.
+- **Verifier answers.** Each draft gets its own verifier task (`src/review/critique.ts`). `submit_verdict` is parsed
+  strictly: `confirmed` needs all three rubric booleans and at least one `deciding_lines` entry, or it is read as
+  `undetermined`. A turn that answers prose gets one repair call; a call that fails, times out, ends at `length`
+  or stays unparseable is retried once without thinking, with the lookup results gathered so far inlined. A draft
+  that still has no answer is never posted inline: high or critical drafts with confidence of at least 0.7 are
+  listed under "Needs a human look", and a review with drafts left without any answer never approves. Each
+  answer (verdict, rubric, deciding lines, calls, lookups) is stored on the finding row (`findings.verifier`) and in
+  `critique.json` in R2.
+- **Rechecks.** An earlier finding whose line changed is rechecked by the same investigator with the question
+  "does the new code fix the reported failure?" (`submit_fix_verdict`). It is resolved only when the answer is
+  `fixed`, gives a reason and names a deciding line that is an added line of this diff.
 - **Diagnostics.** Fallback reasons are counted per stage (`3 degraded (2 length, 1 no tool call)`). The counts go
   to the review body's diagnostics and to `trace.json` (`diagnostics.fallbacks`).
 - **Summary coherence.** Part summaries describe what the change does and where its risk lies. Sentences that
@@ -124,15 +143,16 @@ the output cap on reasoning can't turn a failed answer into "nothing to report":
   Markup quoted in code is kept.
 
 ### Evidence Gates
-Between drafting and self-critique, every draft passes deterministic gates (`@freecorps/prunae-core`
+Between drafting and the verifier, every draft passes deterministic gates (`@freecorps/prunae-core`
 `runEvidenceGates`, wired in `ember/gates.ts`). A gate only removes a draft on positive evidence; missing inputs keep it.
 Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDetail`) and in
-`traces/<org>/<reviewId>/gates.json`; dropped drafts become `dismissed` and never reach critique.
+`traces/<org>/<reviewId>/gates.json`; dropped drafts become `dismissed` and never reach the verifier.
 - **Quote** (`gates.quote`). `submit_review` requires a verbatim `quote` of the head-side code. Matching tolerates
   indentation, whitespace runs, CRLF, copied diff markers and line-number gutters, a line cut short with `…`, and a
   `…` line standing for skipped lines. Found: `line`/`endLine` move to the occurrence nearest the model's line
-  (`reanchored`). Found nowhere: `quote_not_found`. No quote (older drafts): kept, `unanchored`, so verification can be
-  stricter.
+  (`reanchored`). Found nowhere: `quote_not_found`. No quote (older drafts): kept, `unanchored`. The verifier is told the
+  location is unverified, and an unanchored draft is posted only when it is confirmed with a deciding line on an
+  added line of the diff; otherwise it is held back like an undetermined draft (`why: unanchored`).
 - **Change.** A quoted range with no added line or deletion point within three lines is `unchanged_code`, except for
   security findings.
 - **Hedging** (`gates.hedging`). A phrase table (`HEDGING_PHRASES`, English and Portuguese) marks requests,
@@ -153,13 +173,14 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again.
 
 The review diagnostics carry one line of counts per reason. The gate step never fails a review: on an error or after
-30 seconds, the remaining drafts go to critique untouched and a notice says why.
+30 seconds, the remaining drafts go to the verifier untouched and a notice says why.
 
 ### Incremental Scope
 A follow-up round reviews only the commits since the last reviewed head when that head is an ancestor of the new
 one. It reviews the full PR diff when the previous round was incomplete and records why
 (`incrementalFallback: "prior_incomplete"` plus a detail). A round is incomplete when its verdict was `partial`,
-parts degraded or failed, critique batches ended without grades, drafts were withheld, or its trace is missing.
+parts degraded or failed, drafts were left without a verifier answer, drafts were withheld, or its trace is
+missing.
 
 ---
 
@@ -170,7 +191,7 @@ Every outbound LLM call enters `components.llmPool` (`@freecorps/ember-workpool`
   override.
 - **Priority lanes:**
   - Priority `10`: `@prunae` chat & inline thread replies (uses reserved `headroomSlots`, default 2).
-  - Priority `5`: Staged review parts & self-critique.
+  - Priority `5`: Staged review parts & the per-finding verifier.
   - Priority `1`: Background indexing, walkthroughs, rule extraction, backtests.
 - **Refusal handling:** `400 tier_limit_exceeded` or `429` releases the slot immediately, applies adaptive backoff, and
   retries without counting as a schema/format failure.
@@ -183,7 +204,7 @@ Every outbound LLM call enters `components.llmPool` (`@freecorps/ember-workpool`
 
 Because `workerd` does not run native C extensions or subprocesses, Prunae builds high-signal context purely in JS/TS:
 1. **GitHub API + R2 snapshot cache:** Fetches touched head/base files and repo tree once per `(repo, headSha)` and
-   caches files in R2 so lookups across parts and critique batches never repeat GitHub calls.
+   caches files in R2 so lookups across parts and verifier tasks never repeat GitHub calls.
 2. **Enclosing scope & symbol extraction:**
    - Pure-TS, zero-dependency lexer + structural brace/indentation extractors in `packages/core/src/symbols.ts`
      supporting TypeScript/JavaScript/TSX, Python, Go, Rust, and Java (keeps the Cloudflare Worker bundle tiny while

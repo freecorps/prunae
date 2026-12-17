@@ -8,12 +8,11 @@
  * `globalThis` under a registry symbol, so it is shared by every module instance in the isolate (the test runner and
  * the Worker's Durable Objects run in the same isolate under `@cloudflare/vitest-plugin`).
  */
-import type { ChunkOptions, FilterOptions } from "@freecorps/prunae-core";
+import type { ChunkOptions, FilterOptions, VerificationPolicy } from "@freecorps/prunae-core";
 import type { SnapshotSource } from "../context/snapshotCache.ts";
 import type { GitHubClient } from "../github/client.ts";
 import type { FetchLike } from "../llm/client.ts";
 import type { BudgetSettings } from "./budget.ts";
-import type { CritiquePolicy } from "./critique.ts";
 import type { LookupLimits } from "./lookups.ts";
 
 /**
@@ -85,10 +84,8 @@ export interface ReviewRuntime {
    * (`openEndedThinking: false`, e.g. DeepSeek).
    */
   openEndedThinking?: boolean;
-  /** Drafts graded per self-critique call (default: the critique model's profile, else 6). */
-  critiqueBatchSize?: number;
-  /** Confidence floors of the self-critique filter. */
-  critiquePolicy?: Partial<CritiquePolicy>;
+  /** Overrides of the verification policy (thresholds and severity ceilings; the profile sets `inline` and the likely floor). */
+  verificationPolicy?: Partial<VerificationPolicy>;
   /** Inline comments per review before the rest move to the summary (default 15). */
   maxInlineComments?: number;
   /** Learned rules ranked into each part's Context Pack (default 8). */

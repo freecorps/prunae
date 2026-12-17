@@ -79,8 +79,9 @@ describe("presets", () => {
       "comments.max_inline": 15,
       "comments.min_severity": "medium",
       "comments.nits": "summary",
+      "verify.rounds": 2,
+      "verify.inline": "confirmed_only",
       "verify.min_confidence": 0.5,
-      "verify.unverified_min_confidence": 0.85,
       "passes.system": true,
       "passes.security": true,
       incremental: true,
@@ -215,6 +216,33 @@ describe(".prunae.yaml review section", () => {
       ".prunae.yaml review.models.review.model: models.review.model is already set by review.models.review; the first value is used",
       ".prunae.yaml review.endpoint: unknown setting; ignored",
       ".prunae.yaml review.comments.max_inline expected an integer from 0 to 50; using the lower layer",
+    ]);
+  });
+
+  it("drops the retired verify.unverified_min_confidence with a pointer to verify.inline", () => {
+    const { layer, warnings } = fileLayerFromYaml({
+      verify: { unverified_min_confidence: 0.9, rounds: 3, inline: "confirmed_and_likely" },
+    });
+    expect(layer).toEqual({ "verify.rounds": 3, "verify.inline": "confirmed_and_likely" });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^\.prunae\.yaml review\.verify\.unverified_min_confidence: retired: .*verify\.inline; ignored$/);
+    // Stored org/repo layers written before the verifier keep loading, silently without the retired key.
+    expect(sanitizeLayer({ "verify.unverified_min_confidence": 0.85, "verify.rounds": 1 }, "t")).toEqual({
+      layer: { "verify.rounds": 1 },
+      warnings: [],
+    });
+    expect(fileLayerFromYaml({ constructor: 1, toString: "x" }).warnings).toEqual([
+      ".prunae.yaml review.constructor: unknown setting; ignored",
+      ".prunae.yaml review.toString: unknown setting; ignored",
+    ]);
+    expect(sanitizeLayer({ constructor: 1 }, "t").warnings).toEqual(['t: unknown setting "constructor"']);
+    // A dashboard edit that still sends the retired key is rejected with the reason.
+    expect(validateLayerInput({ "verify.unverified_min_confidence": 0.9, "verify.rounds": 1 })).toEqual({
+      layer: { "verify.rounds": 1 },
+      errors: [expect.stringMatching(/^verify\.unverified_min_confidence: retired: .*verify\.inline$/)],
+    });
+    expect(fileLayerFromYaml({ verify: { rounds: 5 } }).warnings).toEqual([
+      ".prunae.yaml review.verify.rounds expected an integer from 0 to 4; using the lower layer",
     ]);
   });
 
@@ -416,6 +444,13 @@ describe("presentation", () => {
     ).toBe("profile: quiet (.prunae.yaml) · max 5 inline · floor high · nits off · security pass off · incremental off · 1 ignored glob");
   });
 
+  it("mentions verifier settings only when they differ from the defaults", () => {
+    expect(formatProfileLine(resolveReviewProfile({ repo: { level: "thorough", "verify.rounds": 0 } }))).toContain(
+      "likely findings inline · 0 verifier lookup rounds",
+    );
+    expect(formatProfileLine(resolveReviewProfile({ repo: { "verify.rounds": 1 } }))).toContain("1 verifier lookup round");
+  });
+
   it("formats values for display", () => {
     expect(formatSettingValue("passes.system", false)).toBe("off");
     expect(formatSettingValue("budget.time_seconds", 300)).toBe("300 s");
@@ -441,8 +476,9 @@ describe("presentation", () => {
         "    min_severity: medium",
         '    nits: "off"',
         "  verify:",
+        "    rounds: 2",
+        "    inline: confirmed_only",
         "    min_confidence: 0.5",
-        "    unverified_min_confidence: 0.85",
         "  gates:",
         "    quote: required",
         "    hedging: true",

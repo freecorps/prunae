@@ -82,7 +82,7 @@ written to results, caches or logs.
 | `PRUNAE_EVAL_BASE_URL` | preset URL | e.g. `https://amr-link.open-design.ai/v1` |
 | `PRUNAE_EVAL_MODEL` | `deepseek-v4.1-flash` | model for every pipeline stage |
 | `PRUNAE_EVAL_REVIEW_REASONING` | `none` | review turns and side passes (`none`/`low`/`medium`/`high`) |
-| `PRUNAE_EVAL_VERIFY_REASONING` | `high` | self-critique (verification) |
+| `PRUNAE_EVAL_VERIFY_REASONING` | `high` | the per-finding verifier |
 | `PRUNAE_EVAL_JUDGE_MODEL` | the model | same-defect judge (always non-thinking) |
 | `PRUNAE_EVAL_PLAN` / `PRUNAE_EVAL_MAX_IN_FLIGHT` | — / 8 | caps concurrent requests |
 
@@ -115,11 +115,16 @@ replay takes the same path as the live run. Each call still has its transport de
 production, where parts run in parallel on their own stage clocks. `--real-clock` restores wall-clock budgets
 (the staged runner then shares one budget across a fixture's parts sequentially).
 
-**Evidence gates.** The replay runs the evidence gates between the drafts and critique, as production does, with the
+**Evidence gates.** The replay runs the evidence gates between the drafts and the verifier, as production does, with the
 default settings and no rejected-finding memory. They read the archived head subset, so a draft on a file outside it is
 kept `unanchored` instead of being checked. Each output's notes hold the `evidence gates: …` line and one
 `gate=<reason> {path, line, category, title}` entry per dropped draft. To find gate false negatives, look for dropped
 drafts that sit near a mustFind label.
+
+**Verifier.** Each output's notes also hold one JSON line per verified draft: its location (and `unanchored` when
+the gates could not place it), the verdict with its rubric and reason, the lookup rounds used and the disposition
+(`post`, `pre_existing`, `human_look`, `drop`). A draft no verifier call answered is withheld, as in production, and
+counted in a `verifier: N draft(s) without a verdict` note instead of failing the fixture.
 
 ## Scoring
 
