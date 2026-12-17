@@ -317,5 +317,5 @@ export async function runStructured<T>(spec: StructuredSpec<T>): Promise<Structu
   if (!fixed.ok) return { ok: false, code: read.code, error: `${read.error}; repair call failed: ${fixed.category}`, result: first.result, ...warnings };
   const again = readStructured(fixed.result, spec);
   if (again.ok) return { ok: true, value: again.value, source: "repair", result: fixed.result, ...(again.truncated ? { truncated: true } : {}) };
-  return { ok: false, code: again.code === "inconclusive" ? "inconclusive" : read.code, error: `${read.error}; repair call: ${again.error}`, result: fixed.result, ...warnings };
+  return { ok: false, code: again.code === "inconclusive" || again.code === "length" ? again.code : read.code, error: `${read.error}; repair call: ${again.error}`, result: fixed.result, ...warnings };
 }

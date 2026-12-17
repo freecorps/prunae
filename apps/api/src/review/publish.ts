@@ -400,7 +400,7 @@ export function matchCommentIds(
 export function formatCounts(counts: Readonly<Record<string, number>>): string {
   return Object.entries(counts)
     .filter(([, n]) => n > 0)
-    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([code, n]) => `${n} ${code.replace(/_/g, " ")}`)
     .join(", ");
 }
@@ -423,7 +423,7 @@ export function diagnosticNotes(
         (diagnostics.lookups.calls > 0 ? `; ${diagnostics.lookups.calls} code lookup(s)` : ""),
     );
     for (const pass of f?.sidePassesDegraded ?? []) {
-      notes.push(`${pass.stage.replace("_", " ")} degraded (${pass.code.replace(/_/g, " ")})`);
+      notes.push(`${pass.stage.replace(/_/g, " ")} degraded (${pass.code.replace(/_/g, " ")})`);
     }
     for (const left of diagnostics.stageLeftOut) notes.push(`${left.stage.replace("_", " ")} left out: ${excerpt(left.reason, 160)}`);
     if (f?.recovered && Object.keys(f.recovered).length > 0) notes.push(`structured output recovered: ${formatCounts(f.recovered)}`);

@@ -438,7 +438,8 @@ export function openEndedReasoning(
 
 /**
  * The output cap to send for a call that asked for `requested` tokens of answer. A thinking call on a model whose
- * reasoning counts against the cap gets its reserve on top; the result never exceeds what the model accepts.
+ * reasoning counts against the cap gets its reserve on top, but the reserve never pushes the cap past what the model
+ * accepts. An explicit request above that ceiling is sent as is (the provider decides).
  */
 export function effectiveOutputCap(
   endpoint: Pick<LlmEndpointConfig, "provider" | "protocol" | "reasoningLevels">,

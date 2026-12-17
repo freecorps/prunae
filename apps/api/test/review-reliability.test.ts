@@ -342,7 +342,7 @@ describe("the posting boundary never publishes raw tool markup", () => {
       sleep: async () => undefined,
       fetch: async (_url, init) => {
         bodies.push(JSON.parse(String(init?.body ?? "{}")).body);
-        return new Response(JSON.stringify({ id: 1, body: "", user: { login: "prunae[bot]" }, html_url: "https://github.com/x", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }), {
+        return new Response(JSON.stringify({ id: 1, node_id: "IC_1", body: "", user: { login: "prunae[bot]" }, html_url: "https://github.com/x", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }), {
           status: 201,
           headers: { "content-type": "application/json" },
         });
@@ -350,8 +350,8 @@ describe("the posting boundary never publishes raw tool markup", () => {
     });
     const github = guardOutbound(client);
     const quoted = "The parser mishandles `<｜DSML｜invoke name=\"x\">` input.";
-    await github.createIssueComment("acme", "shop", 7, quoted).catch(() => undefined);
-    await github.createIssueComment("acme", "shop", 7, `Answer.\n${DSML}`).catch(() => undefined);
+    await github.createIssueComment("acme", "shop", 7, quoted);
+    await github.createIssueComment("acme", "shop", 7, `Answer.\n${DSML}`);
     expect(bodies).toEqual([quoted, "Answer."]);
   });
 });
