@@ -299,6 +299,15 @@ function SettingControl({
   }
 }
 
+const choicesText = (value: unknown): string =>
+  Array.isArray(value) ? value.join(", ") : typeof value === "string" ? value : "";
+const normalizedChoices = (text: string): string =>
+  text
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(",");
+
 /** `auto` or a comma-separated pick from the options; the server validates and normalizes it. */
 function ChoicesControl({
   id,
@@ -315,7 +324,15 @@ function ChoicesControl({
   disabled: boolean;
   onChange: (value: unknown) => void;
 }) {
-  const [text, setText] = useState(Array.isArray(value) ? value.join(", ") : typeof value === "string" ? value : "");
+  const [text, setText] = useState(choicesText(value));
+  // Resync when the layer changes from outside (Revert, a pushed save, a level switch) without rewriting what is being
+  // typed: the typed text is kept while it names the same choices as the new value.
+  const [synced, setSynced] = useState(value);
+  if (value !== synced) {
+    setSynced(value);
+    const next = choicesText(value);
+    if (normalizedChoices(text) !== normalizedChoices(next)) setText(next);
+  }
   return (
     <Input
       id={id}

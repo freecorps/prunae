@@ -141,14 +141,22 @@ export function selectConcernPasses(files: readonly string[], diff: string, conc
   return out.slice(0, Math.max(1, limit));
 }
 
-/** Every generation call of a part: concern passes (× samples), then the intent and fix-regression passes. */
+/**
+ * Every generation call of a part: concern passes (× samples), then the intent and fix-regression passes. Under `auto`
+ * the concern calls of all parts stay within `passBudget` (but every part runs at least `logic` once); the intent and
+ * fix-regression passes add at most one call per part each, only when there is a description or earlier findings.
+ */
 export function planPartPasses(
   input: { files: readonly string[]; diff: string; description: string; hasPriorFindings: boolean; totalParts: number },
   settings: GenerationSettings,
 ): PartPassPlan[] {
   const plan: PartPassPlan[] = [];
   const concerns = selectConcernPasses(input.files, input.diff, settings.concernPasses, autoPassesPerPart(settings, input.totalParts));
-  for (let sample = 0; sample < settings.samples; sample++) for (const kind of concerns) plan.push({ kind, sample });
+  // Under `auto`, reordered samples spend the same pull-request budget as the passes they repeat: a part runs at most
+  // `budget / parts` concern calls in all, so a large pull request drops its samples before its passes.
+  const share = Math.floor(settings.passBudget / Math.max(1, input.totalParts));
+  const samples = settings.concernPasses === "auto" ? Math.max(1, Math.min(settings.samples, Math.floor(share / concerns.length))) : settings.samples;
+  for (let sample = 0; sample < samples; sample++) for (const kind of concerns) plan.push({ kind, sample });
   if (settings.intentPass && input.description.trim() !== "") plan.push({ kind: "intent", sample: 0 });
   if (settings.fixRegressionPass && input.hasPriorFindings) plan.push({ kind: "fix_regression", sample: 0 });
   return plan;

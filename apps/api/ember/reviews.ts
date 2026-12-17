@@ -775,12 +775,16 @@ export const priorFindingThreads = internalQuery({
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, Math.max(1, Math.min(limit ?? 20, 50)));
     if (findings.length === 0) return [];
-    const threads = ctx.db
-      .query("chatThreads")
-      .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
-      .collect();
+    const threadByFinding = new Map(
+      ctx.db
+        .query("chatThreads")
+        .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
+        .collect()
+        .filter((t) => t.findingId !== undefined)
+        .map((t) => [t.findingId, t] as const),
+    );
     return findings.map((f) => {
-      const thread = threads.find((t) => t.findingId === f._id);
+      const thread = threadByFinding.get(f._id);
       const replies = thread
         ? ctx.db
             .query("chatMessages")

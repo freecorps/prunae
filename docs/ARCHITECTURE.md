@@ -126,9 +126,10 @@ with one checklist drawn from the defect families of our labelled review data (`
   `ui`, docs / tests / changed comments for `claims`, keyword hits for `state`, `contracts` and `edges`). The profile
   knob `generation.concern_passes` caps `auto` per level or pins a list (docs/CONFIG.md).
 - **Bounded per pull request.** `auto` also has a pull-request-wide pass budget (4 / 10 / 24 by level): each part runs
-  `budget / parts` concern passes, at least `logic` and at most the per-part cap. A two-part change gets the full set
-  of narrow passes; a twenty-part change gets one broad pass per part, so cost and draft volume do not grow as
-  parts × passes.
+  `budget / parts` concern calls, at least `logic` and at most the per-part cap; reordered samples spend the same
+  budget. A two-part change gets the full set of narrow passes; a twenty-part change gets one broad pass per part, so
+  cost and draft volume do not grow as parts × passes. The `intent` and `fix_regression` passes add at most one call
+  per part each, and only when there is a description or earlier findings.
 - **Hypotheses, not proof.** Each draft names a trigger, the wrong observable result and the quoted line. There is
   no confidence floor at generation; style, naming, docs requests and "verify X" items stay banned. At most five
   drafts per pass.

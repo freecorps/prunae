@@ -116,6 +116,15 @@ it("spreads the pull request's pass budget over its parts", () => {
   expect(autoPassesPerPart(budget, 40)).toBe(1);
   const wide = planPartPasses({ files: ["src/queue.ts"], diff: TS_DIFF, description: "", hasPriorFindings: false, totalParts: 8 }, settings());
   expect(wide).toEqual([{ kind: "logic", sample: 0 }]);
+  // Samples spend the same budget: one part with 3 passes and 3 samples fits 3 × 3 = 9 ≤ 10; five parts get 2 calls each.
+  const sampled = (totalParts: number) =>
+    planPartPasses({ files: ["src/queue.ts"], diff: TS_DIFF, description: "", hasPriorFindings: false, totalParts }, settings({ maxAutoPasses: 3, samples: 3 }));
+  expect(sampled(1)).toHaveLength(9);
+  expect(sampled(5)).toEqual([
+    { kind: "logic", sample: 0 },
+    { kind: expect.any(String), sample: 0 },
+  ]);
+  expect(sampled(10)).toEqual([{ kind: "logic", sample: 0 }]);
 });
 
 it("resolves generation knobs from the profile, with overrides and bounds", () => {

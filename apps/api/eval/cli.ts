@@ -58,6 +58,11 @@ function intFlag(args: Args, name: string): number | undefined {
   return n;
 }
 
+function positive(n: number, flag: string): number {
+  if (n < 1) throw new Error(`${flag} must be at least 1`);
+  return n;
+}
+
 function usdFlag(args: Args, name: string): number | undefined {
   const raw = args.flags.get(name);
   if (raw === undefined) return undefined;
@@ -183,7 +188,7 @@ async function main(): Promise<void> {
         ...(args.flags.has("real-clock") ? { realClock: true } : {}),
         ...(args.flags.has("drafts-only") ? { draftsOnly: true } : {}),
         ...generationFlags(args),
-        ...(intFlag(args, "part-tokens") ? { partTokens: intFlag(args, "part-tokens")! } : {}),
+        ...(intFlag(args, "part-tokens") !== undefined ? { partTokens: positive(intFlag(args, "part-tokens")!, "--part-tokens") } : {}),
         ...(intFlag(args, "max-calls") !== undefined ? { maxCallsPerFixture: intFlag(args, "max-calls")! } : {}),
         ...(usdFlag(args, "max-usd") !== undefined ? { maxUsdPerFixture: usdFlag(args, "max-usd")! } : {}),
         ...(args.flags.get("label") ? { label: args.flags.get("label")! } : {}),
