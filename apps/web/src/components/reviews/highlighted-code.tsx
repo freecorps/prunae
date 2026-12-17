@@ -14,7 +14,11 @@ export interface HighlightedCodeProps {
  */
 export default function HighlightedCode({ code, language, onCopy }: HighlightedCodeProps) {
   return (
-    <CodeBlock code={code} language={language} className="rounded-none border-0 text-[12px]">
+    <CodeBlock
+      code={code}
+      language={language}
+      className="rounded-none border-0 text-[12px] [&_code]:text-[12px]! [&_pre]:p-3! [&_pre]:text-[12px]! [&_pre]:leading-relaxed"
+    >
       {onCopy ? <CodeBlockCopyButton aria-label="Copy suggestion" className="size-6" onCopy={onCopy} /> : null}
     </CodeBlock>
   );

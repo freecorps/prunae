@@ -21,7 +21,7 @@ import { ReviewsView } from "@/views/reviews-view";
 import { RulesView } from "@/views/rules-view";
 import { SettingsView } from "@/views/settings-view";
 
-// Recharts only ships with the Costs & Models view: keep it off the initial bundle.
+// Costs & Models (date picker, spend tables) loads on demand: keep it off the initial bundle.
 const CostsModelsView = lazy(() =>
   import("@/views/costs-models-view").then((module) => ({ default: module.CostsModelsView })),
 );

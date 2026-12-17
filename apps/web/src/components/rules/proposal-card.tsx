@@ -34,68 +34,85 @@ export function ProposalCard({ rule, now, busy, onApprove, onEdit, onReject, ref
       aria-label={`Proposal: ${rule.rule}`}
       className="rounded-xl border border-border bg-card"
     >
-      <div className="flex flex-col gap-3 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-ember" />
-            <SourceBadge source={rule.source} />
-            <PathGlobChip glob={rule.pathGlob} />
-            {rule.repoFullName ? (
-              <span className="font-mono text-[11px] text-muted-foreground">{rule.repoFullName}</span>
-            ) : null}
-            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-              {rule.origin ? `· ${rule.origin}` : ""} · {formatAgo(rule.createdAt, now)}
+      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:gap-6">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <p className="flex gap-2.5 text-[13.5px] leading-relaxed text-foreground">
+            <span aria-hidden="true" className="mt-[9px] size-1.5 shrink-0 rounded-full bg-ember" />
+            <span className="min-w-0">
+              <RuleText text={rule.rule} />
             </span>
-          </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="pressable h-7 px-2 text-[12px] text-muted-foreground hover:text-destructive"
-              disabled={busy}
-              onClick={onReject}
-              aria-label={`Reject proposal: ${rule.rule}`}
-            >
-              <X className="size-3.5" aria-hidden="true" />
-              Reject
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="pressable h-7 px-2 text-[12px]"
-              disabled={busy}
-              onClick={onEdit}
-              aria-label={`Edit proposal: ${rule.rule}`}
-            >
-              <Pencil className="size-3.5" aria-hidden="true" />
-              Edit
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              className="pressable h-7 px-2.5 text-[12px]"
-              disabled={busy}
-              onClick={onApprove}
-              aria-label={`Approve proposal: ${rule.rule}`}
-            >
-              <Check className="size-3.5" aria-hidden="true" />
-              Approve
-            </Button>
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          <p className="text-[13.5px] leading-relaxed text-foreground">
-            <RuleText text={rule.rule} />
           </p>
           {rule.rationale ? (
-            <p className="text-[12.5px] text-muted-foreground">
+            <p className="pl-4 text-[12.5px] text-muted-foreground">
               <RuleText text={rule.rationale} />
             </p>
           ) : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-4 text-muted-foreground">
+            <SourceBadge source={rule.source} plain />
+            <Sep />
+            <PathGlobChip glob={rule.pathGlob} plain />
+            {rule.repoFullName ? (
+              <>
+                <Sep />
+                <span className="font-mono text-[11px]">{rule.repoFullName}</span>
+              </>
+            ) : null}
+            {rule.origin ? (
+              <>
+                <Sep />
+                <span className="font-mono text-[11px]">{rule.origin}</span>
+              </>
+            ) : null}
+            <Sep />
+            <span className="font-mono text-[11px] tabular-nums">{formatAgo(rule.createdAt, now)}</span>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 pl-4 sm:pl-0">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="pressable h-7 px-2 text-[12px] text-muted-foreground hover:text-destructive"
+            disabled={busy}
+            onClick={onReject}
+            aria-label={`Reject proposal: ${rule.rule}`}
+          >
+            <X className="size-3.5" aria-hidden="true" />
+            Reject
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="pressable h-7 px-2 text-[12px]"
+            disabled={busy}
+            onClick={onEdit}
+            aria-label={`Edit proposal: ${rule.rule}`}
+          >
+            <Pencil className="size-3.5" aria-hidden="true" />
+            Edit
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            className="pressable h-7 px-2.5 text-[12px]"
+            disabled={busy}
+            onClick={onApprove}
+            aria-label={`Approve proposal: ${rule.rule}`}
+          >
+            <Check className="size-3.5" aria-hidden="true" />
+            Approve
+          </Button>
         </div>
       </div>
     </motion.li>
+  );
+}
+
+function Sep() {
+  return (
+    <span aria-hidden="true" className="text-muted-foreground/50">
+      ·
+    </span>
   );
 }

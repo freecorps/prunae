@@ -1,4 +1,5 @@
 import { useRef, type KeyboardEvent } from "react";
+import { InlineCode } from "@/components/common/inline-code";
 import { formatAgo } from "@/components/reviews/format";
 import { LiveDot } from "@/components/reviews/review-badges";
 import { isStreaming, type ChatThread } from "@/lib/use-chat-data";
@@ -7,10 +8,14 @@ import { cn } from "@/lib/utils";
 function excerpt(thread: ChatThread): string {
   const last = [...thread.messages].reverse().find((m) => m.text.trim() !== "");
   if (!last) return "No messages yet";
-  const text = last.text
-    .replace(/[*`#>_-]/g, "")
+  // Strip Markdown emphasis and headings but keep code spans: they render as code chips.
+  const stripped = last.text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[*#>_]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  // An unpaired backtick (e.g. a span cut off mid-stream) would print literally, so drop them all in that case.
+  const text = (stripped.match(/`/g)?.length ?? 0) % 2 === 0 ? stripped : stripped.replace(/`/g, "");
   return `${last.role === "user" ? "You: " : ""}${text}`;
 }
 
@@ -70,12 +75,16 @@ export function ThreadList({ threads, activeId, onSelect, now }: ThreadListProps
                   {thread.repoFullName.split("/")[1]}#{thread.prNumber}
                 </span>
                 {live ? <LiveDot pulse /> : null}
-                <span className="ml-auto shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
                   {formatAgo(thread.updatedAt, now)}
                 </span>
               </span>
-              <span className="w-full truncate text-[12.5px]">{thread.prTitle}</span>
-              <span className="w-full truncate text-[11.5px] text-muted-foreground">{excerpt(thread)}</span>
+              <span className="w-full truncate text-[13px]">
+                <InlineCode text={thread.prTitle} />
+              </span>
+              <span className="w-full truncate text-[12px] text-muted-foreground">
+                <InlineCode text={excerpt(thread)} />
+              </span>
             </button>
           </li>
         );

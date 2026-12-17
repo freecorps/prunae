@@ -8,7 +8,7 @@ import { SpendBreakdown } from "@/components/costs/spend-breakdown";
 import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
 import { useCostsDataWithSpend, type EndpointRow } from "@/lib/use-costs-data";
-import { ViewHeader } from "./placeholder-view";
+import { PageHeader } from "@/components/common/page-header";
 
 /** A fresh `key` per opening resets the form; closing keeps it so the dialog can animate out. */
 interface DialogState {
@@ -30,13 +30,11 @@ export function CostsModelsView() {
   const allowanceEndpoints = data.endpoints.filter((e) => e.provider === "opendesign" && e.planId !== undefined);
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-end justify-between gap-4">
-        <ViewHeader
-          title="Costs & Models"
-          description="LLM endpoints, per-role models and OpenDesign Cloud allowance."
-        />
-        <div className="mb-0.5 flex shrink-0 items-center gap-2">
+    <div className="space-y-8">
+      <PageHeader
+        title="Costs & Models"
+        description="LLM endpoints, per-role models and OpenDesign Cloud allowance."
+        actions={
           <Button
             type="button"
             size="sm"
@@ -46,8 +44,8 @@ export function CostsModelsView() {
             <Plus className="size-3.5" aria-hidden="true" />
             Add endpoint
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       {data.error ? (
         <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-[12.5px]">
@@ -55,22 +53,22 @@ export function CostsModelsView() {
         </p>
       ) : null}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className="flex flex-col gap-4">
-          {allowanceEndpoints.length > 0 ? (
-            allowanceEndpoints.map((endpoint) => (
-              <AllowancePanel key={endpoint.id} endpoint={endpoint} usage={data.usage[endpoint.id]} now={now} />
-            ))
-          ) : (
-            <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border px-6 py-10 text-center">
-              <Gauge className="size-4 text-muted-foreground" aria-hidden="true" />
+      <div className="space-y-6">
+        {allowanceEndpoints.length > 0 ? (
+          allowanceEndpoints.map((endpoint) => (
+            <AllowancePanel key={endpoint.id} endpoint={endpoint} usage={data.usage[endpoint.id]} now={now} />
+          ))
+        ) : (
+          <div className="flex items-center gap-3 rounded-xl border border-dashed border-border px-4 py-3.5">
+            <Gauge className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <div className="min-w-0">
               <p className="text-[13px] font-medium">No OpenDesign Cloud plan connected</p>
-              <p className="max-w-sm text-[12.5px] text-muted-foreground">
+              <p className="text-[12px] text-muted-foreground">
                 Add an OpenDesign Cloud endpoint with its plan to track the rolling 5-hour and 7-day allowance.
               </p>
             </div>
-          )}
-        </div>
+          </div>
+        )}
         <SpendBreakdown spend={data.spend} scope={data.spendScope} />
       </div>
 
@@ -115,7 +113,7 @@ export function CostsModelsView() {
 function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="space-y-2.5">
-      <div>
+      <div className="space-y-0.5">
         <h2 className="text-[13px] font-medium">{title}</h2>
         <p className="text-[12px] text-muted-foreground">{description}</p>
       </div>

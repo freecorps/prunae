@@ -1,11 +1,21 @@
+import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isRunning, matchesFilter, REVIEW_FILTERS, type ReviewFilter } from "@/components/reviews/format";
-import { LiveDot } from "@/components/reviews/review-badges";
+import { useDefaultLayout, type LayoutStorage } from "react-resizable-panels";
+import { SegmentedControl } from "@/components/common/segmented-control";
+import { ShellToolbar } from "@/components/layout/shell-toolbar";
+import {
+  defaultDetailTab,
+  matchesFilter,
+  REVIEW_FILTERS,
+  type DetailTab,
+  type ReviewFilter,
+} from "@/components/reviews/format";
 import { ReviewDetailPanel } from "@/components/reviews/review-detail";
-import { ReviewFilterBar, ReviewList } from "@/components/reviews/review-list";
-import type { InputSource } from "@/lib/motion";
+import { ReviewList } from "@/components/reviews/review-list";
+import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { readHashParam } from "@/lib/views";
 import { useReviewDetail, useReviewsData } from "@/lib/use-reviews-data";
-import { ViewHeader } from "./placeholder-view";
 
 export interface ReviewsViewProps {
   /** Repository full name to narrow the list to (set from the Repositories view). */
@@ -18,17 +28,55 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
+const DESKTOP_QUERY = "(min-width: 768px)";
+
+function useIsDesktop(): boolean {
+  const [desktop, setDesktop] = useState(() =>
+    typeof window === "undefined" || typeof window.matchMedia !== "function"
+      ? true
+      : window.matchMedia(DESKTOP_QUERY).matches,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia(DESKTOP_QUERY);
+    const onChange = () => setDesktop(query.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+  return desktop;
+}
+
+/** localStorage that never throws (private windows, blocked storage): the split just stops persisting. */
+const splitStorage: LayoutStorage = {
+  getItem(key) {
+    try {
+      return globalThis.localStorage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  },
+  setItem(key, value) {
+    try {
+      globalThis.localStorage?.setItem(key, value);
+    } catch {
+      // non-persistent is fine
+    }
+  },
+};
+
 /**
- * Reviews: a keyboard-first master-detail split. `j`/`k` (or ↑/↓) move the selection, `Enter` moves focus into the
- * detail, `Esc` returns to the list (and closes the diagnostics drawer first when it is open). Selection never
- * animates; the live pipeline inside the detail is the only thing that moves.
+ * Reviews: a full-bleed, keyboard-first inbox. Filters live in the top bar; the list and the detail sit edge to
+ * edge with a draggable divider and their own scroll. `j`/`k` (or ↑/↓) move the selection, `Enter` moves focus into
+ * the detail, `Esc` returns to the list. Selection never animates; only live state inside the detail moves.
  */
 export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsViewProps) {
   const data = useReviewsData();
+  const desktop = useIsDesktop();
   const [filter, setFilter] = useState<ReviewFilter>("all");
-  const [filterSource, setFilterSource] = useState<InputSource>("pointer");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  // The tab someone picked sticks while they move through reviews; until then each review opens on its default.
+  const [chosenTab, setChosenTab] = useState<DetailTab | null>(null);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
   const detailRef = useRef<HTMLElement>(null);
 
@@ -46,11 +94,46 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   // The selection follows the filter: a review that falls out of the list hands selection to the first visible one.
   const activeId = visible.some((r) => r.id === selectedId) ? selectedId : (visible[0]?.id ?? null);
   const detail = useReviewDetail(activeId);
+  const tab = chosenTab ?? defaultDetailTab(activeId ? detail : null);
 
-  const select = useCallback((id: string) => {
+  // Deep links (`#/reviews?review=<id>`, from ⌘K or a shared URL): each link is applied once, when its review is in
+  // the snapshot; it selects the review and widens the filters if they would hide it.
+  const pendingLink = useRef<string | null>(readHashParam("review"));
+  const latest = useRef({ reviews: data.reviews, filter, repoFilter, desktop, onRepoFilterChange });
+  useEffect(() => {
+    latest.current = { reviews: data.reviews, filter, repoFilter, desktop, onRepoFilterChange };
+  });
+  const followLink = useCallback(() => {
+    const id = pendingLink.current;
+    const state = latest.current;
+    const review = id ? state.reviews.find((r) => r.id === id) : undefined;
+    if (!id || !review) return;
+    pendingLink.current = null;
     setSelectedId(id);
-    setDiagnosticsOpen(false);
+    if (state.repoFilter && review.repoFullName !== state.repoFilter) state.onRepoFilterChange?.(null);
+    if (!matchesFilter(review, state.filter)) setFilter("all");
+    if (!state.desktop) setMobileDetailOpen(true);
+    requestAnimationFrame(() => document.getElementById(`review-option-${id}`)?.scrollIntoView?.({ block: "nearest" }));
   }, []);
+  useEffect(() => {
+    const onHashChange = () => {
+      pendingLink.current = readHashParam("review");
+      followLink();
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [followLink]);
+  useEffect(() => {
+    followLink();
+  }, [data.reviews, followLink]);
+
+  const select = useCallback(
+    (id: string) => {
+      setSelectedId(id);
+      if (!desktop) setMobileDetailOpen(true);
+    },
+    [desktop],
+  );
 
   const move = useCallback(
     (step: 1 | -1) => {
@@ -58,18 +141,19 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
       const index = visible.findIndex((r) => r.id === activeId);
       const next = visible[Math.min(visible.length - 1, Math.max(0, index + step))];
       if (!next) return;
-      select(next.id);
+      setSelectedId(next.id);
       const row = document.getElementById(`review-option-${next.id}`);
       row?.scrollIntoView?.({ block: "nearest" });
       if (listRef.current?.contains(document.activeElement)) row?.focus();
     },
-    [activeId, select, visible],
+    [activeId, visible],
   );
 
   useEffect(() => {
+    if (!desktop) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isTypingTarget(event.target) || diagnosticsOpen) return;
+      if (isTypingTarget(event.target)) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       const inDetail = Boolean(target && detailRef.current?.contains(target));
       // ↑/↓ and Enter belong to the list only when focus is on it (or nowhere): elsewhere they scroll or press.
@@ -91,9 +175,10 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeId, diagnosticsOpen, move]);
+  }, [activeId, desktop, move]);
 
-  const anyRunning = data.reviews.some((r) => isRunning(r.status));
+  const split = useDefaultLayout({ id: "prunae-reviews-split", storage: splitStorage });
+
   const emptyLabel =
     data.reviews.length === 0
       ? data.mode === "live"
@@ -101,72 +186,130 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
         : "No reviews in this workspace."
       : "No reviews match this filter.";
 
-  return (
-    <div className="space-y-5">
-      <div className="flex items-end justify-between gap-4">
-        <ViewHeader
-          title="Reviews"
-          description="Staged reviews and their findings, updating live as each stage finishes."
+  const list = (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <ReviewList
+          ref={listRef}
+          reviews={visible}
+          selectedId={desktop ? activeId : mobileDetailOpen ? activeId : null}
+          onSelect={select}
+          loading={data.loading}
+          emptyLabel={emptyLabel}
         />
-        <SourceIndicator mode={data.mode} running={anyRunning} />
       </div>
+      {desktop ? <KeyHints /> : null}
+    </div>
+  );
 
-      <ReviewFilterBar
-        value={filter}
-        counts={counts}
-        source={filterSource}
-        onChange={(next, source) => {
-          setFilterSource(source);
-          setFilter(next);
-        }}
-        repoFilter={repoFilter}
-        onClearRepo={() => onRepoFilterChange?.(null)}
-      />
+  const detailPanel = (
+    <ReviewDetailPanel
+      ref={detailRef}
+      detail={activeId ? detail : null}
+      tab={tab}
+      onTabChange={setChosenTab}
+      onFeedback={data.sendFeedback}
+      {...(desktop ? {} : { onBack: () => setMobileDetailOpen(false) })}
+    />
+  );
 
-      <div className="grid overflow-hidden rounded-xl border border-border bg-card lg:h-[calc(100svh-15rem)] lg:min-h-[520px] lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)]">
-        <div className="flex min-h-0 flex-col border-b border-border lg:border-r lg:border-b-0">
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <ReviewList
-              ref={listRef}
-              reviews={visible}
-              selectedId={activeId}
-              onSelect={select}
-              loading={data.loading}
-              emptyLabel={emptyLabel}
-            />
-          </div>
-          <KeyHints />
-        </div>
-        <div className="min-h-0 overflow-y-auto">
-          <ReviewDetailPanel
-            ref={detailRef}
-            detail={activeId ? detail : null}
-            diagnosticsOpen={diagnosticsOpen}
-            onDiagnosticsOpenChange={setDiagnosticsOpen}
-            onFeedback={data.sendFeedback}
-          />
-        </div>
-      </div>
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <ShellToolbar>
+        <ReviewFilters
+          value={filter}
+          counts={counts}
+          onChange={setFilter}
+          repoFilter={repoFilter}
+          onClearRepo={() => onRepoFilterChange?.(null)}
+        />
+      </ShellToolbar>
+
+      {desktop ? (
+        <ResizablePanelGroup
+          id="prunae-reviews-split"
+          orientation="horizontal"
+          className="min-h-0 flex-1"
+          {...(split.defaultLayout ? { defaultLayout: split.defaultLayout } : {})}
+          onLayoutChanged={split.onLayoutChanged}
+        >
+          <ResizablePanel
+            id="list"
+            defaultSize="380px"
+            minSize="300px"
+            maxSize="620px"
+            groupResizeBehavior="preserve-pixel-size"
+            className="h-full"
+          >
+            {list}
+          </ResizablePanel>
+          <ResizableHandle aria-label="Resize review list" />
+          <ResizablePanel id="detail" minSize="420px" className="h-full">
+            {detailPanel}
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      ) : (
+        <>
+          <div className="min-h-0 flex-1">{list}</div>
+          <Drawer open={mobileDetailOpen && activeId !== null} onOpenChange={setMobileDetailOpen}>
+            <DrawerContent className="h-[92svh] data-[vaul-drawer-direction=bottom]:max-h-[92svh]">
+              <DrawerTitle className="sr-only">Review detail</DrawerTitle>
+              <DrawerDescription className="sr-only">
+                Findings, pipeline and diagnostics of the review
+              </DrawerDescription>
+              <div className="min-h-0 flex-1">{detailPanel}</div>
+            </DrawerContent>
+          </Drawer>
+        </>
+      )}
     </div>
   );
 }
 
-function SourceIndicator({ mode, running }: { mode: "live" | "preview"; running: boolean }) {
-  if (mode === "preview" && !running) return null;
+function ReviewFilters({
+  value,
+  counts,
+  onChange,
+  repoFilter,
+  onClearRepo,
+}: {
+  value: ReviewFilter;
+  counts: Record<ReviewFilter, number>;
+  onChange: (filter: ReviewFilter) => void;
+  repoFilter: string | null;
+  onClearRepo: () => void;
+}) {
   return (
-    <span
-      title="Data source"
-      className="mb-0.5 inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2 py-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase"
-    >
-      {running ? <LiveDot pulse /> : <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />}
-      {mode === "live" ? "Live" : "Preview"}
-    </span>
+    <div className="flex min-w-0 items-center gap-2 overflow-x-auto [scrollbar-width:none]">
+      <span aria-hidden="true" className="text-muted-foreground/50">
+        /
+      </span>
+      <SegmentedControl
+        label="Filter reviews"
+        layoutId="reviews-filter-indicator"
+        className="flex-nowrap [&_button]:shrink-0 [&_button]:whitespace-nowrap"
+        value={value}
+        onChange={onChange}
+        options={REVIEW_FILTERS.map((f) => ({ id: f.id, label: f.label, count: counts[f.id] }))}
+      />
+      {repoFilter ? (
+        <button
+          type="button"
+          onClick={onClearRepo}
+          aria-label={`Clear repository filter ${repoFilter}`}
+          className="pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-dashed border-border px-2 font-mono text-[11px] text-muted-foreground transition-colors duration-150 hover:text-foreground"
+        >
+          {repoFilter}
+          <X className="size-3" aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
 function KeyHints() {
   return (
-    <p className="hidden items-center gap-3 border-t border-border px-3 py-2 text-[11px] text-muted-foreground lg:flex">
+    <p className="flex shrink-0 items-center gap-3 border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
       <Hint keys={["j", "k"]}>move</Hint>
       <Hint keys={["↵"]}>open</Hint>
       <Hint keys={["esc"]}>back</Hint>
@@ -178,11 +321,14 @@ function Hint({ keys, children }: { keys: string[]; children: string }) {
   return (
     <span className="inline-flex items-center gap-1">
       {keys.map((key) => (
-        <kbd key={key} className="rounded border border-border bg-background px-1 font-mono text-[10px] leading-4">
+        <kbd
+          key={key}
+          className="inline-flex h-4 min-w-4 items-center justify-center rounded border border-border px-1 font-mono text-[10px]"
+        >
           {key}
         </kbd>
       ))}
-      {children}
+      <span className="ml-0.5">{children}</span>
     </span>
   );
 }

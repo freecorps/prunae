@@ -110,20 +110,27 @@ describe("onboarding wizard", () => {
     expect(result?.repositories).toEqual(["freecorps/prunae", "freecorps/ember", "freecorps/opendesign-sdk"]);
   });
 
-  it("goes back to a completed step and keeps its state", async () => {
-    render(<OnboardingWizard mode="preview" verifyInstallation={async () => true} />);
+  it("reopens a passed step with Edit and keeps its state", async () => {
+    const onSkip = vi.fn();
+    render(<OnboardingWizard mode="preview" verifyInstallation={async () => true} onSkip={onSkip} />);
 
     fireEvent.click(screen.getByRole("button", { name: /Skip for now/ }));
     expect(await screen.findByRole("heading", { name: "Connect an LLM endpoint" })).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: "Max plan, 50 concurrent calls" }));
 
-    fireEvent.click(screen.getByRole("button", { name: /Back/ }));
+    // The skipped step collapses to a summary line; Resume reopens it inline.
+    expect(screen.queryByRole("heading", { name: "Install the @prunae GitHub App" })).toBeNull();
+    expect(screen.getByText("Skipped · install it later")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resume Install GitHub App" }));
     expect(await screen.findByRole("heading", { name: "Install the @prunae GitHub App" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Skip for now/ }));
     await screen.findByRole("heading", { name: "Connect an LLM endpoint" });
     expect((screen.getByRole("radio", { name: "Max plan, 50 concurrent calls" }) as HTMLInputElement).checked).toBe(
       true,
     );
+
+    fireEvent.click(screen.getByRole("button", { name: "Skip setup" }));
+    expect(onSkip).toHaveBeenCalledOnce();
   });
 
   it("explains when the installation is not detected yet", async () => {

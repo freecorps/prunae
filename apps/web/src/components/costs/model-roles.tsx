@@ -388,7 +388,7 @@ function RoleRow({
       <TableCell>
         {assignment.role === "mechanical" ? (
           <code
-            className="inline-flex h-5 items-center rounded border border-border bg-muted/60 px-1.5 font-mono text-[10.5px] whitespace-nowrap text-muted-foreground"
+            className="inline-flex h-5 items-center rounded border border-border bg-muted/60 px-1.5 font-mono text-[11px] whitespace-nowrap text-muted-foreground"
             title="Mechanical stages never think"
           >
             reasoning_effort: "none"
@@ -405,7 +405,7 @@ function RoleRow({
             <SelectTrigger
               size="sm"
               className={cn(
-                "h-7 w-38 font-mono text-[11px]",
+                "h-7 w-auto min-w-40 gap-2 font-mono text-[11px] whitespace-nowrap",
                 assignment.reasoning !== "none"
                   ? "border-ember/35 bg-ember-soft text-foreground"
                   : "text-muted-foreground",

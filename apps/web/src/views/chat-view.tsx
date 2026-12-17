@@ -1,5 +1,6 @@
-import { AtSign, ExternalLink, Sparkles } from "lucide-react";
+import { AtSign, ExternalLink, MessagesSquare, Sparkles } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
+import { useDefaultLayout } from "react-resizable-panels";
 import { toast } from "sonner";
 import {
   Conversation,
@@ -13,12 +14,17 @@ import { ChatMessage } from "@/components/chat/chat-message";
 import { Composer } from "@/components/chat/composer";
 import { PrSelector } from "@/components/chat/pr-selector";
 import { ThreadList } from "@/components/chat/thread-list";
+import { useMediaQuery } from "@/components/chat/use-media-query";
+import { ShellToolbar } from "@/components/layout/shell-toolbar";
 import { githubPullUrl } from "@/components/reviews/format";
-import { ReviewStateBadge } from "@/components/reviews/review-badges";
+import { ReviewStatusGlyph } from "@/components/reviews/review-badges";
 import { useNow } from "@/components/reviews/use-now";
+import { Button } from "@/components/ui/button";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { cn } from "@/lib/utils";
 import { isStreaming, targetKey, useChatData, type ChatTarget, type ChatThread } from "@/lib/use-chat-data";
 import { useReviewsData } from "@/lib/use-reviews-data";
-import { ViewHeader } from "./placeholder-view";
 
 const CHAT_SUGGESTIONS = [
   "Is this safe to merge?",
@@ -54,6 +60,9 @@ function ChatPlayground() {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const now = useNow(true, 30_000);
+  const desktop = useMediaQuery("(min-width: 768px)");
+  const [threadsOpen, setThreadsOpen] = useState(false);
+  const layout = useDefaultLayout({ id: "prunae-chat-layout", panelIds: ["threads", "conversation"] });
 
   // Every PR with a review (latest review per PR) plus PRs that only have a conversation.
   const targets = useMemo(() => {
@@ -95,115 +104,162 @@ function ChatPlayground() {
     composerRef.current?.focus();
   };
 
-  return (
-    <div className="space-y-5">
-      <div className="flex items-end justify-between gap-4">
-        <ViewHeader
-          title="Ask @prunae"
-          description="Chat about any reviewed pull request. Answers cite the files, searches and diffs they read."
+  const threadsColumn = (inSheet: boolean) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className={cn("flex h-10 shrink-0 items-center gap-2 px-4", inSheet && "pr-12")}>
+        <h2 className="text-[12px] font-medium text-muted-foreground">Conversations</h2>
+        <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">{data.threads.length}</span>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <ThreadList
+          threads={data.threads}
+          activeId={thread?.id ?? null}
+          onSelect={(t) => {
+            select(targetKey(t));
+            setThreadsOpen(false);
+          }}
+          now={now}
         />
       </div>
+    </div>
+  );
 
+  const conversation = (
+    <section aria-label="Conversation" className="flex h-full min-w-0 flex-col">
       {data.error ? (
         <p
           role="alert"
-          className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-[12.5px] text-muted-foreground"
+          className="mx-auto mt-4 w-full max-w-3xl rounded-lg border border-border bg-muted/40 px-3 py-2 text-[12.5px] text-muted-foreground"
         >
           @prunae chat is unavailable: {data.error}
         </p>
       ) : null}
+      <Conversation className="min-h-0">
+        <ConversationContent className="mx-auto w-full max-w-3xl gap-6 px-4 py-6 sm:px-6">
+          {thread && thread.messages.length > 0 ? (
+            thread.messages.map((message) => <ChatMessage key={message.id} message={message} />)
+          ) : (
+            <ConversationEmptyState className="py-16">
+              <span className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-background text-ember">
+                <AtSign className="size-4.5" aria-hidden="true" />
+              </span>
+              <div className="space-y-1">
+                <h3 className="text-[13px] font-medium">
+                  {target ? `Ask about #${target.prNumber}` : "Pick a pull request"}
+                </h3>
+                <p className="max-w-sm text-[12.5px] text-muted-foreground">
+                  {target
+                    ? "@prunae reads the diff and the repository, and cites every lookup."
+                    : "Conversations are scoped to one pull request and its latest review."}
+                </p>
+              </div>
+            </ConversationEmptyState>
+          )}
+        </ConversationContent>
+        <ConversationScrollButton aria-label="Scroll to latest" className="size-7" />
+      </Conversation>
 
-      <div className="flex h-[calc(100svh-13rem)] min-h-[480px] overflow-hidden rounded-xl border border-border bg-card">
-        <aside aria-label="Chat threads" className="hidden w-64 shrink-0 flex-col border-r border-border md:flex">
-          <div className="border-b border-border p-2">
-            <PrSelector targets={targets} value={target} onChange={(t) => select(targetKey(t))} />
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <ThreadList
-              threads={data.threads}
-              activeId={thread?.id ?? null}
-              onSelect={(t) => select(targetKey(t))}
-              now={now}
-            />
-          </div>
-        </aside>
+      <footer className="mx-auto w-full max-w-3xl shrink-0 space-y-2 px-4 pt-1 pb-4 sm:px-6">
+        {target && !streaming ? (
+          <Suggestions aria-label="Suggested questions">
+            <Sparkles className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            {CHAT_SUGGESTIONS.map((suggestion) => (
+              <Suggestion
+                key={suggestion}
+                suggestion={suggestion}
+                onClick={(text) => void send(text)}
+                className="pressable h-7 px-3 text-[12px] font-normal"
+              />
+            ))}
+          </Suggestions>
+        ) : null}
+        <Composer
+          key={activeKey ?? "none"}
+          ref={composerRef}
+          placeholder={target ? `Ask @prunae about #${target.prNumber}…` : "Pick a pull request first"}
+          busy={streaming}
+          disabled={!target}
+          onSubmit={send}
+          {...(data.stop && thread ? { onStop: () => data.stop?.(thread.id) } : {})}
+        />
+      </footer>
+    </section>
+  );
 
-        <section aria-label="Conversation" className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-border px-4">
-            <div className="md:hidden">
-              <PrSelector targets={targets} value={target} onChange={(t) => select(targetKey(t))} />
-            </div>
-            {target ? (
-              <>
-                <span className="hidden shrink-0 font-mono text-[11.5px] text-muted-foreground md:inline">
-                  {target.repoFullName}#{target.prNumber}
-                </span>
-                <h2 className="hidden min-w-0 truncate text-[13px] font-medium md:block">{target.prTitle}</h2>
-                {review ? <ReviewStateBadge review={review} className="hidden lg:inline-flex" /> : null}
-                <a
-                  href={githubPullUrl(target)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="ml-auto inline-flex shrink-0 items-center gap-1 rounded text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  GitHub
-                  <ExternalLink className="size-3" aria-hidden="true" />
-                </a>
-              </>
-            ) : null}
-          </header>
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <h1 className="sr-only">Ask @prunae</h1>
+      <ShellToolbar>
+        {desktop ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Show conversations"
+            className="pressable size-8 shrink-0 text-muted-foreground"
+            onClick={() => setThreadsOpen(true)}
+          >
+            <MessagesSquare />
+          </Button>
+        )}
+        <PrSelector
+          targets={targets}
+          value={target}
+          onChange={(t) => select(targetKey(t))}
+          className="max-w-[32rem] flex-1"
+        />
+        {review ? <ReviewStatusGlyph review={review} className="max-sm:hidden" /> : null}
+        {target ? (
+          <a
+            href={githubPullUrl(target)}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Open pull request on GitHub"
+            title="Open on GitHub"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground max-sm:hidden outline-none transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <ExternalLink className="size-3.5" aria-hidden="true" />
+          </a>
+        ) : null}
+      </ShellToolbar>
 
-          <Conversation className="min-h-0">
-            <ConversationContent className="mx-auto w-full max-w-3xl gap-6 px-5 py-5">
-              {thread && thread.messages.length > 0 ? (
-                thread.messages.map((message) => <ChatMessage key={message.id} message={message} />)
-              ) : (
-                <ConversationEmptyState className="py-16">
-                  <span className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-background text-ember">
-                    <AtSign className="size-4.5" aria-hidden="true" />
-                  </span>
-                  <div className="space-y-1">
-                    <h3 className="text-[13px] font-medium">
-                      {target ? `Ask about #${target.prNumber}` : "Pick a pull request"}
-                    </h3>
-                    <p className="max-w-sm text-[12.5px] text-muted-foreground">
-                      {target
-                        ? "@prunae reads the diff and the repository, and cites every lookup."
-                        : "Conversations are scoped to one pull request and its latest review."}
-                    </p>
-                  </div>
-                </ConversationEmptyState>
-              )}
-            </ConversationContent>
-            <ConversationScrollButton aria-label="Scroll to latest" className="size-7" />
-          </Conversation>
-
-          <footer className="mx-auto w-full max-w-3xl shrink-0 space-y-2 px-5 pt-1 pb-4">
-            {target && !streaming ? (
-              <Suggestions aria-label="Suggested questions">
-                <Sparkles className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                {CHAT_SUGGESTIONS.map((suggestion) => (
-                  <Suggestion
-                    key={suggestion}
-                    suggestion={suggestion}
-                    onClick={(text) => void send(text)}
-                    className="pressable h-7 px-3 text-[12px] font-normal"
-                  />
-                ))}
-              </Suggestions>
-            ) : null}
-            <Composer
-              key={activeKey ?? "none"}
-              ref={composerRef}
-              placeholder={target ? `Ask @prunae about #${target.prNumber}…` : "Pick a pull request first"}
-              busy={streaming}
-              disabled={!target}
-              onSubmit={send}
-              {...(data.stop && thread ? { onStop: () => data.stop?.(thread.id) } : {})}
-            />
-          </footer>
-        </section>
-      </div>
+      {desktop ? (
+        <ResizablePanelGroup
+          id="prunae-chat-layout"
+          className="min-h-0 flex-1"
+          {...(layout.defaultLayout ? { defaultLayout: layout.defaultLayout } : {})}
+          onLayoutChanged={layout.onLayoutChanged}
+        >
+          <ResizablePanel
+            id="threads"
+            defaultSize={280}
+            minSize={200}
+            maxSize={440}
+            groupResizeBehavior="preserve-pixel-size"
+          >
+            <aside aria-label="Chat threads" className="h-full">
+              {threadsColumn(false)}
+            </aside>
+          </ResizablePanel>
+          <ResizableHandle />
+          <ResizablePanel id="conversation" minSize="40">
+            {conversation}
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      ) : (
+        <>
+          <div className="min-h-0 flex-1">{conversation}</div>
+          <Sheet open={threadsOpen} onOpenChange={setThreadsOpen}>
+            <SheetContent side="left" className="w-[min(20rem,86vw)] gap-0 p-0">
+              <SheetTitle className="sr-only">Conversations</SheetTitle>
+              <SheetDescription className="sr-only">Your @prunae conversations, most recent first</SheetDescription>
+              <aside aria-label="Chat threads" className="h-full pt-2">
+                {threadsColumn(true)}
+              </aside>
+            </SheetContent>
+          </Sheet>
+        </>
+      )}
     </div>
   );
 }

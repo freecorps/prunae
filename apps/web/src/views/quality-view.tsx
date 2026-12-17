@@ -1,7 +1,7 @@
 import { FlaskConical, Play, Plus, RotateCw, Users } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { SegmentedControl } from "@/components/costs/segmented-control";
+import { SegmentedControl } from "@/components/common/segmented-control";
 import { BacktestDialog } from "@/components/quality/backtest-dialog";
 import { FindingsDiff } from "@/components/quality/findings-diff";
 import { FixturesTable } from "@/components/quality/fixtures-table";
@@ -16,7 +16,7 @@ import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
 import { useQualityData, type BacktestRun, type StartBacktestArgs } from "@/lib/use-quality-data";
 import { cn } from "@/lib/utils";
-import { ViewHeader } from "./placeholder-view";
+import { PageHeader } from "@/components/common/page-header";
 
 type Tab = "backtests" | "peers";
 
@@ -74,12 +74,10 @@ function QualityLab() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-end justify-between gap-4">
-        <ViewHeader
-          title="Quality Lab"
-          description="Paired A/B backtests on archived PRs, and how Prunae recalls what peers and bugfixes found."
-        />
-        <div className="mb-0.5 flex shrink-0 items-center gap-2">
+      <PageHeader
+        title="Quality Lab"
+        description="Paired A/B backtests on archived PRs, and how Prunae recalls what peers and bugfixes found."
+        actions={
           <Button
             type="button"
             size="sm"
@@ -89,8 +87,8 @@ function QualityLab() {
             <Plus className="size-3.5" aria-hidden="true" />
             New backtest
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       {data.error ? (
         <p
@@ -104,6 +102,8 @@ function QualityLab() {
       <SegmentedControl
         label="Quality Lab section"
         layoutId="quality-tab"
+        variant="underline"
+        className="mb-6"
         value={tab}
         onChange={setTab}
         options={[
@@ -121,7 +121,7 @@ function QualityLab() {
         data.backtests.length === 0 ? (
           <EmptyState loading={data.loading} onStart={() => setDialog((d) => ({ open: true, key: d.key + 1 }))} />
         ) : (
-          <div className="grid gap-5 lg:grid-cols-[248px_minmax(0,1fr)]">
+          <div className="grid gap-5 xl:grid-cols-[248px_minmax(0,1fr)]">
             <RunList runs={data.backtests} selectedId={selected?.id ?? null} onSelect={setSelectedId} now={now} />
             {selected ? <RunDetail run={selected} now={now} onRerun={() => void rerun(selected)} /> : null}
           </div>

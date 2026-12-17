@@ -1,5 +1,4 @@
 import {
-  ArrowLeft,
   ArrowRight,
   Check,
   CircleCheck,
@@ -10,7 +9,7 @@ import {
   PlugZap,
   RotateCcw,
 } from "lucide-react";
-import { AnimatePresence, motion, type Variants } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -69,13 +68,15 @@ export interface OnboardingWizardProps {
   /** Sends a tiny completion to the endpoint. */
   testConnection?: (endpoint: LlmEndpointDraft) => Promise<ConnectionResult>;
   onComplete?: (result: OnboardingResult) => void | Promise<boolean | void>;
+  /** Shows a "Skip setup" link under the checklist. */
+  onSkip?: () => void;
   className?: string;
 }
 
 const STEPS = [
-  { id: "github", title: "Install GitHub App", short: "GitHub" },
-  { id: "llm", title: "Connect an LLM", short: "Model" },
-  { id: "repos", title: "Enable auto-review", short: "Repositories" },
+  { id: "github", title: "Install GitHub App", pending: "Grant @prunae access to the repositories it should review." },
+  { id: "llm", title: "Connect an LLM", pending: "Pick the endpoint and model Prunae calls on your behalf." },
+  { id: "repos", title: "Enable auto-review", pending: "Choose which repositories get a review on every push." },
 ] as const;
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -102,23 +103,13 @@ function defaultTest(mode: AuthMode): (endpoint: LlmEndpointDraft) => Promise<Co
 }
 
 /* -------------------------------------------------------------------------------------------------------------------
- * Motion
- * ----------------------------------------------------------------------------------------------------------------- */
-
-// Steps slide a short distance in the direction of travel. Exit is faster than enter (the system is responding).
-const stepVariants: Variants = {
-  enter: (direction: number) => ({ opacity: 0, x: direction * 16 }),
-  center: { opacity: 1, x: 0, transition: { duration: 0.22, ease: EASE_OUT } },
-  exit: (direction: number) => ({ opacity: 0, x: direction * -16, transition: { duration: 0.14, ease: EASE_OUT } }),
-};
-
-/* -------------------------------------------------------------------------------------------------------------------
- * Wizard
+ * Checklist
  * ----------------------------------------------------------------------------------------------------------------- */
 
 /**
- * First-run checklist: install the GitHub App, connect an LLM endpoint, pick repositories. Steps travel
- * directionally (`AnimatePresence` + `custom`); the progress rail fills with `scaleX` (compositor-only).
+ * First-run checklist: install the GitHub App, connect an LLM endpoint, pick repositories. One vertical list: steps
+ * already passed collapse to a summary line with Edit, the current one expands inline, later ones stay dimmed. The
+ * progress rail fills with `scaleX` and the expanding body fades in (both compositor-only).
  */
 export function OnboardingWizard({
   mode = "preview",
@@ -127,10 +118,14 @@ export function OnboardingWizard({
   verifyInstallation,
   testConnection,
   onComplete,
+  onSkip,
   className,
 }: OnboardingWizardProps) {
-  const [step, setStep] = useState(0);
-  const [direction, setDirection] = useState(1);
+  // An org that already has the app installed starts on the LLM step, with GitHub collapsed as done.
+  const [step, setStep] = useState(alreadyInstalled ? 1 : 0);
+  const [passed, setPassed] = useState<readonly boolean[]>(() =>
+    STEPS.map((_, index) => alreadyInstalled && index === 0),
+  );
   const [done, setDone] = useState(false);
   const [saving, setSaving] = useState(false);
   const [install, setInstall] = useState<InstallStatus>(alreadyInstalled ? "installed" : "not-installed");
@@ -154,9 +149,13 @@ export function OnboardingWizard({
   const verify = verifyInstallation ?? defaultVerify(mode);
   const test = testConnection ?? defaultTest(mode);
 
-  const goTo = (next: number) => {
-    setDirection(next > step ? 1 : -1);
-    setStep(next);
+  /** Marks the current step passed and opens the next one still open (or the next in order). */
+  const advance = () => {
+    const next = passed.map((value, index) => value || index === step);
+    setPassed(next);
+    const open = next.findIndex((value, index) => !value && index > step);
+    const fallback = next.findIndex((value) => !value);
+    setStep(open >= 0 ? open : fallback >= 0 ? fallback : Math.min(step + 1, STEPS.length - 1));
   };
 
   const onInstall = () => {
@@ -206,7 +205,7 @@ export function OnboardingWizard({
     try {
       const ok = await onComplete?.(payload);
       if (ok === false) return;
-      setDirection(1);
+      setPassed(STEPS.map(() => true));
       setDone(true);
     } finally {
       setSaving(false);
@@ -214,9 +213,9 @@ export function OnboardingWizard({
   };
 
   const restart = () => {
-    setDirection(-1);
     setDone(false);
-    setStep(0);
+    setPassed(STEPS.map((_, index) => effectiveInstall === "installed" && index === 0));
+    setStep(effectiveInstall === "installed" ? 1 : 0);
   };
 
   const secretError = mode === "live" ? validateSecretRef(endpoint.apiKey.trim()) : null;
@@ -228,155 +227,170 @@ export function OnboardingWizard({
           ? secretError === null
           : endpoint.apiKey.trim().length > 0
         : true;
-  const progress = done ? 1 : step / STEPS.length;
+  // Skipping the GitHub step moves past it without completing it: it stays out of the count until the app is in.
+  const isSkipped = (index: number) => index === 0 && passed[0] === true && effectiveInstall !== "installed";
+  const completeCount = done ? STEPS.length : passed.filter((value, index) => value && !isSkipped(index)).length;
+  const preset = providerById(endpoint.provider);
+  const summaries = [
+    effectiveInstall === "installed" ? "@prunae installed on GitHub" : "Skipped · install it later",
+    endpoint.provider === "opendesign"
+      ? `${preset.label} · ${planById(endpoint.plan).label} · ${endpoint.model}`
+      : `${preset.label} · ${endpoint.model}`,
+    `${enabledCount} of ${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`,
+  ];
+
+  const body = (index: number) =>
+    index === 0 ? (
+      <GithubStep status={effectiveInstall} hint={installHint} onInstall={onInstall} onVerify={() => void onVerify()} />
+    ) : index === 1 ? (
+      <LlmStep
+        mode={mode}
+        secretError={secretError}
+        endpoint={endpoint}
+        connection={connection}
+        onProvider={selectProvider}
+        onChange={updateEndpoint}
+        onTest={() => void onTest()}
+      />
+    ) : (
+      <ReposStep
+        repos={repos}
+        enabled={enabled}
+        onToggle={(id, value) => setEnabled((prev) => ({ ...prev, [id]: value }))}
+        onToggleAll={(value) => setEnabled(Object.fromEntries(repos.map((r) => [r.id, value])))}
+      />
+    );
 
   return (
-    <section
-      aria-labelledby="onboarding-title"
-      className={cn("overflow-hidden rounded-xl border border-border bg-card text-card-foreground", className)}
-    >
-      <header className="border-b border-border px-5 pt-4 pb-0">
-        <div className="flex items-baseline justify-between gap-4">
-          <h2 id="onboarding-title" className="text-[13px] font-medium">
+    <section aria-labelledby="onboarding-title" className={cn("mx-auto w-full max-w-[640px]", className)}>
+      <header className="mb-4 flex items-end justify-between gap-4 px-1">
+        <div className="space-y-1">
+          <h2 id="onboarding-title" className="text-[15px] font-semibold tracking-tight">
             Set up Prunae
           </h2>
-          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-            {done ? STEPS.length : step}/{STEPS.length} complete
-          </span>
+          <p className="text-[12px] text-muted-foreground">
+            Three steps, about five minutes. You can change any of it later.
+          </p>
         </div>
-        <ol className="mt-3 grid grid-cols-3 gap-2" aria-label="Setup steps">
-          {STEPS.map((s, index) => {
-            const complete = done || index < step;
-            const current = !done && index === step;
-            return (
-              <li key={s.id}>
-                <button
-                  type="button"
-                  disabled={!complete || done}
-                  onClick={() => goTo(index)}
-                  aria-current={current ? "step" : undefined}
-                  className={cn(
-                    "flex w-full items-center gap-2 pb-3 text-left text-[12px] outline-none transition-colors duration-150 focus-visible:text-foreground",
-                    current
-                      ? "text-foreground"
-                      : complete
-                        ? "text-muted-foreground hover:text-foreground"
-                        : "text-muted-foreground/80",
-                    complete && !done ? "cursor-pointer" : "cursor-default",
-                  )}
-                >
-                  <StepDot index={index} complete={complete} current={current} />
-                  <span className="truncate">{s.short}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-        <div className="relative -mx-5 h-px bg-border" aria-hidden="true">
-          <motion.div
-            className="absolute inset-0 origin-left bg-ember"
-            initial={false}
-            animate={{ scaleX: progress }}
-            transition={{ duration: 0.3, ease: EASE_IN_OUT }}
-          />
-        </div>
+        <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+          {completeCount}/{STEPS.length} complete
+        </span>
       </header>
-
-      <div className="relative min-h-[220px] overflow-hidden">
-        <AnimatePresence initial={false} mode="popLayout" custom={direction}>
-          <motion.div
-            key={done ? "done" : STEPS[step]?.id}
-            custom={direction}
-            variants={stepVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-            className="p-5"
-          >
-            {done ? (
-              <DoneStep count={enabledCount} onRestart={restart} />
-            ) : step === 0 ? (
-              <GithubStep
-                status={effectiveInstall}
-                hint={installHint}
-                onInstall={onInstall}
-                onVerify={() => void onVerify()}
-              />
-            ) : step === 1 ? (
-              <LlmStep
-                mode={mode}
-                secretError={secretError}
-                endpoint={endpoint}
-                connection={connection}
-                onProvider={selectProvider}
-                onChange={updateEndpoint}
-                onTest={() => void onTest()}
-              />
-            ) : (
-              <ReposStep
-                repos={repos}
-                enabled={enabled}
-                onToggle={(id, value) => setEnabled((prev) => ({ ...prev, [id]: value }))}
-                onToggleAll={(value) => setEnabled(Object.fromEntries(repos.map((r) => [r.id, value])))}
-              />
-            )}
-          </motion.div>
-        </AnimatePresence>
+      <div className="relative mb-3 h-0.5 overflow-hidden rounded-full bg-border" aria-hidden="true">
+        <motion.div
+          className="absolute inset-0 origin-left rounded-full bg-ember"
+          initial={false}
+          animate={{ scaleX: completeCount / STEPS.length }}
+          transition={{ duration: 0.3, ease: EASE_IN_OUT }}
+        />
       </div>
 
-      {done ? null : (
-        <footer className="flex items-center justify-between gap-3 border-t border-border px-5 py-3">
-          <Button
+      <ol
+        aria-label="Setup steps"
+        className="overflow-hidden rounded-xl border border-border bg-card text-card-foreground"
+      >
+        {STEPS.map((s, index) => {
+          const current = !done && index === step;
+          const skipped = !done && !current && isSkipped(index);
+          const complete = done || (passed[index] === true && !current && !skipped);
+          return (
+            <li
+              key={s.id}
+              aria-current={current ? "step" : undefined}
+              className={cn("border-border not-last:border-b", !current && !complete && !skipped && "opacity-55")}
+            >
+              {current ? (
+                <div className="flex gap-3 p-4 sm:p-5">
+                  <StepDot index={index} complete={false} current />
+                  <motion.div
+                    key={s.id}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.2, ease: EASE_OUT }}
+                    className="min-w-0 flex-1"
+                  >
+                    {body(index)}
+                    <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+                      {index === 0 && effectiveInstall !== "installed" ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="pressable text-[13px] text-muted-foreground"
+                          onClick={advance}
+                        >
+                          Skip for now
+                        </Button>
+                      ) : null}
+                      {index < STEPS.length - 1 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="pressable text-[13px] disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+                          onClick={advance}
+                          disabled={!canContinue}
+                        >
+                          Continue
+                          <ArrowRight />
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="pressable text-[13px]"
+                          disabled={saving}
+                          onClick={() => void finish()}
+                        >
+                          {saving ? <LoaderCircle className="animate-spin" /> : null}
+                          {enabledCount > 0
+                            ? `Enable auto-review on ${enabledCount} ${enabledCount === 1 ? "repository" : "repositories"}`
+                            : "Finish setup"}
+                        </Button>
+                      )}
+                    </div>
+                  </motion.div>
+                </div>
+              ) : (
+                <div className="flex min-h-12 items-center gap-3 px-4 py-2.5 sm:px-5">
+                  <StepDot index={index} complete={complete} current={false} />
+                  <div className="min-w-0 flex-1 sm:flex sm:items-baseline sm:gap-3">
+                    <p className="shrink-0 text-[13px] font-medium">{s.title}</p>
+                    <p className="truncate text-[12px] text-muted-foreground">
+                      {complete || skipped ? summaries[index] : s.pending}
+                    </p>
+                  </div>
+                  {(complete || skipped) && !done ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`${skipped ? "Resume" : "Edit"} ${s.title}`}
+                      className="pressable h-7 shrink-0 px-2 text-[12px] text-muted-foreground"
+                      onClick={() => setStep(index)}
+                    >
+                      {skipped ? "Resume" : "Edit"}
+                    </Button>
+                  ) : null}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+
+      {done ? <DoneStep count={enabledCount} onRestart={restart} /> : null}
+
+      {onSkip && !done ? (
+        <div className="mt-4 text-center">
+          <button
             type="button"
-            variant="ghost"
-            size="sm"
-            className="pressable text-[13px] text-muted-foreground"
-            onClick={() => goTo(step - 1)}
-            disabled={step === 0}
+            onClick={onSkip}
+            className="rounded-sm text-[12px] text-muted-foreground underline-offset-4 outline-none transition-colors duration-150 hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <ArrowLeft />
-            Back
-          </Button>
-          <div className="flex items-center gap-2">
-            {step === 0 && effectiveInstall !== "installed" ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="pressable text-[13px] text-muted-foreground"
-                onClick={() => goTo(1)}
-              >
-                Skip for now
-              </Button>
-            ) : null}
-            {step < STEPS.length - 1 ? (
-              <Button
-                type="button"
-                size="sm"
-                className="pressable text-[13px] disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
-                onClick={() => goTo(step + 1)}
-                disabled={!canContinue}
-              >
-                Continue
-                <ArrowRight />
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                size="sm"
-                className="pressable text-[13px]"
-                disabled={saving}
-                onClick={() => void finish()}
-              >
-                {saving ? <LoaderCircle className="animate-spin" /> : null}
-                {enabledCount > 0
-                  ? `Enable auto-review on ${enabledCount} ${enabledCount === 1 ? "repository" : "repositories"}`
-                  : "Finish setup"}
-              </Button>
-            )}
-          </div>
-        </footer>
-      )}
+            Skip setup
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -390,7 +404,7 @@ function StepDot({ index, complete, current }: { index: number; complete: boolea
     <span
       aria-hidden="true"
       className={cn(
-        "relative inline-flex size-[18px] shrink-0 items-center justify-center rounded-full border font-mono text-[10px] tabular-nums transition-colors duration-200",
+        "relative mt-px inline-flex size-[18px] shrink-0 items-center justify-center rounded-full border font-mono text-[10px] tabular-nums transition-colors duration-200",
         complete
           ? "border-ember bg-ember text-background"
           : current
@@ -422,8 +436,8 @@ function StepDot({ index, complete, current }: { index: number; complete: boolea
 
 function StepHeading({ title, description }: { title: string; description: ReactNode }) {
   return (
-    <div className="mb-5 space-y-1">
-      <h3 className="text-[15px] font-semibold tracking-tight">{title}</h3>
+    <div className="mb-4 space-y-1">
+      <h3 className="text-[14px] leading-[18px] font-semibold tracking-tight">{title}</h3>
       <p className="max-w-prose text-[13px] leading-relaxed text-muted-foreground">{description}</p>
     </div>
   );
@@ -849,7 +863,7 @@ function ReposStep({
 
 function DoneStep({ count, onRestart }: { count: number; onRestart: () => void }) {
   return (
-    <div className="flex min-h-[300px] flex-col items-center justify-center gap-4 text-center">
+    <div className="mt-6 flex flex-col items-center justify-center gap-3 text-center">
       <motion.span
         initial={{ opacity: 0, scale: 0.85 }}
         animate={{ opacity: 1, scale: 1 }}

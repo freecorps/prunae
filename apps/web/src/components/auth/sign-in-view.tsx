@@ -208,7 +208,7 @@ export function SignInView({ onBack }: SignInViewProps = {}) {
                 {...fieldProps("password")}
                 type="password"
                 autoComplete={mode === "sign-in" ? "current-password" : "new-password"}
-                placeholder={mode === "sign-up" ? `At least ${MIN_PASSWORD} characters` : "••••••••"}
+                placeholder={mode === "sign-up" ? `At least ${MIN_PASSWORD} characters` : "Your password"}
               />
             </FormField>
 

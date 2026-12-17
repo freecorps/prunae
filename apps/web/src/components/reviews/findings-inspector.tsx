@@ -1,6 +1,7 @@
 import { ChevronRight, ExternalLink, ThumbsDown, ThumbsUp } from "lucide-react";
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { InlineCode } from "@/components/common/inline-code";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
@@ -61,11 +62,11 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
     <div className="space-y-4">
       {sections.map((section) => (
         <section key={section.severity} aria-label={`${SEVERITY_LABEL[section.severity]} findings`}>
-          <h4 className="mb-1.5 flex items-center gap-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+          <h3 className="mb-2 flex items-center gap-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
             <SeverityMark severity={section.severity} />
             {SEVERITY_LABEL[section.severity]}
             <span className="font-mono tabular-nums">{section.groups.length}</span>
-          </h4>
+          </h3>
           <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
             {section.groups.map((group) => (
               <li key={group.primary.id}>
@@ -117,7 +118,7 @@ function FindingItem({
           <span
             className={cn("block text-[13px] leading-snug", dismissed && "line-through decoration-muted-foreground/60")}
           >
-            {finding.title}
+            <InlineCode text={finding.title} />
           </span>
           <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
             <span className="truncate">{findingLocation(finding)}</span>
@@ -236,7 +237,7 @@ function Snippet({ label, accent = false, children }: { label: string; accent?: 
     >
       <figcaption
         className={cn(
-          "border-b px-2.5 py-1 font-mono text-[10.5px]",
+          "border-b px-2.5 py-1 font-mono text-[11px]",
           accent ? "border-success/25 text-success" : "border-border text-muted-foreground",
         )}
       >
@@ -250,27 +251,8 @@ function Snippet({ label, accent = false, children }: { label: string; accent?: 
 /** Unhighlighted stand-in while the highlighter loads: same box, so nothing shifts when colors arrive. */
 function PlainCode({ code }: { code: string }) {
   return (
-    <pre className="overflow-auto p-4 font-mono text-[12px] text-foreground">
+    <pre className="overflow-auto p-3 font-mono text-[12px] leading-relaxed text-foreground">
       <code>{code}</code>
     </pre>
-  );
-}
-
-/** Renders `backtick` spans of a finding body as inline code. */
-function InlineCode({ text }: { text: string }) {
-  const parts = text.split(/(`[^`]+`)/g);
-  return (
-    <>
-      {parts.map((part, index) =>
-        part.startsWith("`") && part.endsWith("`") && part.length > 1 ? (
-          // oxlint-disable-next-line react/no-array-index-key -- static split of immutable text
-          <code key={index} className="rounded bg-muted px-1 py-px font-mono text-[11.5px]">
-            {part.slice(1, -1)}
-          </code>
-        ) : (
-          part
-        ),
-      )}
-    </>
   );
 }

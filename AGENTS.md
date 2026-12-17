@@ -55,7 +55,9 @@ components freshly using Ember and FreeCorps conventions.
   - `apps/web/src/components/ai-elements/` — Vercel AI Elements (`shimmer`, `reasoning`, `chain-of-thought`, `tool`,
     `code-block`, `conversation`, `message`, `sources`, `suggestion`, `task`) ready to customize for live PR review
     stages, reasoning traces, tool lookups, diff evidence, and `@prunae` chat.
-  - `motion` (`motion/react`) for spring/layout transitions and `recharts` for cost/allowance/quality charts.
+  - `motion` (`motion/react`) for spring/layout transitions, `@number-flow/react` for live numbers, and plain SVG/CSS
+    bars for charts (add `recharts` back only when a chart genuinely needs axes and tooltips). Split views use
+    shadcn `Resizable`; mobile detail surfaces use the vaul `Drawer`.
 - **Installed skills (`.claude/skills/`):** Emil Kowalski's design-engineering & animation skills (`emil-design-eng`,
   `animate`, `choreograph`, `review-animations`, `animation-performance`, `animation-vocabulary`, `ask-sonner`,
   `break-ui`, `find-animation-opportunities`, `gestures`, `improve-animations`, `pick-ui-library`, `prototype`,

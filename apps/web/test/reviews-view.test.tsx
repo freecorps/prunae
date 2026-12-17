@@ -10,9 +10,6 @@ vi.mock("shiki", () => ({
     `<pre><code>${code.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code></pre>`,
 }));
 
-const sourceIndicator = (label: "Live" | "Preview") =>
-  screen.getAllByText(label).find((el) => el.closest('[title="Data source"]'));
-
 function openView(view: "reviews" | "repositories") {
   window.history.replaceState(null, "", `/#/${view}`);
   return renderApp({ initialSession: PREVIEW_SESSION });
@@ -23,33 +20,41 @@ const rows = () => within(list()).getAllByRole("button");
 const detail = () => screen.getByRole("region", { name: "Review detail" });
 const detailTitle = () => within(detail()).getByRole("heading", { level: 2 }).textContent ?? "";
 const row = (pr: number) => within(list()).getByRole("button", { name: new RegExp(`^#${pr} `) });
+const detailTab = (name: "Findings" | "Pipeline" | "Diagnostics") =>
+  within(screen.getByRole("group", { name: "Review sections" })).getByRole("button", { name: new RegExp(`^${name}`) });
 const filter = (label: string) =>
   within(screen.getByRole("group", { name: "Filter reviews" })).getByRole("button", { name: new RegExp(`^${label}`) });
 
 describe("reviews view", () => {
   useCleanPage();
 
-  it("lists reviews with repo, trigger, live status, coverage, duration and cost", async () => {
+  it("lists reviews as two-line rows: status glyph, title, repo, author, trigger, duration and cost", async () => {
     openView("reviews");
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Reviews" })).toBeTruthy();
+    // Full-bleed inbox: no page heading, filters live in the top bar.
+    await screen.findByRole("list", { name: "Reviews" });
+    expect(screen.queryByRole("heading", { level: 1, name: "Reviews" })).toBeNull();
+    expect(screen.getByRole("group", { name: "Filter reviews" }).closest("main")).toBeNull();
     expect(rows()).toHaveLength(7);
 
     const live = row(142);
-    expect(live.textContent).toContain("freecorps/prunae");
+    expect(live.textContent).toContain("prunae");
     expect(live.textContent).toContain("lin-park");
-    expect(live.textContent).toContain("synchronize");
     expect(live.textContent).toContain("Reviewing");
     expect(live.textContent).toContain("7/14");
-    expect(live.textContent).toContain("$0.03 · 0.008 cr");
+    expect(live.textContent).toContain("live");
 
     const blocked = row(318);
     expect(blocked.textContent).toContain("Changes requested");
+    expect(blocked.textContent).toContain("opened");
     expect(blocked.textContent).toContain("2m 14s");
-    expect(blocked.textContent).toContain("$0.04 · 0.011 cr");
+    expect(blocked.textContent).toContain("$0.04");
+    // Plan credits stay out of the row (tooltip and detail only).
+    expect(blocked.textContent).not.toContain(" cr");
     expect(row(315).textContent).toContain("Partial");
     expect(row(44).textContent).toContain("Critiquing");
-    expect(sourceIndicator("Preview")).toBeTruthy();
+    // A failed review shows why, in place of the meta line.
+    expect(row(312).textContent).toContain("Failed");
   });
 
   it("filters by live status and verdict", async () => {
@@ -112,10 +117,12 @@ describe("reviews view", () => {
     expect(document.activeElement).toBe(row(318));
   });
 
-  it("renders the live stage timeline with hedged and degraded part badges", async () => {
+  it("opens a running review on the vertical pipeline with nested part rows", async () => {
     openView("reviews");
     await screen.findByRole("list", { name: "Reviews" });
 
+    // Running, nothing to read yet: the detail opens on the pipeline.
+    expect(detailTab("Pipeline").getAttribute("aria-pressed")).toBe("true");
     const stages = within(detail()).getByRole("list", { name: "Pipeline stages" });
     expect(within(stages).getByLabelText("Prepare: done")).toBeTruthy();
     expect(within(stages).getByLabelText("Parts: active")).toBeTruthy();
@@ -135,12 +142,17 @@ describe("reviews view", () => {
     expect(within(parts).getByRole("article", { name: "Part 4" }).textContent).toContain("Queued");
 
     fireEvent.click(row(315));
+    // A finished review opens on its findings; picking a tab sticks while moving through reviews.
+    expect(detailTab("Findings").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(detailTab("Pipeline"));
     const degraded = within(detail()).getByRole("article", { name: "Part 2" });
     expect(degraded.textContent).toContain("degraded");
     expect(degraded.textContent).toContain("hedged");
     expect(degraded.textContent).toContain("Done · fallback");
     expect(within(detail()).getByRole("article", { name: "Part 4" }).textContent).toContain("Left out");
     expect(within(detail()).getByLabelText("Publish: done")).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "j" });
+    expect(detailTab("Pipeline").getAttribute("aria-pressed")).toBe("true");
   });
 
   it("groups findings by severity, expands the snippet and sends feedback with a toast", async () => {
@@ -180,32 +192,46 @@ describe("reviews view", () => {
     await waitFor(() => expect(critical.textContent).toContain("Dismissed"));
   });
 
-  it("opens the diagnostics sheet with skipped files, stage notices, tokens and the trace key", async () => {
+  it("shows diagnostics as a tab: skipped files, stage notices, tokens and the trace key", async () => {
     openView("reviews");
     await screen.findByRole("list", { name: "Reviews" });
     fireEvent.click(row(315));
-    fireEvent.click(within(detail()).getByRole("button", { name: "Diagnostics" }));
+    fireEvent.click(detailTab("Diagnostics"));
 
-    const sheet = await screen.findByRole("dialog", { name: "Diagnostics" });
-    const skipped = within(sheet).getByRole("region", { name: "Skipped files" });
+    const panel = detail();
+    const skipped = within(panel).getByRole("region", { name: "Skipped files" });
     expect(skipped.textContent).toContain("pnpm-lock.yaml");
     expect(skipped.textContent).toContain("lockfile");
     expect(skipped.textContent).toContain("generated file");
 
-    const notices = within(sheet).getByRole("region", { name: "Stage notices" });
+    const notices = within(panel).getByRole("region", { name: "Stage notices" });
     expect(notices.textContent).toContain("stage_left_out");
     expect(notices.textContent).toContain("Part 4 left out");
 
-    const tokens = within(sheet).getByLabelText("Token breakdown");
+    const tokens = within(panel).getByLabelText("Token breakdown");
     expect(tokens.textContent).toContain("Input164,020");
     expect(tokens.textContent).toContain("Cached98,300");
     expect(tokens.textContent).toContain("Output18,744");
     expect(tokens.textContent).toContain("Reasoning21,610");
-    expect(sheet.textContent).toContain("traces/org_freecorps/rev_ember_315/41b9d0c.jsonl");
-    expect(within(sheet).getByRole("button", { name: "Copy key" })).toBeTruthy();
+    expect(panel.textContent).toContain("traces/org_freecorps/rev_ember_315/41b9d0c.jsonl");
+    expect(within(panel).getByRole("button", { name: "Copy key" })).toBeTruthy();
+  });
 
-    fireEvent.keyDown(sheet, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Diagnostics" })).toBeNull());
+  it("follows a deep link to one review, from the URL and from later hash changes", async () => {
+    window.history.replaceState(null, "", "/#/reviews?review=rev_ember_312");
+    renderApp({ initialSession: PREVIEW_SESSION });
+    await screen.findByRole("list", { name: "Reviews" });
+    await waitFor(() => expect(detailTitle()).toContain("move fixtures to R2-backed snapshots"));
+
+    fireEvent.click(filter("Approved"));
+    expect(rows()).toHaveLength(1);
+    act(() => {
+      window.location.hash = "#/reviews?review=rev_ember_318";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    // The link widens the filter so the review is visible, and selects it.
+    await waitFor(() => expect(detailTitle()).toContain("resume step after DO eviction"));
+    expect(filter("All").getAttribute("aria-pressed")).toBe("true");
   });
 
   it("shows an honest empty state for a live session without realtime data", async () => {
@@ -213,7 +239,6 @@ describe("reviews view", () => {
     renderApp({ initialSession: LIVE_SESSION });
 
     expect(await screen.findByText(/No reviews yet/)).toBeTruthy();
-    expect(sourceIndicator("Live")).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Reviews" })).toBeNull();
   });
 });
@@ -296,7 +321,7 @@ describe("repositories view", () => {
     expect(emberRow.textContent).toContain("Changes requested");
 
     fireEvent.click(screen.getByRole("button", { name: "Show reviews for freecorps/ember" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Reviews" })).toBeTruthy();
+    await screen.findByRole("list", { name: "Reviews" });
     expect(rows()).toHaveLength(3);
     expect(rows().every((r) => r.getAttribute("aria-label")?.includes("freecorps/ember"))).toBe(true);
 
