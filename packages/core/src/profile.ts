@@ -522,7 +522,7 @@ export function orgLayerFromSettings(settings: { reviewDefaults?: unknown; model
   for (const role of settings?.modelRoles ?? []) {
     const keys = role.role === "chat" ? undefined : ROLE_KEYS[role.role];
     if (!keys) continue;
-    if (role.model.trim()) fromRoles[keys.model] = role.model;
+    if (typeof role.model === "string" && role.model.trim()) fromRoles[keys.model] = role.model;
     // `auto` is the field default: a role row always carries a reasoning value, so `auto` means "not pinned".
     if (keys.reasoning && role.reasoning !== "auto") fromRoles[keys.reasoning] = role.reasoning;
   }

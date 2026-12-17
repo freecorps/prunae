@@ -42,6 +42,12 @@ describe("review settings descriptor", () => {
     }
   });
 
+  it("gives every non-text setting a default, so an override always starts from a concrete value", () => {
+    for (const field of REVIEW_SETTINGS) {
+      if (field.kind.type !== "text") expect("default" in field, field.key).toBe(true);
+    }
+  });
+
   it("keeps presets off cost keys, so `level` in .prunae.yaml never changes spend", () => {
     for (const level of REVIEW_LEVELS) {
       const preset = presetValues(level);

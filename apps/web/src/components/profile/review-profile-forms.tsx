@@ -89,7 +89,7 @@ export function OrgReviewDefaults() {
 function OrgDefaultsForm({ initial }: { initial: OrgProfile }) {
   const { saveOrgProfile } = useReviewsData();
   const [draft, setDraft] = useState<ProfileLayer>(initial.values);
-  const [guard, setGuard] = useState<RepoFileOverrides>(initial.repoFileOverrides ?? DEFAULT_REPO_FILE_OVERRIDES);
+  const [guard, setGuard] = useState<RepoFileOverrides>(initial.repoFileOverrides);
   const [saving, setSaving] = useState(false);
   const errors = useMemo(() => validateLayerInput(draft).errors, [draft]);
   const dirty = stored(draft) !== stored(initial.values) || guard !== initial.repoFileOverrides;

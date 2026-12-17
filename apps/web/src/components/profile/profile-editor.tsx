@@ -309,6 +309,12 @@ function NumberControl({
   onChange: (value: unknown) => void;
 }) {
   const [text, setText] = useState(value === undefined ? "" : String(value));
+  // Resync when the layer changes from outside (Revert, a pushed save) without clobbering what is being typed.
+  const [synced, setSynced] = useState(value);
+  if (value !== synced) {
+    setSynced(value);
+    if (Number(text) !== value || text.trim() === "") setText(value === undefined ? "" : String(value));
+  }
   const parsed = Number(text);
   const invalid = text.trim() === "" || !Number.isFinite(parsed) || parsed < min || parsed > max;
   return (
