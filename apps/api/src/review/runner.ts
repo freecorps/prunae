@@ -616,6 +616,9 @@ export async function runSidePass(input: SidePassInput, deps: RunnerDeps): Promi
     },
     false,
   );
-  if (fast.ok) return completed(fast.value, fast.source, fallback);
+  if (fast.ok) {
+    const cut = fast.truncated ? "; the fast pass was cut off by the output cap and its incomplete last finding was dropped" : "";
+    return completed(fast.value, fast.source, { reason: `${fallback.reason}${cut}`, code: fallback.code });
+  }
   return leftOut(`${fallback.reason}; fast pass failed: ${fast.error}`, fallback);
 }

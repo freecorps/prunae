@@ -56,6 +56,7 @@ export function priorRoundGaps(record: PriorRoundRecord): string[] {
   if (!record.trace || !record.publish) return ["its trace is unavailable"];
   if (record.publish.verdict?.verdict === "partial") gaps.push("partial verdict");
   const parts = record.trace.diagnostics?.parts;
+  if (!parts) gaps.push("its part diagnostics are unavailable");
   if ((parts?.degraded ?? 0) > 0) gaps.push(`${parts?.degraded} degraded part(s)`);
   if ((parts?.failed ?? 0) > 0) gaps.push(`${parts?.failed} failed part(s)`);
   const outcome = record.critique?.outcome;

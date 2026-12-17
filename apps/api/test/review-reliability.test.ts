@@ -269,7 +269,9 @@ describe("diagnostics, summary coherence and incremental scope", () => {
     expect(
       priorRoundGaps({ ...complete, trace: { diagnostics: { findingsDrafted: 2, parts: { degraded: 0, failed: 0 } } }, critique: null }),
     ).toEqual(["its critique record is unavailable"]);
-    expect(priorRoundGaps({ ...complete, trace: { diagnostics: { findingsDrafted: 0 } }, critique: null })).toEqual([]);
+    expect(priorRoundGaps({ ...complete, trace: { diagnostics: { findingsDrafted: 0, parts: { degraded: 0, failed: 0 } } }, critique: null })).toEqual([]);
+    // A trace without part counters cannot prove its parts were complete.
+    expect(priorRoundGaps({ ...complete, trace: { diagnostics: {} } })).toEqual(["its part diagnostics are unavailable"]);
     expect(
       priorRoundGaps({
         trace: { diagnostics: { parts: { degraded: 3, failed: 1 } } },
