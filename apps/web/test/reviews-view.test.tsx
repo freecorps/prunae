@@ -15,6 +15,14 @@ function openView(view: "reviews" | "repositories") {
   return renderApp({ initialSession: PREVIEW_SESSION });
 }
 
+/** Opens a repository's review-budget select and picks an option by its label. */
+async function pickBudget(trigger: HTMLElement, label: string) {
+  // A disabled trigger swallows the click; fail here rather than as a missing option later.
+  expect(trigger.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("option", { name: label }));
+}
+
 const list = () => screen.getByRole("list", { name: "Reviews" });
 const rows = () => within(list()).getAllByRole("button");
 const detail = () => screen.getByRole("region", { name: "Review detail" });
@@ -265,34 +273,34 @@ describe("repositories view", () => {
     openView("repositories");
     const budget = (await screen.findByRole("combobox", {
       name: "Review budget for freecorps/ember",
-    })) as HTMLSelectElement;
-    fireEvent.change(budget, { target: { value: "600" } });
+    })) as HTMLButtonElement;
+    await pickBudget(budget, "10 min");
     expect(save).toHaveBeenCalledWith([{ repoId: "repo_ember", timeBudgetSeconds: 600 }]);
     await act(async () => {
       await publish(600);
     });
-    expect(budget.value).toBe("600");
+    expect(budget.textContent).toBe("10 min");
     expect(budget.disabled).toBe(true);
     await act(async () => {
       await publish(300);
       finish(false);
     });
-    await waitFor(() => expect(budget.value).toBe("300"));
+    await waitFor(() => expect(budget.textContent).toBe("5 min"));
     expect(budget.disabled).toBe(false);
     expect(await screen.findByText("Couldn't save the review budget for freecorps/ember")).toBeTruthy();
-    fireEvent.change(budget, { target: { value: "900" } });
+    await pickBudget(budget, "15 min");
     finish(true);
     await waitFor(() => expect(budget.disabled).toBe(false));
     // A successful response alone must never pin a local selection over the current snapshot.
-    expect(budget.value).toBe("300");
+    expect(budget.textContent).toBe("5 min");
     await act(async () => {
       await publish(900);
     });
-    expect(budget.value).toBe("900");
+    expect(budget.textContent).toBe("15 min");
     await act(async () => {
       await publish(120);
     });
-    expect(budget.value).toBe("120");
+    expect(budget.textContent).toBe("2 min");
   });
 
   it("toggles auto-review and jumps to a repository's reviews", async () => {
@@ -311,10 +319,10 @@ describe("repositories view", () => {
     const emberRow = screen.getByRole("row", { name: /freecorps\/ember/ });
     expect(emberRow.textContent).toContain("main");
     const budget = () =>
-      screen.getByRole("combobox", { name: "Review budget for freecorps/ember" }) as HTMLSelectElement;
-    expect(budget().value).toBe("300");
-    fireEvent.change(budget(), { target: { value: "600" } });
-    await waitFor(() => expect(budget().value).toBe("600"));
+      screen.getByRole("combobox", { name: "Review budget for freecorps/ember" }) as HTMLButtonElement;
+    expect(budget().textContent).toBe("5 min");
+    await pickBudget(budget(), "10 min");
+    await waitFor(() => expect(budget().textContent).toBe("10 min"));
     expect(
       screen.getByRole("combobox", { name: "Review budget for freecorps/legacy-site" }).hasAttribute("disabled"),
     ).toBe(true);

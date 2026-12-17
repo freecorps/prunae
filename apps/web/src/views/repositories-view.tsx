@@ -1,5 +1,5 @@
 import { makeFunctionReference } from "@freecorps/ember-client";
-import { ArrowRight, ChevronDown, GitBranch, RefreshCw } from "lucide-react";
+import { ArrowRight, GitBranch, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { formatAgo, isRunning, reviewStateLabel } from "@/components/reviews/format";
@@ -7,6 +7,7 @@ import { ReviewStatusGlyph, Tag } from "@/components/reviews/review-badges";
 import type { RepositoryRow, ReviewRow } from "@/components/reviews/types";
 import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useSession } from "@/lib/session";
@@ -242,27 +243,27 @@ function ReviewBudget({ repo }: { repo: RepositoryRow }) {
       toast.error(`Couldn't save the review budget for ${repo.fullName}`);
     }
   };
-  // A native select (keyboard, mobile pickers and form semantics for free) dressed like the shadcn trigger: no OS
-  // chrome on the closed control, our own chevron.
+  const label = (seconds: number) => (seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds}s`);
   return (
-    <span className="relative inline-flex">
-      <select
-        className="h-7 w-24 cursor-pointer appearance-none rounded-md border border-border bg-transparent pr-7 pl-2.5 font-mono text-[12px] tabular-nums shadow-xs outline-none transition-colors duration-150 hover:bg-accent/50 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
+    <Select
+      value={String(repo.timeBudgetSeconds)}
+      disabled={!repo.enabled || saving}
+      onValueChange={(value) => void change(Number(value))}
+    >
+      <SelectTrigger
+        size="sm"
+        className="h-7 w-24 font-mono text-[12px] tabular-nums"
         aria-label={`Review budget for ${repo.fullName}`}
-        value={repo.timeBudgetSeconds}
-        disabled={!repo.enabled || saving}
-        onChange={(event) => void change(Number(event.target.value))}
       >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent position="popper" align="end">
         {options.map((seconds) => (
-          <option key={seconds} value={seconds}>
-            {seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds}s`}
-          </option>
+          <SelectItem key={seconds} value={String(seconds)} className="font-mono text-[12px] tabular-nums">
+            {label(seconds)}
+          </SelectItem>
         ))}
-      </select>
-      <ChevronDown
-        className="pointer-events-none absolute top-1/2 right-2 size-3.5 -translate-y-1/2 text-muted-foreground"
-        aria-hidden="true"
-      />
-    </span>
+      </SelectContent>
+    </Select>
   );
 }
