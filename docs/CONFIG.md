@@ -75,15 +75,16 @@ Costs & Models (or on the repository) only.
 | `level` | `quiet` \| `balanced` \| `thorough` | `balanced` | Picks the preset for the behaviour knobs. |
 | `models.review.model` | model id | provider default | Model of review parts and side passes. Cost key. |
 | `models.review.reasoning` | `auto` \| `none` \| `low` \| `medium` \| `high` | `auto` | Thinking effort of review turns. `auto` uses the model's recommendation for the role; `none` disables thinking. Cost key. |
-| `models.verify.model` | model id | the review model | Model of the self-critique that grades every draft (the `critique` role). Cost key. |
-| `models.verify.reasoning` | `auto` \| `none` \| `low` \| `medium` \| `high` | `auto` | Thinking effort of critique batches. `auto` uses the model's recommendation for the role. Cost key. |
+| `models.verify.model` | model id | the review model | Model of the verifier that investigates every draft, one at a time (the `critique` role). Cost key. |
+| `models.verify.reasoning` | `auto` \| `none` \| `low` \| `medium` \| `high` | `auto` | Thinking effort of verifier turns. `auto` uses the model's recommendation for the role. A failed verifier call is retried once without thinking whatever this says. Cost key. |
 | `models.mechanical.model` | model id | the review model | Model of the single non-thinking fallback call. Cost key. |
 | `budget.time_seconds` | integer 1–900 | `300` | Seconds of model work per review stage (see ARCHITECTURE.md, Budget & Degradation Contract). Cost key. |
 | `comments.max_inline` | integer 0–50 | `15` | Inline comments per review. The rest are listed in the summary. |
 | `comments.min_severity` | `critical` \| `high` \| `medium` \| `low` \| `info` | `medium` | Findings below this severity are listed in the summary instead of posted inline. |
 | `comments.nits` | `off` \| `summary` \| `inline` | `summary` | `low` and `info` findings: `off` drops them (recorded as dismissed), `summary` lists them in the summary, `inline` treats them like any other finding (still subject to `min_severity`). |
-| `verify.min_confidence` | number 0–1 | `0.5` | Confidence a draft graded `likely` needs to be kept. `proven` drafts are always kept; `dismissed` never. |
-| `verify.unverified_min_confidence` | number 0–1 | `0.85` | Confidence a draft graded `unverified` needs to be kept. |
+| `verify.rounds` | integer 0–4 | `2` | Lookup rounds the verifier may spend per draft (reading head or base files, searching, finding usages) before it must answer. `0` answers from the supplied excerpts alone. Each round is one model call. |
+| `verify.inline` | `confirmed_only` \| `confirmed_and_likely` | `confirmed_only` | Which verifier outcomes become inline comments. `confirmed_only` posts only drafts the verifier confirmed. `confirmed_and_likely` also posts *likely* drafts (undetermined, but every rubric answer was yes), at most `medium`. |
+| `verify.min_confidence` | number 0–1 | `0.5` | Reviewer confidence a likely draft needs to be posted under `confirmed_and_likely`. No effect under `confirmed_only`. |
 | `gates.quote` | `required` \| `prefer` \| `off` | `required` | Quote gate. Each finding quotes the head-side code it is about and is re-anchored to where that quote occurs. `required`: a quote found nowhere in the file drops the finding (`quote_not_found`), and a quoted range outside the change (± 3 lines) drops it too (`unchanged_code`, except security findings). `prefer`: a quote that is not found keeps the finding, marked unanchored. `off`: no quote or change checks. Findings without a quote are always kept, marked unanchored. |
 | `gates.hedging` | boolean | `true` | Drops findings that only ask to verify, confirm, consider, document or test something, speculate ("might", "could potentially") or ask a question, when no clause states a concrete failure (`hedging`). Security findings are exempt. English and Portuguese. |
 | `gates.rejected_memory` | `same_pr` \| `repo` \| `off` | `repo` | Drops drafts that repeat a finding a maintainer rejected (dismissed, `-1`, `@prunae ignore`, a disputing reply): `same_pr` within the PR; `repo` also near-identical ones (same file, enclosing symbol and category, title tokens ≥ 0.8 Jaccard) from other PRs, never for `security` or `data-loss` (`previously_rejected`). |
@@ -128,8 +129,8 @@ Only behaviour keys differ between levels.
 | `comments.max_inline` | 5 | 15 | 30 |
 | `comments.min_severity` | `high` | `medium` | `low` |
 | `comments.nits` | `off` | `summary` | `inline` |
+| `verify.inline` | `confirmed_only` | `confirmed_only` | `confirmed_and_likely` |
 | `verify.min_confidence` | 0.6 | 0.5 | 0.4 |
-| `verify.unverified_min_confidence` | 0.9 | 0.85 | 0.75 |
 | every other key | default | default | default |
 
 ## Example `.prunae.yaml`
@@ -142,7 +143,8 @@ review:
     max_inline: 8          # quiet would post 5
     nits: "off"            # quote it, or write `off` (YAML reads a bare off as false; both mean off)
   verify:
-    min_confidence: 0.7
+    rounds: 3              # one more lookup round per draft than the default
+    inline: confirmed_only
   gates:
     quote: prefer          # keep findings whose quote is not found, marked unanchored
     rejected_memory: same_pr
@@ -168,6 +170,15 @@ checks:                    # pre-merge checks and the merge gate are unchanged
 
 The Repositories view's **Copy as .prunae.yaml** button produces this section from a repository's effective
 dashboard configuration (cost keys are left out under `behavior`).
+
+## Retired settings
+
+A retired key is ignored. In `.prunae.yaml` it produces a warning that names its replacement; in a stored org or
+repository layer it is dropped silently, so dashboards saved before the change keep loading.
+
+| Key | Retired by | Migration |
+|---|---|---|
+| `verify.unverified_min_confidence` | the per-finding verifier | Drafts the verifier cannot confirm are never posted inline, whatever their confidence. High and critical ones with confidence of at least 0.7 are listed under "Needs a human look". To post more, set `verify.inline: confirmed_and_likely`. `verify.min_confidence` now gates only those likely drafts. |
 
 ## Adding a setting
 
