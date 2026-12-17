@@ -584,9 +584,10 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
 
 function ModeBadge({ mode }: { mode: "live" | "preview" }) {
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border px-2 py-0.5 font-mono text-[11px] text-muted-foreground max-sm:size-6 max-sm:justify-center max-sm:px-0">
       <span aria-hidden="true" className={cn("size-1.5 rounded-full", mode === "live" ? "bg-success" : "bg-ember")} />
-      {mode === "live" ? "Live" : "Preview"}
+      <span className="hidden sm:inline">{mode === "live" ? "Live" : "Preview"}</span>
+      <span className="sr-only sm:hidden">{mode === "live" ? "Live data" : "Preview data"}</span>
     </span>
   );
 }
