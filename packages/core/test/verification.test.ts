@@ -56,6 +56,25 @@ describe("decideVerification", () => {
   });
 });
 
+describe("unanchored drafts", () => {
+  const unanchored = { ...draft, unanchored: true };
+  it("post only when confirmed with a deciding line in the changed code", () => {
+    expect(decideVerification(unanchored, { ...yes, decidesInChange: true })).toMatchObject({ disposition: "post", grade: "proven" });
+    expect(decideVerification(unanchored, { ...yes, decidesInChange: false })).toEqual({ disposition: "human_look", grade: "likely", severity: "high", why: "unanchored" });
+    expect(decideVerification(unanchored, yes).disposition).toBe("human_look");
+    expect(decideVerification({ ...unanchored, severity: "medium" }, yes).disposition).toBe("drop");
+    // Anchored drafts do not need the check.
+    expect(decideVerification(draft, { ...yes, decidesInChange: false }).disposition).toBe("post");
+  });
+
+  it("are never posted as likely, and a held-back critical is not critical", () => {
+    expect(decideVerification(unanchored, { ...yes, verdict: "undetermined" }, likelyPolicy)).toMatchObject({ disposition: "human_look", grade: "unverified" });
+    const critical = { ...unanchored, severity: "critical" as const, category: "security" };
+    expect(decideVerification(critical, yes)).toMatchObject({ disposition: "human_look", severity: "high" });
+    expect(decideVerification(critical, { ...yes, decidesInChange: true })).toMatchObject({ disposition: "post", severity: "critical" });
+  });
+});
+
 describe("verifiedSeverity", () => {
   it("only ever lowers the draft's severity", () => {
     expect(verifiedSeverity(draft, { verdict: "confirmed", correctedSeverity: "low" })).toBe("low");

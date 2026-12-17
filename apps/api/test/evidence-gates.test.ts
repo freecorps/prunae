@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { signGitHubPayload } from "../src/github/signature.ts";
-import { CRITIQUE_SYSTEM_PROMPT } from "../src/review/critique.ts";
+import { VERIFY_SYSTEM_PROMPT } from "../src/review/critique.ts";
 import { PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
 import { parseSubmitReview, SUBMIT_REVIEW_TOOL } from "../src/review/tools.ts";
 import { setReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
@@ -195,8 +195,11 @@ function toolCalls(calls: { name: string; args: unknown }[]): Response {
   return new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
-/** Scripted model: the part submits `drafts`; critique grades every draft it is shown `proven`. */
-function fakeLlm(drafts: unknown[]) {
+/**
+ * Scripted model: the part submits `drafts`; the verifier confirms every draft it is shown, citing `decidingLine` (by
+ * default the line this diff changed).
+ */
+function fakeLlm(drafts: unknown[], decidingLine = "src/billing/invoice.ts:5") {
   const critiqueUsers: string[] = [];
   const fetch: FetchLike = async (_input, init) => {
     const body = JSON.parse(String(init.body));
@@ -205,23 +208,22 @@ function fakeLlm(drafts: unknown[]) {
     const user = messages.find((m) => m.role === "user")?.content ?? "";
     if (system === PART_SYSTEM_PROMPT) return toolCalls([{ name: "submit_review", args: { findings: drafts, summary: "Adds tax to invoices." } }]);
     if (system === SYSTEM_PASS_PROMPT || system === SECURITY_PASS_PROMPT) return toolCalls([{ name: "submit_review", args: { findings: [] } }]);
-    if (system === CRITIQUE_SYSTEM_PROMPT) {
+    if (system === VERIFY_SYSTEM_PROMPT) {
       critiqueUsers.push(user);
-      const ids = [...user.matchAll(/<finding id="(F\d+)">/g)].map((m) => m[1]);
-      return toolCalls([{ name: "submit_grades", args: { grades: ids.map((id) => ({ id, grade: "proven", reason: "shown by the quoted line" })) } }]);
+      const verdict = { verdict: "confirmed", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: [decidingLine], reason: "Shown by the quoted line." };
+      return toolCalls([{ name: "submit_verdict", args: verdict }]);
     }
     throw new Error(`unexpected prompt: ${system.slice(0, 60)}`);
   };
   return { fetch, critiqueUsers };
 }
 
-async function setupRepo(shard: string, drafts: unknown[]) {
+async function setupRepo(shard: string, drafts: unknown[], decidingLine?: string) {
   const github = fakeGitHub();
-  const llm = fakeLlm(drafts);
+  const llm = fakeLlm(drafts, decidingLine);
   setReviewRuntime({
     github: () => new GitHubClient({ auth: { token: GH_TOKEN }, fetch: github.fetch, sleep: async () => undefined }),
     llmFetch: llm.fetch,
-    critiqueBatchSize: 6,
   });
   const repoId = await ok("mutation", "repos:upsert", { githubRepoId: 5353, owner: "acme", name: "ledger", defaultBranch: "main", enabled: true, autoReview: true }, shard);
   const endpointId = await ok("mutation", "endpoints:create", { name: "llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 8 }, shard);
@@ -338,6 +340,17 @@ describe("evidence gates in the review workflow", () => {
     expect(gates.results.find((r: any) => r.title === D.miscounted.title)).toMatchObject({ outcome: "reanchored", from: 9, line: 5 });
     const trace = (await (await env.EMBER_FILES.get(review.r2TraceKey))!.json()) as any;
     expect(trace.diagnostics.gates).toMatchObject({ checked: 5, kept: 2, reanchored: 1, unanchored: 1 });
+  });
+
+  it("holds back an unanchored draft whose deciding lines miss the changed code", async () => {
+    const shard = "org:gates-unanchored";
+    const { llm, enqueue } = await setupRepo(shard, [D.noQuote], "src/billing/invoice.ts:6");
+    const reviewId = await enqueue();
+    const { findings } = await waitForReview(shard, reviewId);
+    const row = findings.find((f: any) => f.title === D.noQuote.title);
+    // Confirmed, but on an unchanged line: the location is only the reviewer's word, so it is not posted inline.
+    expect(row).toMatchObject({ status: "dismissed", gateOutcome: "unanchored", critiqueGrade: "likely", verifier: { verdict: "confirmed", decidingLines: ["src/billing/invoice.ts:6"] } });
+    expect(llm.critiqueUsers[0]).toContain("Anchor: unverified.");
   });
 
   it("drops a draft the maintainer already rejected in this PR", async () => {

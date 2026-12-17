@@ -1,6 +1,6 @@
 import { chunkDiffFiles, decideVerification, DEFAULT_GATE_SETTINGS, diffFilePath, filterDiffFiles, formatGateSummary, parseUnifiedDiff, renderReviewPart, runEvidenceGates, type AbsenceClaim, type GateDraft } from "@freecorps/prunae-core";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../review/budget.ts";
-import { enclosingSymbolExcerpt, hunkExcerpt, runVerification, surroundingExcerpt, VERIFY_LOOKUP_LIMITS, type VerifyItem } from "../review/critique.ts";
+import { enclosingSymbolExcerpt, hunkExcerpt, isAddedLine, runVerification, surroundingExcerpt, VERIFY_LOOKUP_LIMITS, type VerifyItem } from "../review/critique.ts";
 import { missingPaths } from "../review/focus.ts";
 import { executeLookups, type LookupSource } from "../review/lookups.ts";
 import { buildPrMap, buildSecurityDigest } from "../review/prompts.ts";
@@ -99,7 +99,7 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
       continue;
     }
     const { endLine: _old, ...rest } = d;
-    const draft = { ...rest, line: result.line, ...(result.endLine !== undefined ? { endLine: result.endLine } : {}) };
+    const draft = { ...rest, line: result.line, ...(result.endLine !== undefined ? { endLine: result.endLine } : {}), ...(result.outcome === "unanchored" ? { unanchored: true } : {}) };
     const text = snapshot.get(draft.path) ?? null;
     const symbol = enclosingSymbolExcerpt(text, draft.path, draft.line, draft.endLine);
     items.push({
@@ -124,10 +124,11 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
   const findings: PublishFinding[] = [];
   items.forEach(({ draft }, i) => {
     const result = verified.results[i];
-    const decision = decideVerification(draft, result?.verdict ?? null);
+    const answer = result?.verdict;
+    const decision = decideVerification(draft, answer ? { ...answer, decidesInChange: answer.decidingLines.some(l => isAddedLine(byPath, l.path, l.line)) } : null);
     // One line per draft, so a run can be read against its labels (where the verifier agreed and where it did not).
     notes.push(JSON.stringify({
-      draft: { path: draft.path, line: draft.line, severity: draft.severity, category: draft.category, confidence: draft.confidence, title: draft.title.slice(0, 160) },
+      draft: { path: draft.path, line: draft.line, ...(draft.unanchored ? { unanchored: true } : {}), severity: draft.severity, category: draft.category, confidence: draft.confidence, title: draft.title.slice(0, 160) },
       verdict: result?.verdict ? { v: result.verdict.verdict, r: result.verdict.reachable, i: result.verdict.introducedByPr, a: result.verdict.actionable, reason: result.verdict.reason.slice(0, 300) } : { status: result?.status ?? "missing", code: result?.code },
       rounds: result?.lookupRounds ?? 0,
       disposition: decision.disposition,

@@ -424,6 +424,7 @@ const F = {
     body: "computeTax returns amount * 0.2 unrounded, so totals carry fractional cents.",
     suggestion: "  const total = Math.round((amount + computeTax(amount)) * 100) / 100;",
     evidence: "const total = amount + computeTax(amount);",
+    quote: "  const total = amount + computeTax(amount);",
   },
   unusedImport: {
     path: "src/billing/invoice.ts",
@@ -434,6 +435,7 @@ const F = {
     title: "Unused import of computeTax",
     body: "computeTax is imported but never used.",
     evidence: 'import { computeTax } from "./tax";',
+    quote: 'import { computeTax } from "./tax";',
   },
   logIgnored: {
     path: "src/billing/invoice.ts",
@@ -444,6 +446,7 @@ const F = {
     title: "Result of `log()` is ignored",
     body: "The returned status is dropped.",
     evidence: "return { id, total };",
+    quote: "  return { id, total };",
   },
   outside: {
     path: "src/billing/invoice.ts",
@@ -464,6 +467,7 @@ const F = {
     title: "Result of `decodeURIComponent()` is ignored",
     body: "Same pattern as in invoice.ts.",
     evidence: "return decodeURIComponent(path);",
+    quote: "  return decodeURIComponent(path);",
   },
   unverified: {
     path: "src/api/routes.ts",
@@ -474,6 +478,7 @@ const F = {
     title: "Route may be called with undefined",
     body: "Callers might pass undefined.",
     evidence: "export function route(path: string) {",
+    quote: "export function route(path: string) {",
   },
   duplicate: {
     path: "src/billing/invoice.ts",
@@ -484,6 +489,7 @@ const F = {
     title: "Totals include unrounded tax",
     body: "Totals are not rounded to cents.",
     evidence: "const total = amount + computeTax(amount);",
+    quote: "  const total = amount + computeTax(amount);",
   },
   security: {
     path: "src/api/routes.ts",
@@ -494,6 +500,7 @@ const F = {
     title: "Decoded path reaches the file system unchecked",
     body: "An encoded ../ survives decoding and is used as a path.",
     evidence: "return decodeURIComponent(path);",
+    quote: "  return decodeURIComponent(path);",
   },
 };
 
@@ -652,7 +659,7 @@ describe("critique → publish workflow", () => {
     expect(billing.user).toContain("<enclosing_symbol>\nfunction createInvoice");
     expect(critiqueCalls.some((c) => claimTitle(c.user) === F.duplicate.title)).toBe(false);
     const usage = await ok("query", "usage:byReview", { reviewId }, shard);
-    expect(Object.fromEntries(usage.stages.map((s: any) => [s.stage, s.calls]))).toMatchObject({ critique: 7 });
+    expect(Object.fromEntries(usage.stages.map((s: any) => [s.stage, s.calls]))).toMatchObject({ critique: 6 });
 
     // Traces: verification decisions and the publication, redacted.
     const critiqueTrace = await r2Json(`traces/critique-publish/${reviewId}/critique.json`);

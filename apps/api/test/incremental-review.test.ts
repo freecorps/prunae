@@ -354,8 +354,11 @@ function toolCall(name: string, args: unknown): Response {
 
 const submit = (findings: unknown[], summary = "ok") => toolCall("submit_review", { findings, summary });
 
-function confirmed(): Response {
-  return toolCall("submit_verdict", { verdict: "confirmed", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: ["src/billing/invoice.ts:5"], reason: "the quoted line shows it" });
+/** Confirms the claim, citing its own location and the invoice line this PR changed. */
+function confirmed(user: string): Response {
+  const at = /^Location: (\S+?):(\d+)/m.exec(user);
+  const lines = [...(at ? [`${at[1]}:${at[2]}`] : []), "src/billing/invoice.ts:5"];
+  return toolCall("submit_verdict", { verdict: "confirmed", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: lines, reason: "the quoted line shows it" });
 }
 
 type Kind = "degraded" | "part" | "system" | "security" | "critique";
@@ -391,7 +394,7 @@ function fakeLlm(onPart: (call: LlmCall) => Response | Promise<Response>, rechec
         ? toolCall("submit_fix_verdict", { verdict: "fixed", deciding_lines: [`src/billing/invoice.ts:${recheckLine}`], reason: "The response includes currency." })
         : toolCall("submit_fix_verdict", { verdict: "undetermined", deciding_lines: [], reason: "Cannot tell." });
     }
-    if (kind === "critique") return confirmed();
+    if (kind === "critique") return confirmed(user);
     if (kind !== "part") return submit([]);
     return onPart(call);
   };
@@ -454,6 +457,7 @@ const ROUNDING = {
   title: "Tax is added to totals without rounding",
   body: "computeTax returns amount * RATE unrounded, so totals carry fractional cents.",
   evidence: "const total = amount + computeTax(amount);",
+  quote: "  const total = amount + computeTax(amount);",
 };
 
 const RATE_BUMP = {
@@ -465,6 +469,7 @@ const RATE_BUMP = {
   title: "Tax rate changed without a migration for open invoices",
   body: "Invoices created before the deploy are recomputed at 21%.",
   evidence: "export const RATE = 0.21;",
+  quote: "export const RATE = 0.21;",
 };
 
 afterEach(() => {
@@ -766,7 +771,7 @@ describe("incremental follow-up reviews", () => {
     const shard = "org:recheck-" + line;
     const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 },
       compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE } } };
-    const currency = { ...ROUNDING, title: "Invoice lacks currency", body: "Consumers cannot display the amount.", line: 6, evidence: "return { id, total };" };
+    const currency = { ...ROUNDING, title: "Invoice lacks currency", body: "Consumers cannot display the amount.", line: 6, evidence: "return { id, total };", quote: undefined };
     const { llm } = await setup(shard, repo, () => submit(repo.head === H1 ? [currency] : []), line);
     const first = await push(shard, H1, "opened");
     await waitForReview(shard, first.reviewId);

@@ -69,6 +69,8 @@ export interface CritiqueDraft {
   quote?: string;
   /** What the reviewer gave as proof (from the stage trace). */
   evidence?: string;
+  /** The evidence gates could not place the draft on a quoted line: its location is the reviewer's word only. */
+  unanchored?: boolean;
   source?: FindingSource;
   partIndex?: number;
 }
@@ -382,6 +384,11 @@ export function buildVerifyUserMessage(pr: PullRequestFacts, item: VerifyItem, r
     `Claim:\n${d.body.trim()}`,
   ];
   if (d.quote?.trim()) claim.push(`Quoted code:\n${d.quote.trimEnd()}`);
+  if (d.unanchored) {
+    claim.push(
+      "Anchor: unverified. The reviewer gave no quote that could be found in the head file, so this location may be wrong. Find the code the claim is about before you decide, and confirm only with deciding lines in code this diff changes.",
+    );
+  }
   if (d.evidence?.trim()) claim.push(`Reviewer's evidence:\n${d.evidence.trim()}`);
   if (d.suggestion?.trim()) claim.push(`Proposed replacement:\n${d.suggestion.trimEnd()}`);
   claim.push("</claim>");

@@ -1430,7 +1430,9 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     };
     if (d.endLine !== undefined) draft.endLine = d.endLine;
     if (d.suggestion !== undefined) draft.suggestion = d.suggestion;
-    if (typeof stage?.quote === "string" && stage.quote.trim() !== "") draft.quote = stage.quote;
+    const quote = d.quote ?? (typeof stage?.quote === "string" ? stage.quote : undefined);
+    if (quote !== undefined && quote.trim() !== "") draft.quote = quote;
+    if (d.gateOutcome === "unanchored") draft.unanchored = true;
     if (stage?.evidence !== undefined) draft.evidence = stage.evidence;
     if (stage?.source !== undefined) draft.source = stage.source;
     if (stage?.partIndex !== undefined) draft.partIndex = stage.partIndex;
@@ -1544,8 +1546,13 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     }
     const keeper = duplicateOf.get(d._id);
     const result = results.get(keeper ?? d._id);
-    const rubric = disproved ? { verdict: "refuted" as const, reachable: false, introducedByPr: false, actionable: false } : (result?.verdict ?? null);
-    const decision = decideVerification(d, rubric, policy);
+    const answer = result?.verdict;
+    const rubric = disproved
+      ? { verdict: "refuted" as const, reachable: false, introducedByPr: false, actionable: false }
+      : answer
+        ? { ...answer, decidesInChange: answer.decidingLines.some((l) => isAddedLine(diffFiles, l.path, l.line)) }
+        : null;
+    const decision = decideVerification({ ...d, unanchored: d.gateOutcome === "unanchored" }, rubric, policy);
     return {
       findingId: d._id,
       deferred: false as const,

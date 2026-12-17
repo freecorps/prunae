@@ -8,7 +8,9 @@
  *   ├─ confirmed, !reachable or !actionable ......................... drop          (grade dismissed)
  *   ├─ confirmed, reachable, actionable, !introduced_by_pr ........... pre-existing  (grade proven, summary only)
  *   ├─ confirmed, reachable, actionable, introduced_by_pr ............ post          (grade proven)
- *   ├─ undetermined, all three booleans true ("likely")
+ *   │     unanchored draft (no quote the gates could place) whose deciding lines miss the changed code
+ *   │     ......................................................... as undetermined (grade likely)
+ *   ├─ undetermined, all three booleans true ("likely"), anchored
  *   │     inline: confirmed_and_likely and confidence ≥ floor ....... post          (grade likely, ≤ medium)
  *   ├─ undetermined (or no answer) at high/critical, confidence ≥ 0.7  human look    (grade likely / unverified)
  *   └─ anything else ................................................ drop          (grade likely / unverified)
@@ -41,6 +43,8 @@ export interface VerifierRubric {
   actionable: boolean;
   /** A lower severity the verifier proposes. Never raises the draft's severity. */
   correctedSeverity?: Severity;
+  /** At least one deciding line is an added or changed line of this diff (computed by the caller, not the model). */
+  decidesInChange?: boolean;
 }
 
 export type VerificationDisposition = "post" | "pre_existing" | "human_look" | "drop";
@@ -53,6 +57,7 @@ export type VerificationWhy =
   | "not_reachable"
   | "not_actionable"
   | "likely"
+  | "unanchored"
   | "undetermined"
   | "unverified";
 
@@ -97,6 +102,11 @@ export interface VerificationDraft {
   category: string;
   /** The reviewer's own confidence, 0..1. */
   confidence: number;
+  /**
+   * The evidence gates could not place the draft on a quoted line (`gateOutcome: "unanchored"`). Its location is the
+   * model's word only, so it is posted only when confirmed with a deciding line in the changed code.
+   */
+  unanchored?: boolean;
 }
 
 export interface VerificationDecision {
@@ -155,15 +165,27 @@ export function decideVerification(
     if (!rubric.reachable) return { disposition: "drop", grade: "dismissed", severity, why: "not_reachable" };
     if (!rubric.actionable) return { disposition: "drop", grade: "dismissed", severity, why: "not_actionable" };
     if (!rubric.introducedByPr) return { disposition: "pre_existing", grade: "proven", severity, why: "pre_existing" };
-    return { disposition: "post", grade: "proven", severity, why: "confirmed" };
+    if (!draft.unanchored || rubric.decidesInChange === true) return { disposition: "post", grade: "proven", severity, why: "confirmed" };
+    return heldBack(draft, rubric, policy, "likely", "unanchored");
   }
-  const likely = isLikely(rubric);
+  const likely = isLikely(rubric) && !draft.unanchored;
   if (likely && policy.inline === "confirmed_and_likely" && draft.confidence >= policy.likelyMinConfidence) {
     return { disposition: "post", grade: "likely", severity: verifiedSeverity(draft, rubric, policy, true), why: "likely" };
   }
-  const severity = verifiedSeverity(draft, rubric, policy);
   const why: VerificationWhy = rubric === null ? "unverified" : likely ? "likely" : "undetermined";
-  const grade: CritiqueGrade = likely ? "likely" : "unverified";
+  return heldBack(draft, rubric, policy, likely ? "likely" : "unverified", why);
+}
+
+/** A draft that is not posted: listed for a human when serious and confident enough, else dropped. */
+function heldBack(
+  draft: VerificationDraft,
+  rubric: VerifierRubric | null,
+  policy: VerificationPolicy,
+  grade: CritiqueGrade,
+  why: VerificationWhy,
+): VerificationDecision {
+  // Only a confirmed verdict may keep `critical`; a held-back one is ranked as if undetermined.
+  const severity = verifiedSeverity(draft, rubric && rubric.verdict === "confirmed" ? { ...rubric, verdict: "undetermined" } : rubric, policy);
   const serious = policy.humanLookSeverities.includes(severity) && draft.confidence >= policy.humanLookMinConfidence;
   return { disposition: serious ? "human_look" : "drop", grade, severity, why };
 }

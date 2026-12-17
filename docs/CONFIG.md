@@ -94,7 +94,7 @@ Costs & Models (or on the repository) only.
 | `incremental` | boolean | `true` | On a push after a completed review, review only the commits since the last reviewed head. `false` reviews the full PR diff every time. |
 | `instructions` | text, up to 4000 characters | empty | Free text added to the repository instructions (`AGENTS.md`, `REVIEW.md`) of every part and side pass. Adds up across layers. |
 
-The evidence gates run between drafting and self-critique, without a model (see ARCHITECTURE.md, Evidence Gates).
+The evidence gates run between drafting and the verifier, without a model (see ARCHITECTURE.md, Evidence Gates).
 Absence claims ("`x` does not exist / is not exported / is not imported", a missing module or file) are always
 checked against the head revision and dropped when the thing exists (`absence_refuted`). The review diagnostics
 show one line of counts, for example `evidence gates: 7 checked, 3 dropped (2 quote not found, 1 hedging), 1

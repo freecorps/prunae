@@ -143,15 +143,16 @@ the output cap on reasoning can't turn a failed answer into "nothing to report":
   Markup quoted in code is kept.
 
 ### Evidence Gates
-Between drafting and self-critique, every draft passes deterministic gates (`@freecorps/prunae-core`
+Between drafting and the verifier, every draft passes deterministic gates (`@freecorps/prunae-core`
 `runEvidenceGates`, wired in `ember/gates.ts`). A gate only removes a draft on positive evidence; missing inputs keep it.
 Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDetail`) and in
-`traces/<org>/<reviewId>/gates.json`; dropped drafts become `dismissed` and never reach critique.
+`traces/<org>/<reviewId>/gates.json`; dropped drafts become `dismissed` and never reach the verifier.
 - **Quote** (`gates.quote`). `submit_review` requires a verbatim `quote` of the head-side code. Matching tolerates
   indentation, whitespace runs, CRLF, copied diff markers and line-number gutters, a line cut short with `…`, and a
   `…` line standing for skipped lines. Found: `line`/`endLine` move to the occurrence nearest the model's line
-  (`reanchored`). Found nowhere: `quote_not_found`. No quote (older drafts): kept, `unanchored`, so verification can be
-  stricter.
+  (`reanchored`). Found nowhere: `quote_not_found`. No quote (older drafts): kept, `unanchored`. The verifier is told the
+  location is unverified, and an unanchored draft is posted only when it is confirmed with a deciding line on an
+  added line of the diff; otherwise it is held back like an undetermined draft (`why: unanchored`).
 - **Change.** A quoted range with no added line or deletion point within three lines is `unchanged_code`, except for
   security findings.
 - **Hedging** (`gates.hedging`). A phrase table (`HEDGING_PHRASES`, English and Portuguese) marks requests,
@@ -172,7 +173,7 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again.
 
 The review diagnostics carry one line of counts per reason. The gate step never fails a review: on an error or after
-30 seconds, the remaining drafts go to critique untouched and a notice says why.
+30 seconds, the remaining drafts go to the verifier untouched and a notice says why.
 
 ### Incremental Scope
 A follow-up round reviews only the commits since the last reviewed head when that head is an ancestor of the new
