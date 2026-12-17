@@ -17,6 +17,8 @@ function openView(view: "reviews" | "repositories") {
 
 /** Opens a repository's review-budget select and picks an option by its label. */
 async function pickBudget(trigger: HTMLElement, label: string) {
+  // A disabled trigger swallows the click; fail here rather than as a missing option later.
+  expect(trigger.hasAttribute("disabled")).toBe(false);
   fireEvent.click(trigger);
   fireEvent.click(await screen.findByRole("option", { name: label }));
 }
