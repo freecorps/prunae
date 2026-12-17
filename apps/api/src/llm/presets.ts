@@ -356,6 +356,16 @@ export function resolveModelProfile(
   return profile;
 }
 
+/**
+ * Reference rate card used when a call carries no `pricing`: a neutral baseline, not a provider quote. Calibrate per
+ * endpoint with `costScale`, or pass the model's real prices with the call.
+ */
+export const REFERENCE_PRICING: ModelPricing = {
+  inputUsdPerMillion: 1,
+  cachedInputUsdPerMillion: 0.1,
+  outputUsdPerMillion: 4,
+};
+
 /** Per-model pricing when the preset knows it, else `undefined` (callers fall back to `REFERENCE_PRICING`). */
 export function modelPricing(provider: ProviderId, model: string): ModelPricing | undefined {
   return resolveModelProfile({ provider }, model).pricing;

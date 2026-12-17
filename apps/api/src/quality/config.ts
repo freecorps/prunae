@@ -6,4 +6,5 @@ export const vBacktestConfig = v.object({
   reasoning: v.union(v.literal("none"), v.literal("low"), v.literal("medium"), v.literal("high")),
   promptRevision: v.string(),
   pipeline: v.optional(v.union(v.literal("single"), v.literal("staged"))),
+  critiqueReasoning: v.optional(v.union(v.literal("none"), v.literal("low"), v.literal("medium"), v.literal("high"))),
 });

@@ -217,11 +217,13 @@ export interface BacktestArmConfig {
   reasoning: BacktestReasoning;
   promptRevision: string;
   pipeline?: "single" | "staged";
+  /** Staged pipeline only: reasoning of the self-critique stage (defaults to `reasoning`). */
+  critiqueReasoning?: BacktestReasoning;
 }
 
 /** Two arms are the same experiment when model, reasoning and prompt revision all agree. */
 export function sameArmConfig(a: BacktestArmConfig, b: BacktestArmConfig): boolean {
-  return a.model.trim() === b.model.trim() && a.reasoning === b.reasoning && a.promptRevision.trim() === b.promptRevision.trim() && (a.pipeline ?? "single") === (b.pipeline ?? "single");
+  return a.model.trim() === b.model.trim() && a.reasoning === b.reasoning && a.promptRevision.trim() === b.promptRevision.trim() && (a.pipeline ?? "single") === (b.pipeline ?? "single") && (a.critiqueReasoning ?? a.reasoning) === (b.critiqueReasoning ?? b.reasoning);
 }
 
 export interface ArmFinding extends QualityFinding {
