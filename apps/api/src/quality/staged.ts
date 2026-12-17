@@ -118,10 +118,20 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
     complete, budget, model: config.model, reasoningEffort: config.critiqueReasoning ?? config.reasoning, concurrency: 1,
     lookups: calls => executeLookups(calls, { source, headSha: pr.headSha, priorityPaths, limits: VERIFY_LOOKUP_LIMITS }),
   });
-  if (verified.failedIds.length) throw new Error("Incomplete replay at critique");
+  // As in production, a draft no verifier call answered is withheld (never inline), not a failed replay. The note keeps
+  // the count visible.
+  if (verified.failedIds.length) notes.push(`verifier: ${verified.failedIds.length} draft(s) without a verdict`);
   const findings: PublishFinding[] = [];
   items.forEach(({ draft }, i) => {
-    const decision = decideVerification(draft, verified.results[i]?.verdict ?? null);
+    const result = verified.results[i];
+    const decision = decideVerification(draft, result?.verdict ?? null);
+    // One line per draft, so a run can be read against its labels (where the verifier agreed and where it did not).
+    notes.push(JSON.stringify({
+      draft: { path: draft.path, line: draft.line, severity: draft.severity, category: draft.category, confidence: draft.confidence, title: draft.title.slice(0, 160) },
+      verdict: result?.verdict ? { v: result.verdict.verdict, r: result.verdict.reachable, i: result.verdict.introducedByPr, a: result.verdict.actionable, reason: result.verdict.reason.slice(0, 300) } : { status: result?.status ?? "missing", code: result?.code },
+      rounds: result?.lookupRounds ?? 0,
+      disposition: decision.disposition,
+    }));
     if (decision.disposition !== "post" || missingPaths(draft.title + " " + draft.body).length) return;
     findings.push({ ...draft, critiqueGrade: decision.grade, severity: decision.severity });
   });
