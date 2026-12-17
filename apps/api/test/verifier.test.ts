@@ -214,6 +214,12 @@ describe("verdict parsing", () => {
     // Text booleans are accepted; a confirmation that names no deciding line is read as undetermined.
     const weak = parseVerdict({ verdict: "confirmed", reachable: "true", introduced_by_pr: "yes", actionable: true, deciding_lines: [], reason: "x" }, "a.ts");
     expect(weak).toMatchObject({ ok: true, value: { verdict: "undetermined", reachable: true, introducedByPr: true }, warnings: ["confirmed without deciding_lines; read as undetermined"] });
+    // A confirmation without a reason is not one either.
+    expect(parseVerdict({ ...CONFIRMED, reason: "  " }, "a.ts")).toMatchObject({
+      ok: true,
+      value: { verdict: "undetermined" },
+      warnings: ["confirmed without a reason; read as undetermined"],
+    });
     // Missing booleans of other verdicts read as false; a bad corrected severity is ignored.
     expect(parseVerdict({ verdict: "refuted", deciding_lines: "a.ts:3", corrected_severity: "huge" }, "a.ts")).toMatchObject({
       ok: true,
@@ -231,11 +237,22 @@ describe("verdict parsing", () => {
       { path: "c.ts", line: 3 },
     ]);
     expect(warnings).toEqual(['deciding line "nonsense" is not path:line']);
+    // A column is not the line; a path holding a colon keeps it.
+    expect(parseDecidingLines(["src/a.ts:12:5", "src/a:b.ts:7", "`src/c.ts:L3-L4`", "src/d.ts:9:2-11:1"], "x.ts", [])).toEqual([
+      { path: "src/a.ts", line: 12 },
+      { path: "src/a:b.ts", line: 7 },
+      { path: "src/c.ts", line: 3 },
+      { path: "src/d.ts", line: 9 },
+    ]);
   });
 
   it("parses fix verdicts", () => {
     expect(parseFixVerdict({ verdict: "not fixed", deciding_lines: ["a.ts:2"], reason: "moved" }, "a.ts")).toMatchObject({ ok: true, value: { verdict: "not_fixed" } });
     expect(parseFixVerdict({ verdict: "dismissed" }, "a.ts")).toMatchObject({ ok: false });
+    // `fixed` needs the fixing line and a reason.
+    expect(parseFixVerdict({ verdict: "fixed", deciding_lines: [], reason: "guarded" }, "a.ts")).toMatchObject({ ok: true, value: { verdict: "undetermined" } });
+    expect(parseFixVerdict({ verdict: "fixed", deciding_lines: ["a.ts:4"], reason: "" }, "a.ts")).toMatchObject({ ok: true, value: { verdict: "undetermined" } });
+    expect(parseFixVerdict({ verdict: "fixed", deciding_lines: ["a.ts:4"], reason: "guarded" }, "a.ts")).toMatchObject({ ok: true, value: { verdict: "fixed" } });
   });
 });
 

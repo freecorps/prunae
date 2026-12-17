@@ -458,7 +458,8 @@ export function diagnosticNotes(
     notes.push(
       `verifier: ${c.graded} draft(s) checked` +
         (c.confirmed !== undefined ? `, ${c.confirmed} confirmed` : "") +
-        `, ${c.dismissed} refuted or dropped, ${c.filtered} not confirmed`,
+        `, ${c.dismissed} refuted or dropped` +
+        (c.filtered > 0 ? `, ${c.filtered} not confirmed` : ""),
     );
   }
   for (const n of extra.critiqueNotices ?? []) notes.push(n);

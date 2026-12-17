@@ -521,8 +521,13 @@ describe("critique → publish workflow", () => {
     const byTitle = (title: string) => findings.find((f: any) => f.title === title);
     expect(byTitle(F.logIgnored.title).status).toBe("posted");
     expect(byTitle(F.high.title)).toMatchObject({ status: "dismissed", critiqueGrade: "unverified", verifier: { verdict: "undetermined", failed: true, retried: true } });
-    // Investigation turn + one non-thinking retry for the disputed draft; one call for the other.
+    // Investigation turn + one non-thinking retry for the disputed draft; one call for the other. Two well-formed
+    // calls that disagree are a parse error, not unreadable text, so no repair call runs before the retry.
     expect(llm.of("critique")).toHaveLength(3);
+    const disputed = llm.of("critique").filter((c) => claimTitle(c.user) === F.high.title);
+    expect(disputed).toHaveLength(2);
+    expect(disputed[0]!.tools).toContain("submit_verdict");
+    expect(disputed[1]!.reasoningEffort).toBe("none");
     const body = github.reviews()[0]!.body.body as string;
     expect(body).toContain("### Needs a human look");
     expect(body).toContain(F.high.title);

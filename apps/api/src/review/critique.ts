@@ -450,7 +450,11 @@ function bool(value: unknown): boolean | undefined {
   return w === "true" || w === "yes" ? true : w === "false" || w === "no" ? false : undefined;
 }
 
-/** `path:line` strings (a range keeps its first line; a bare line number means `defaultPath`) or `{ path, line }`. */
+/**
+ * `path:line` strings (`path:line:column` keeps the line, a range keeps its first line, a bare line number means
+ * `defaultPath`) or `{ path, line }`. The path is the shortest prefix that leaves a well-formed location, so a path
+ * that itself holds a colon still parses.
+ */
 export function parseDecidingLines(raw: unknown, defaultPath: string, warnings: string[]): DecidingLine[] {
   const list = Array.isArray(raw) ? raw : raw === undefined || raw === null || raw === "" ? [] : [raw];
   const out: DecidingLine[] = [];
@@ -461,7 +465,7 @@ export function parseDecidingLines(raw: unknown, defaultPath: string, warnings: 
       path = defaultPath;
       line = entry;
     } else if (typeof entry === "string") {
-      const m = /^\s*(?:(.+?):)?L?(\d+)(?:\s*[-–]\s*\d+)?\s*$/.exec(entry.replace(/^`|`$/g, ""));
+      const m = /^\s*(?:(.+?):)?L?(\d+)(?::\d+)?(?:\s*[-–]\s*L?\d+(?::\d+)?)?\s*$/.exec(entry.replace(/^`|`$/g, ""));
       if (m) {
         path = m[1]?.trim() || defaultPath;
         line = Number(m[2]);
@@ -501,7 +505,8 @@ function reasonOf(value: unknown): string {
 
 /**
  * Parses `submit_verdict` arguments. Strict about meaning: the verdict must be one of the three, and a `confirmed`
- * verdict needs all three rubric booleans and at least one deciding line (without one it is read as `undetermined`).
+ * verdict needs all three rubric booleans, a reason and at least one deciding line (without a reason or a deciding line
+ * it is read as `undetermined`).
  * Missing booleans of other verdicts read as `false`. An invalid `corrected_severity` is ignored with a warning.
  */
 export function parseVerdict(raw: unknown, defaultPath: string): VerdictParse<ParsedVerdict> {
@@ -520,9 +525,13 @@ export function parseVerdict(raw: unknown, defaultPath: string): VerdictParse<Pa
     return { ok: false, error: "a confirmed verdict needs reachable, introduced_by_pr and actionable as booleans", malformed: false, warnings };
   }
   const decidingLines = parseDecidingLines(v.deciding_lines ?? v.decidingLines, defaultPath, warnings);
+  const reason = reasonOf(v.reason);
   let final = verdict as VerifierVerdict;
   if (final === "confirmed" && decidingLines.length === 0) {
     warnings.push("confirmed without deciding_lines; read as undetermined");
+    final = "undetermined";
+  } else if (final === "confirmed" && reason === "") {
+    warnings.push("confirmed without a reason; read as undetermined");
     final = "undetermined";
   }
   const parsed: ParsedVerdict = {
@@ -531,7 +540,7 @@ export function parseVerdict(raw: unknown, defaultPath: string): VerdictParse<Pa
     introducedByPr: introduced ?? false,
     actionable: actionable ?? false,
     decidingLines,
-    reason: reasonOf(v.reason),
+    reason,
   };
   const corrected = word(v.corrected_severity ?? v.correctedSeverity);
   if (corrected !== "") {
@@ -541,7 +550,10 @@ export function parseVerdict(raw: unknown, defaultPath: string): VerdictParse<Pa
   return { ok: true, value: parsed, warnings };
 }
 
-/** Parses `submit_fix_verdict` arguments (verdict one of the three; deciding lines as for `parseVerdict`). */
+/**
+ * Parses `submit_fix_verdict` arguments (verdict one of the three; deciding lines as for `parseVerdict`). `fixed`
+ * without a reason or a deciding line is read as `undetermined`.
+ */
 export function parseFixVerdict(raw: unknown, defaultPath: string): VerdictParse<ParsedFixVerdict> {
   const object = readObject(raw, SUBMIT_FIX_VERDICT);
   if (!object.ok) return { ...object, warnings: [] };
@@ -551,11 +563,14 @@ export function parseFixVerdict(raw: unknown, defaultPath: string): VerdictParse
   if (!(FIX_VERDICTS as readonly string[]).includes(verdict)) {
     return { ok: false, error: `${JSON.stringify(v.verdict ?? null)} is not a fix verdict`, malformed: false, warnings };
   }
-  return {
-    ok: true,
-    value: { verdict: verdict as FixVerdict, decidingLines: parseDecidingLines(v.deciding_lines ?? v.decidingLines, defaultPath, warnings), reason: reasonOf(v.reason) },
-    warnings,
-  };
+  const decidingLines = parseDecidingLines(v.deciding_lines ?? v.decidingLines, defaultPath, warnings);
+  const reason = reasonOf(v.reason);
+  let final = verdict as FixVerdict;
+  if (final === "fixed" && (decidingLines.length === 0 || reason === "")) {
+    warnings.push(`fixed without ${reason === "" ? "a reason" : "deciding_lines"}; read as undetermined`);
+    final = "undetermined";
+  }
+  return { ok: true, value: { verdict: final, decidingLines, reason }, warnings };
 }
 
 interface Read<T> {
