@@ -254,7 +254,13 @@ describe("classifyHedging", () => {
 
   it("keeps imperative titles whose body states the failure in plain words", () => {
     expect(hedged("Keep Back working when nothing is selected", "With no selected row the handler is `undefined`, so pressing Back does nothing and the stack can no longer be popped. Verify the branches.")).toBe(false);
-    expect(hedged("Gate retries on the open session", "The retry is sent anyway when the session closed, without the session check that the first attempt had. Confirm the intent.")).toBe(false);
+    expect(hedged("Gate retries on the open session", "The retry is sent when the session closed, without the session check that the first attempt had. Confirm the intent.")).toBe(false);
+  });
+
+  it("does not take a style comparison for a failure statement", () => {
+    expect(hedged("Use map", "Use `map` rather than the for loop for readability.")).toBe(true);
+    expect(hedged("Consider using map", "Consider using `map` rather than the for loop for readability.")).toBe(true);
+    expect(hedged("Tests for the retry path", "Consider adding a test anyway.")).toBe(true);
   });
 
   it("treats a hedged failure clause as speculation", () => {
@@ -387,6 +393,26 @@ describe("refuteAbsence", () => {
     expect(await refuteAbsence([{ kind: "path", name: "src/router.ts" }], at, source())).toBeNull();
     // A local, unexported helper elsewhere does not refute an unscoped claim.
     expect(await refuteAbsence([{ kind: "symbol", name: "evaluate" }], at, source())).toBeNull();
+  });
+
+  it("checks a local claim against the finding's own file only", async () => {
+    const files = { ...FILES, "apps/api/src/review/retry.ts": "export function backoff(n: number) {\n  return n * 100;\n}\n" };
+    // `backoff` is exported elsewhere but neither declared nor imported in pipeline.ts: the claim stands.
+    for (const text of ["`backoff` is not defined, so `start()` throws a ReferenceError.", "`backoff` does not exist in this file.", "`backoff` não existe neste arquivo."]) {
+      const claims = absenceClaims(text);
+      expect(claims, text).toEqual([{ kind: "symbol", name: "backoff", local: true }]);
+      expect(await refuteAbsence(claims, at, source(files)), text).toBeNull();
+    }
+    // Imported by name and exported by the module it comes from: refuted with the export.
+    expect((await refuteAbsence(absenceClaims("`emptyConfig` is not defined here."), at, source()))?.evidence).toMatchObject({ path: "apps/api/src/checks/runner.ts", line: 7 });
+  });
+
+  it("follows only the imports that bind the claimed name", async () => {
+    // pipeline.ts imports runner.ts for other names; runner.ts's own import of `parseChecks` is not followed from here.
+    const files = { ...FILES, "apps/api/src/checks/runner.ts": `${RUNNER}\nexport const retryLimit = 3;\n` };
+    const src = source(files, { maxScanFiles: 0 });
+    expect(await refuteAbsence([{ kind: "symbol", name: "retryLimit" }], at, src)).toBeNull();
+    expect((await refuteAbsence([{ kind: "symbol", name: "runChecks" }], at, src))?.evidence).toMatchObject({ path: "apps/api/src/checks/runner.ts", line: 11 });
   });
 
   it("bounds every read of a finding, followed imports included", async () => {

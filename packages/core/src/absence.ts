@@ -19,6 +19,11 @@ export interface AbsenceClaim {
   name: string;
   /** A file or module the claim is about (`… is not exported from ./runner`). */
   scope?: string;
+  /**
+   * The claim is about the finding's own file ("not defined", "does not exist in this file", "cannot find name"): only
+   * a declaration there, or an import of the name that resolves to an export, refutes it. An export elsewhere does not.
+   */
+  local?: true;
 }
 
 const CODE_TOKEN = String.raw`(?:\x60([^\x60\n]{1,160})\x60|'([^'\s]{1,160})'|"([^"\s]{1,160})"|([A-Za-z_$@][\w$./@-]*))`;
@@ -27,6 +32,8 @@ const SCOPE_TOKEN = String.raw`(?:\x60([^\x60\n]{1,200})\x60|'([^'\s]{1,200})'|"
 interface ClaimPattern {
   kind: AbsenceKind;
   re: RegExp;
+  /** Without an explicit scope the claim is about the finding's own file ("`x` is not defined", "cannot find name"). */
+  local?: true;
   /** Which token group set holds the subject (1 = first token, 2 = second). */
   subject: 1 | 2;
   /** Which token group set holds the scope, when the pattern has one. */
@@ -34,6 +41,9 @@ interface ClaimPattern {
 }
 
 const s = (pattern: string, flags = "iu") => new RegExp(pattern, flags);
+/** "in this file", "here", "neste arquivo": the claim is about the finding's own scope. */
+const LOCAL_TAIL =
+  /^[^.!?]*?(?:\b(?:in|within|inside)\s+(?:this|the current|the same)\s+(?:file|module|scope|function|component|class|block|closure|handler)\b|\bhere\b|\blocally\b|\b(?:neste|nesse)\s+(?:arquivo|m[oó]dulo|escopo|componente)\b|\b(?:nesta|nessa)\s+(?:fun[cç][aã]o|classe)\b|\baqui\b)/i;
 /** "does not exist on guests", "is not defined when the flag is off": runtime state, not a missing declaration. */
 const RUNTIME_TAIL =
   /\b(?:exist|defined|declared|existe|definid[oa]|declarad[oa])\s+(?:on|for|when|if|until|unless|yet|at runtime|in (?:some|certain|the response|the payload|the request|production|older)|quando|se|para|em tempo)\b/i;
@@ -59,12 +69,12 @@ const CLAIM_PATTERNS: readonly ClaimPattern[] = [
   { kind: "module", re: s(`(?:module|package|dependency)\\s+${CODE_TOKEN}\\s+(?:is not installed|isn't installed|cannot be (?:found|resolved)|does not exist|doesn't exist|is missing)`), subject: 1 },
   { kind: "module", re: s(`${CODE_TOKEN}\\s+(?:is not|isn't)\\s+(?:installed|a (?:declared\\s+)?dependency|listed in (?:the\\s+)?package\\.json|in (?:the\\s+)?package\\.json|declared in (?:the\\s+)?package\\.json)`), subject: 1 },
   // Existence of an identifier.
-  { kind: "symbol", re: s(`cannot find (?:name|symbol)\\s+${CODE_TOKEN}`), subject: 1 },
+  { kind: "symbol", re: s(`cannot find (?:name|symbol)\\s+${CODE_TOKEN}`), subject: 1, local: true },
   { kind: "symbol", re: s(`${CODE_TOKEN}\\s+(?:does not|doesn't|do not|don't)\\s+exist(?:\\s+(?:anywhere\\s+)?in\\s+${SCOPE_TOKEN})?${RUNTIME_GUARD}`), subject: 1, scope: 2 },
-  { kind: "symbol", re: s(`${CODE_TOKEN}\\s+(?:is|are)(?:\\s+not|n't)\\s+(?:defined|declared)(?:\\s+(?:anywhere\\s+)?in\\s+${SCOPE_TOKEN})?${RUNTIME_GUARD}`), subject: 1, scope: 2 },
+  { kind: "symbol", re: s(`${CODE_TOKEN}\\s+(?:is|are)(?:\\s+not|n't)\\s+(?:defined|declared)(?:\\s+(?:anywhere\\s+)?in\\s+${SCOPE_TOKEN})?${RUNTIME_GUARD}`), subject: 1, scope: 2, local: true },
   { kind: "symbol", re: s(`${CODE_TOKEN}\\s+(?:is|are)\\s+undefined\\s+(?:in|anywhere in)\\s+${SCOPE_TOKEN}`), subject: 1, scope: 2 },
   { kind: "symbol", re: s(`${CODE_TOKEN}\\s+n[aã]o\\s+existe(?:\\s+(?:em|no|na)\\s+${SCOPE_TOKEN})?${RUNTIME_GUARD}`), subject: 1, scope: 2 },
-  { kind: "symbol", re: s(`${CODE_TOKEN}\\s+n[aã]o\\s+(?:est[aá]|[eé]|foi)\\s+(?:definid|declarad)[oa]s?(?:\\s+(?:em|no|na)\\s+${SCOPE_TOKEN})?${RUNTIME_GUARD}`), subject: 1, scope: 2 },
+  { kind: "symbol", re: s(`${CODE_TOKEN}\\s+n[aã]o\\s+(?:est[aá]|[eé]|foi)\\s+(?:definid|declarad)[oa]s?(?:\\s+(?:em|no|na)\\s+${SCOPE_TOKEN})?${RUNTIME_GUARD}`), subject: 1, scope: 2, local: true },
 ];
 
 const STOP_SUBJECTS = new Set(
@@ -129,6 +139,9 @@ export function absenceClaims(text: string, limit = 3): AbsenceClaim[] {
       if (scopeToken && (scopeToken.marked || codeLike(scopeToken) || /\.[a-z]{1,4}$/i.test(scopeToken.text))) {
         const scope = cleanName(scopeToken.text);
         if (scope !== name && !STOP_SUBJECTS.has(scope.toLowerCase())) claim.scope = scope;
+      }
+      if (kind === "symbol" && claim.scope === undefined && (pattern.local || LOCAL_TAIL.test(sentence.slice(match.index)))) {
+        claim.local = true;
       }
       const key = `${claim.kind}:${claim.name}:${claim.scope ?? ""}`;
       if (seen.has(key)) continue;
@@ -470,22 +483,27 @@ async function refuteIdentifier(claim: AbsenceClaim, findingPath: string, source
     const line = findDeclaration(text, scope, name);
     return line !== null ? { path: scope, line, text: lineText(text, line) } : null;
   }
-  // Unscoped: the finding's own file and what it imports may declare it; elsewhere only an export counts.
+  // Unscoped: a declaration in the finding's own file, or an export behind an import of the name there. A local
+  // claim stops here; a general one ("`x` does not exist") is also refuted by an export anywhere in the tree.
   const read = new Set<string>();
   const own = await source.read(findingPath);
   read.add(findingPath);
   if (own !== null) {
-    // An import alone proves nothing: the module it names may not export the symbol. Follow it instead.
     if (claim.kind === "symbol") {
       const line = findDeclaration(own, findingPath, name);
       if (line !== null) return { path: findingPath, line, text: lineText(own, line) };
     }
-    for (const dep of resolveImports(own, findingPath, new Set(source.tree)).slice(0, 20)) {
-      const hit = await exportThrough(dep, name, source, 1, new Set());
-      read.add(dep);
-      if (hit) return hit;
+    // An import alone proves nothing (the module may not export the name), and a module the file imports for other
+    // names proves nothing either: follow imports only when the file imports this name.
+    if (findImport(own, findingPath, name) !== null) {
+      for (const dep of resolveImports(own, findingPath, new Set(source.tree)).slice(0, 20)) {
+        const hit = await exportThrough(dep, name, source, 1, new Set());
+        read.add(dep);
+        if (hit) return hit;
+      }
     }
   }
+  if (claim.local) return null;
   const budget = source.maxScanFiles ?? 60;
   let scanned = 0;
   for (const path of scanOrder(name, findingPath, source, read)) {
