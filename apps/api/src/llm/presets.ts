@@ -431,7 +431,8 @@ export function openEndedReasoning(
 /**
  * The output cap to send for a call that asked for `requested` tokens of answer. A thinking call on a model whose
  * reasoning counts against the cap gets its reserve on top, but the reserve never pushes the cap past what the model
- * accepts. An explicit request above that ceiling is sent as is (the provider decides).
+ * accepts. A model profile's `maxOutputTokens` is a hard limit: nothing is sent above it. Without one, an explicit
+ * request above the preset default is sent as is (the provider decides).
  */
 export function effectiveOutputCap(
   endpoint: Pick<LlmEndpointConfig, "provider" | "protocol" | "reasoningLevels">,
@@ -440,8 +441,9 @@ export function effectiveOutputCap(
   thinking: boolean,
 ): number {
   const profile = resolveModelProfile(endpoint, model);
-  const ceiling = profile.maxOutputTokens ?? getPreset(endpoint.provider).defaultMaxOutputTokens;
   const wanted = thinking && profile.thinkingReserveTokens !== undefined ? requested + profile.thinkingReserveTokens : requested;
+  if (profile.maxOutputTokens !== undefined) return Math.max(1, Math.min(wanted, profile.maxOutputTokens));
+  const ceiling = getPreset(endpoint.provider).defaultMaxOutputTokens;
   return Math.max(1, Math.min(wanted, Math.max(ceiling, requested)));
 }
 

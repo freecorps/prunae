@@ -820,6 +820,9 @@ describe("DeepSeek failure shapes", () => {
     // The non-eco 1214 snapshot rejects more than 32k output tokens, so the reasoning reserve stops there; the eco
     // snapshot keeps the DeepSeek ceiling.
     expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-1214", 30_000, true)).toBe(32_000);
+    // A model's own limit is hard: an explicit request above it is clamped too, thinking or not.
+    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-1214", 60_000, false)).toBe(32_000);
+    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash", 100_000, false)).toBe(65_536);
     expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-eco-1214", 30_000, true)).toBe(38_192);
     expect(resolveModelProfile(OPENDESIGN, "deepseek-v4.1-flash-eco-1214")).toMatchObject({ openEndedThinking: false, creditMultiplier: 0.27 });
     // Models without a reserve keep the requested cap.
