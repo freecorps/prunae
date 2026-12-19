@@ -287,7 +287,7 @@ export const REVIEW_SETTINGS = [
     key: "generation.concern_passes",
     label: "Concern passes",
     description:
-      "Narrow passes per review part (logic, state, contracts, edges, ui, claims). auto picks them from file types and changed code, up to 2 (quiet), 4 (balanced) or 6 (thorough).",
+      "Narrow passes per review part (logic, state, contracts, edges, ui, claims). auto picks them from file types and changed code, up to 1 (quiet), 2 (balanced) or 4 (thorough) per part and 3, 6 or 12 per pull request.",
     group: "generation",
     kind: { type: "choices", options: CONCERN_PASSES },
     default: "auto",
@@ -298,8 +298,8 @@ export const REVIEW_SETTINGS = [
     description: "Rounds of file lookups a pass may request before it must report.",
     group: "generation",
     kind: { type: "integer", min: 1, max: 4 },
-    default: 2,
-    presets: { quiet: 1, thorough: 3 },
+    default: 1,
+    presets: { thorough: 2 },
   },
   {
     key: "generation.samples",

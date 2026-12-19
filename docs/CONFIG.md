@@ -90,8 +90,8 @@ Costs & Models (or on the repository) only.
 | `gates.rejected_memory` | `same_pr` \| `repo` \| `off` | `repo` | Drops drafts that repeat a finding a maintainer rejected (dismissed, `-1`, `@prunae ignore`, a disputing reply): `same_pr` within the PR; `repo` also near-identical ones (same file, enclosing symbol and category, title tokens ≥ 0.8 Jaccard) from other PRs, never for `security` or `data-loss` (`previously_rejected`). |
 | `passes.system` | boolean | `true` | Whole-PR cross-file pass (runs when the PR has two or more parts). |
 | `passes.security` | boolean | `true` | Dedicated security pass (runs when the PR has two or more parts). |
-| `generation.concern_passes` | `auto` or a list of `logic`, `state`, `contracts`, `edges`, `ui`, `claims` | `auto` | Narrow generation passes each review part runs in parallel, one checklist each (see ARCHITECTURE.md, Generation passes). `auto` always runs `logic` and adds the others by file types and changed lines, up to 2 (`quiet`), 4 (`balanced`) or 6 (`thorough`) per part, and at most 4, 10 or 24 for the whole pull request (a part of an n-part review runs `budget / n`, at least `logic`). A list runs exactly those passes. |
-| `generation.lookup_rounds` | integer 1–4 | `2` | Rounds of file lookups a pass may request before it must report. |
+| `generation.concern_passes` | `auto` or a list of `logic`, `state`, `contracts`, `edges`, `ui`, `claims` | `auto` | Narrow generation passes each review part runs in parallel, one checklist each (see ARCHITECTURE.md, Generation passes). `auto` always runs `logic` and adds the others by file types and changed lines, up to 1 (`quiet`), 2 (`balanced`) or 4 (`thorough`) per part, and at most 3, 6 or 12 for the whole pull request (a part of an n-part review runs `budget / n`, at least `logic`). A list runs exactly those passes. |
+| `generation.lookup_rounds` | integer 1–4 | `1` | Rounds of file lookups a pass may request before it must report. |
 | `generation.samples` | integer 1–3 | `1` | Runs of each concern pass; extra runs see the part's files and hunks in another order, and their drafts are combined before verification. Multiplies generation calls; under `auto` the samples share the pull-request pass budget, so large pull requests drop them first. Cost key. |
 | `generation.intent_pass` | boolean | `true` | One extra pass per part that checks the code against the PR title and description. Only this pass sees the description; it runs only when the PR has one. |
 | `generation.fix_regression_pass` | boolean | `true` | On an incremental round, one extra pass per part that gets the earlier rounds' findings and their replies and asks whether the new commits fixed them fully or broke something else. |
@@ -136,8 +136,8 @@ Only behaviour keys differ between levels.
 | `comments.nits` | `off` | `summary` | `inline` |
 | `verify.inline` | `confirmed_only` | `confirmed_only` | `confirmed_and_likely` |
 | `verify.min_confidence` | 0.6 | 0.5 | 0.4 |
-| `generation.concern_passes` (`auto`: passes per part, per PR) | up to 2, 4 | up to 4, 10 | up to 6, 24 |
-| `generation.lookup_rounds` | 1 | 2 | 3 |
+| `generation.concern_passes` (`auto`: passes per part, per PR) | up to 1, 3 | up to 2, 6 | up to 4, 12 |
+| `generation.lookup_rounds` | 1 | 1 | 2 |
 | `generation.intent_pass` | `false` | `true` | `true` |
 | every other key | default | default | default |
 

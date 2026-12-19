@@ -118,7 +118,7 @@ it("spreads the pull request's pass budget over its parts", () => {
   expect(wide).toEqual([{ kind: "logic", sample: 0 }]);
   // Samples spend the same budget: one part with 3 passes and 3 samples fits 3 × 3 = 9 ≤ 10; five parts get 2 calls each.
   const sampled = (totalParts: number) =>
-    planPartPasses({ files: ["src/queue.ts"], diff: TS_DIFF, description: "", hasPriorFindings: false, totalParts }, settings({ maxAutoPasses: 3, samples: 3 }));
+    planPartPasses({ files: ["src/queue.ts"], diff: TS_DIFF, description: "", hasPriorFindings: false, totalParts }, settings({ maxAutoPasses: 3, passBudget: 10, samples: 3 }));
   expect(sampled(1)).toHaveLength(9);
   expect(sampled(5)).toEqual([
     { kind: "logic", sample: 0 },
@@ -129,9 +129,9 @@ it("spreads the pull request's pass budget over its parts", () => {
 
 it("resolves generation knobs from the profile, with overrides and bounds", () => {
   const quiet = resolveGenerationSettings(presetValues("quiet"));
-  expect(quiet).toMatchObject({ concernPasses: "auto", maxAutoPasses: 2, passBudget: 4, lookupRounds: 1, samples: 1, intentPass: false, fixRegressionPass: true });
+  expect(quiet).toMatchObject({ concernPasses: "auto", maxAutoPasses: 1, passBudget: 3, lookupRounds: 1, samples: 1, intentPass: false, fixRegressionPass: true });
   const thorough = resolveGenerationSettings(presetValues("thorough"));
-  expect(thorough).toMatchObject({ maxAutoPasses: 6, lookupRounds: 3, intentPass: true });
+  expect(thorough).toMatchObject({ maxAutoPasses: 4, passBudget: 12, lookupRounds: 2, intentPass: true });
   const listed = resolveGenerationSettings({ ...presetValues("balanced"), "generation.concern_passes": ["state", "ui"] }, { lookupRounds: 9, samples: 0 });
   expect(listed).toMatchObject({ concernPasses: ["state", "ui"], lookupRounds: 4, samples: 1 });
 });

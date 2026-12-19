@@ -125,11 +125,14 @@ with one checklist drawn from the defect families of our labelled review data (`
   for a docs-only part); the others are ranked by signals in the part's paths and changed lines (UI file types for
   `ui`, docs / tests / changed comments for `claims`, keyword hits for `state`, `contracts` and `edges`). The profile
   knob `generation.concern_passes` caps `auto` per level or pins a list (docs/CONFIG.md).
-- **Bounded per pull request.** `auto` also has a pull-request-wide pass budget (4 / 10 / 24 by level): each part runs
+- **Bounded per pull request.** `auto` also has a pull-request-wide pass budget (3 / 6 / 12 by level): each part runs
   `budget / parts` concern calls, at least `logic` and at most the per-part cap; reordered samples spend the same
-  budget. A two-part change gets the full set of narrow passes; a twenty-part change gets one broad pass per part, so
+  budget. A small change gets the per-part cap (2 at `balanced`); a large one gets one `logic` pass per part, so
   cost and draft volume do not grow as parts × passes. The `intent` and `fix_regression` passes add at most one call
   per part each, and only when there is a description or earlier findings.
+- **Tuned on the offline eval.** Draft recall grows roughly linearly with draft volume, and every extra draft costs
+  one verifier task. The `balanced` defaults (2 passes per part, 6 per pull request, one lookup round) were chosen as
+  the best recall at about 10 drafts per pull request; a second lookup round cost more and did not find more.
 - **Hypotheses, not proof.** Each draft names a trigger, the wrong observable result and the quoted line. There is
   no confidence floor at generation; style, naming, docs requests and "verify X" items stay banned. At most five
   drafts per pass.

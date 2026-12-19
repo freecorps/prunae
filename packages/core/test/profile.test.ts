@@ -91,7 +91,7 @@ describe("generation knobs", () => {
     const quiet = presetValues("quiet");
     const balanced = presetValues("balanced");
     const thorough = presetValues("thorough");
-    expect([quiet["generation.lookup_rounds"], balanced["generation.lookup_rounds"], thorough["generation.lookup_rounds"]]).toEqual([1, 2, 3]);
+    expect([quiet["generation.lookup_rounds"], balanced["generation.lookup_rounds"], thorough["generation.lookup_rounds"]]).toEqual([1, 1, 2]);
     expect([quiet["generation.intent_pass"], balanced["generation.intent_pass"]]).toEqual([false, true]);
     expect(balanced["generation.concern_passes"]).toBe("auto");
     expect(balanced["generation.samples"]).toBe(1);
@@ -518,7 +518,7 @@ describe("presentation", () => {
         "    security: true",
         "  generation:",
         "    concern_passes: auto",
-        "    lookup_rounds: 2",
+        "    lookup_rounds: 1",
         "    intent_pass: true",
         "    fix_regression_pass: true",
         "  paths:",

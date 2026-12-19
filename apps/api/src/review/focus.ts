@@ -36,16 +36,16 @@ export interface GenerationSettings {
 }
 
 /** `auto` runs at most this many concern passes per part, by level. */
-export const AUTO_PASS_LIMIT: Readonly<Record<ReviewLevel, number>> = { quiet: 2, balanced: 4, thorough: CONCERN_PASSES.length };
+export const AUTO_PASS_LIMIT: Readonly<Record<ReviewLevel, number>> = { quiet: 1, balanced: 2, thorough: 4 };
 
 /** `auto` concern passes for a whole pull request, by level (see `GenerationSettings.passBudget`). */
-export const AUTO_PASS_BUDGET: Readonly<Record<ReviewLevel, number>> = { quiet: 4, balanced: 10, thorough: 24 };
+export const AUTO_PASS_BUDGET: Readonly<Record<ReviewLevel, number>> = { quiet: 3, balanced: 6, thorough: 12 };
 
 export const DEFAULT_GENERATION_SETTINGS: Readonly<GenerationSettings> = {
   concernPasses: "auto",
   maxAutoPasses: AUTO_PASS_LIMIT.balanced,
   passBudget: AUTO_PASS_BUDGET.balanced,
-  lookupRounds: 2,
+  lookupRounds: 1,
   samples: 1,
   intentPass: true,
   fixRegressionPass: true,
