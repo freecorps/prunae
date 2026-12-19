@@ -52,11 +52,13 @@ or degrade cleanly without losing completed work, and every stage transition str
 prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts + build Context Packs)
   │
   ├──► [parallel, bounded by 90% of the stage budget]
-  │      ├── part 1..N:
-  │      │     Turn 1 (hedged; thinking unless the model profile turns it off for open-ended turns):
-  │      │       prompt + context pack + lookup tools + submit_review
-  │      │     If lookup tools requested -> execute lookups in parallel -> Turn 2 (submit_review only)
-  │      │     If timeout/error/length/unparseable -> 1 degraded non-thinking call (reasoning_effort: "none")
+  │      ├── part 1..N: generation passes in parallel (see "Generation passes"):
+  │      │     concern passes (one checklist each) × samples, + intent pass, + fix-regression pass
+  │      │     each pass (hedged; thinking unless the model profile turns it off for open-ended turns):
+  │      │       shared prefix (diff + context pack) + its checklist + lookup tools + submit_review
+  │      │       up to `generation.lookup_rounds` rounds of parallel lookups, then submit_review only
+  │      │     drafts merged (one defect at one place kept once)
+  │      │     If every pass failed -> 1 degraded non-thinking call (reasoning_effort: "none")
   │      ├── whole-PR system pass (when parts >= 2)  ─┐ on failure: 1 fast non-thinking pass,
   │      └── security pass                            ─┘ left out only when that fails too
   │
@@ -101,6 +103,52 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
 - A part is **never** retried from scratch on deadline expiry; it falls back once to a fast non-thinking call so files
   are not silently dropped. Only if that fallback also fails are its files listed as skipped and the verdict becomes
   `partial`.
+
+### Generation passes
+Generation is tuned for **recall**; precision is the job of the verification stage after it. A part does not ask one
+generic "find the bugs" question. It runs several narrow, non-thinking passes in parallel on the part's clock, each
+with one checklist drawn from the defect families of our labelled review data (`PASS_CHECKLISTS` in
+`src/review/prompts.ts`):
+
+| Pass | Looks for |
+| --- | --- |
+| `logic` | wrong results on ordinary inputs: inverted or incomplete conditions, wrong variable, early exits that skip owed work, two paths that disagree |
+| `state` | ordering, retries and idempotency, races, stale state, half-finished operations without cleanup, state machines |
+| `contracts` | changed signatures, shapes and keys vs unchanged callers, error propagation, units and formats, wiring |
+| `edges` | empty / null / zero, off-by-one, limits and overflow, parsing, encoding, time zones, truncation |
+| `ui` | effect dependencies, stale closures, async results after unmount, optimistic updates, loading / empty states, focus and keyboard |
+| `claims` | docs, comments, messages and numbers the code contradicts; tests that cannot fail or leak global state |
+| `intent` | does the code do what the PR title and description promise? (the only pass that sees them) |
+| `fix_regression` | incremental rounds: did the new commits fix the earlier findings on every path, or break something else? |
+
+- **Selection is deterministic** (`selectConcernPasses` in `src/review/focus.ts`): `logic` always runs (`claims` first
+  for a docs-only part); the others are ranked by signals in the part's paths and changed lines (UI file types for
+  `ui`, docs / tests / changed comments for `claims`, keyword hits for `state`, `contracts` and `edges`). The profile
+  knob `generation.concern_passes` caps `auto` per level or pins a list (docs/CONFIG.md).
+- **Bounded per pull request.** `auto` also has a pull-request-wide pass budget (3 / 6 / 12 by level): each part runs
+  `budget / parts` concern calls, at least `logic` and at most the per-part cap; reordered samples spend the same
+  budget. A small change gets the per-part cap (2 at `balanced`); a large one gets one `logic` pass per part, so
+  cost and draft volume do not grow as parts × passes. The `intent` and `fix_regression` passes add at most one call
+  per part each, and only when there is a description or earlier findings.
+- **Tuned on the offline eval.** Draft recall grows roughly linearly with draft volume, and every extra draft costs
+  one verifier task. The `balanced` defaults (2 passes per part, 6 per pull request, one lookup round) were chosen as
+  the best recall at about 10 drafts per pull request; a second lookup round cost more and did not find more.
+- **Hypotheses, not proof.** Each draft names a trigger, the wrong observable result and the quoted line. There is
+  no confidence floor at generation; style, naming, docs requests and "verify X" items stay banned. At most five
+  drafts per pass.
+- **No PR description in bug passes.** An author's "this is correct" framing lowers how many defects a model finds,
+  so concern passes see only the repository, the part, its context pack and diff. The `intent` pass alone gets the
+  title and description and reports where the code falls short of them.
+- **Cheap by construction.** Every pass of a part sends the same system prompt and the same leading material (part
+  header, context pack, diff); only the checklist at the end differs, so providers with prefix caching bill the shared
+  part at the cached rate. Calls are non-thinking (DeepSeek's open-ended review turns do not converge with thinking).
+- **Lookups.** A pass may request lookups in up to `generation.lookup_rounds` rounds; the last turn offers
+  `submit_review` only (forced when non-thinking).
+- **Samples.** `generation.samples` > 1 re-runs each concern pass with the part's files and hunks reordered
+  (deterministically); their drafts are unioned.
+- **Merging and failures.** Drafts of all passes are merged and a repeat of one defect at one place (`isDuplicateFinding`)
+  is kept once. A failed or cut-off pass marks the part `degraded` (its concern went unread) but keeps the other
+  passes' drafts; only when every pass failed does the part make its single degraded call.
 
 ### Structured Output Contract
 Every stage that expects a tool call (parts, side passes, the verifier, checks, chat verification) reads the

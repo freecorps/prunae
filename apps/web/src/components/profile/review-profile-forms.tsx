@@ -110,7 +110,7 @@ function OrgDefaultsForm({ initial }: { initial: OrgProfile }) {
             .prunae.yaml may change
           </p>
           <p className="text-[12px] text-muted-foreground">
-            Behaviour only keeps models, reasoning and the time budget in the dashboard.
+            Behaviour only keeps models, reasoning, the time budget and generation samples in the dashboard.
           </p>
         </div>
         <SegmentedControl

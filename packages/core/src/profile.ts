@@ -46,6 +46,14 @@ export type NitMode = (typeof NIT_MODES)[number];
 export const QUOTE_GATE_MODES = ["required", "prefer", "off"] as const;
 /** Rejected-finding memory scope. */
 export const REJECTED_MEMORY_MODES = ["same_pr", "repo", "off"] as const;
+/**
+ * Narrow generation passes a review part can run, each with one checklist (see `apps/api/src/review/prompts.ts`):
+ * `logic` wrong results on ordinary inputs, `state` ordering / retries / races / cleanup, `contracts` callers and
+ * shapes across the change, `edges` empty / limits / parsing / off-by-one, `ui` component state and effects, `claims`
+ * docs, comments and tests that contradict the code.
+ */
+export const CONCERN_PASSES = ["logic", "state", "contracts", "edges", "ui", "claims"] as const;
+export type ConcernPass = (typeof CONCERN_PASSES)[number];
 
 /** Which `.prunae.yaml` `review:` keys the org lets a repository change: everything, or behaviour only. */
 export const REPO_FILE_OVERRIDES = ["all", "behavior"] as const;
@@ -78,7 +86,9 @@ export type SettingKind =
   | { readonly type: "ratio" }
   /** `token`: one word without whitespace (a model id). */
   | { readonly type: "text"; readonly maxLength: number; readonly multiline?: boolean; readonly token?: boolean }
-  | { readonly type: "globs"; readonly maxItems: number; readonly maxLength: number };
+  | { readonly type: "globs"; readonly maxItems: number; readonly maxLength: number }
+  /** `auto`, or a non-empty list picked from `options` (a comma-separated string is accepted too). */
+  | { readonly type: "choices"; readonly options: readonly string[] };
 
 export const SETTING_GROUPS = [
   { id: "general", label: "General" },
@@ -87,6 +97,7 @@ export const SETTING_GROUPS = [
   { id: "comments", label: "Comments" },
   { id: "verify", label: "Verification" },
   { id: "passes", label: "Passes" },
+  { id: "generation", label: "Generation" },
   { id: "scope", label: "Scope" },
 ] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number]["id"];
@@ -273,6 +284,50 @@ export const REVIEW_SETTINGS = [
     default: true,
   },
   {
+    key: "generation.concern_passes",
+    label: "Concern passes",
+    description:
+      "Narrow passes per review part (logic, state, contracts, edges, ui, claims). auto picks them from file types and changed code, up to 1 (quiet), 2 (balanced) or 4 (thorough) per part and 3, 6 or 12 per pull request.",
+    group: "generation",
+    kind: { type: "choices", options: CONCERN_PASSES },
+    default: "auto",
+  },
+  {
+    key: "generation.lookup_rounds",
+    label: "Lookup rounds",
+    description: "Rounds of file lookups a pass may request before it must report.",
+    group: "generation",
+    kind: { type: "integer", min: 1, max: 4 },
+    default: 1,
+    presets: { thorough: 2 },
+  },
+  {
+    key: "generation.samples",
+    label: "Samples",
+    description: "Runs of each pass with the diff in a different order; their drafts are combined before verification.",
+    group: "generation",
+    kind: { type: "integer", min: 1, max: 3 },
+    default: 1,
+    cost: true,
+  },
+  {
+    key: "generation.intent_pass",
+    label: "Intent pass",
+    description: "Checks whether the code does what the PR title and description say. Only this pass sees the description.",
+    group: "generation",
+    kind: { type: "boolean" },
+    default: true,
+    presets: { quiet: false },
+  },
+  {
+    key: "generation.fix_regression_pass",
+    label: "Fix regression pass",
+    description: "On a follow-up round, checks whether the new commits broke something or only partly fixed earlier findings.",
+    group: "generation",
+    kind: { type: "boolean" },
+    default: true,
+  },
+  {
     key: "paths.ignore",
     label: "Ignored paths",
     description: "Extra globs left out of review, on top of lockfiles, generated and vendored files. Layers add up.",
@@ -313,7 +368,9 @@ type KindValue<T> = T extends { type: "enum"; options: readonly (infer O)[] }
         ? string
         : T extends { type: "globs" }
           ? readonly string[]
-          : never;
+          : T extends { type: "choices"; options: readonly (infer O)[] }
+            ? "auto" | readonly O[]
+            : never;
 export type SettingValue<K extends SettingKey> = KindValue<FieldOf<K>["kind"]>;
 
 /** The effective value of every key (keys without a default may be unset). */
@@ -379,6 +436,8 @@ function describeKind(kind: SettingKind): string {
       return kind.token ? `a single word up to ${kind.maxLength} characters` : `text up to ${kind.maxLength} characters`;
     case "globs":
       return `a list of up to ${kind.maxItems} globs`;
+    case "choices":
+      return `auto or a list of ${kind.options.join(", ")}`;
   }
 }
 
@@ -425,6 +484,20 @@ function check(field: SettingField, raw: unknown): Checked {
       if (out.length === 0) return { ok: "unset" };
       if (out.length > kind.maxItems) return bad();
       return { ok: true, value: out };
+    }
+    case "choices": {
+      const list = typeof raw === "string" ? raw.split(",") : raw;
+      if (!Array.isArray(list)) return bad();
+      const out: string[] = [];
+      for (const item of list) {
+        if (typeof item !== "string") return bad();
+        const value = item.trim().toLowerCase();
+        if (value === "") continue;
+        if (value === "auto" && list.length === 1) return { ok: true, value: "auto" };
+        if (!kind.options.includes(value)) return bad();
+        if (!out.includes(value)) out.push(value);
+      }
+      return out.length === 0 ? { ok: "unset" } : { ok: true, value: out };
     }
   }
 }
@@ -692,7 +765,7 @@ export function resolveReviewProfile(input: ResolveProfileInput = {}): ReviewPro
       const field = BY_KEY.get(key);
       if (!field || value === undefined) continue;
       if (name === "file" && !fileMayOverride(key as SettingKey, guard)) {
-        warnings.push(`${FILE_LABEL}.${key}: ignored; models, reasoning and the time budget are set in the dashboard (repoFileOverrides: behavior)`);
+        warnings.push(`${FILE_LABEL}.${key}: ignored; models, reasoning, the time budget and generation samples are set in the dashboard (repoFileOverrides: behavior)`);
         continue;
       }
       values[key] = combine(field, values[key], value);
@@ -742,6 +815,8 @@ export function formatSettingValue(key: SettingKey | string, value: unknown): st
       return typeof value === "number" ? value.toFixed(2) : String(value);
     case "globs":
       return Array.isArray(value) && value.length > 0 ? value.join(", ") : "none";
+    case "choices":
+      return Array.isArray(value) ? value.join(", ") : String(value);
     case "text":
       return typeof value === "string" && value.length > 60 ? `${value.slice(0, 59)}…` : String(value);
     default:
@@ -766,6 +841,9 @@ export function formatProfileLine(profile: ReviewProfile): string {
   if (v["gates.rejected_memory"] !== "repo") parts.push(`rejected memory ${v["gates.rejected_memory"].replace(/_/g, " ")}`);
   if (v["verify.inline"] !== "confirmed_only") parts.push("likely findings inline");
   if (v["verify.rounds"] !== 2) parts.push(`${v["verify.rounds"]} verifier lookup round${v["verify.rounds"] === 1 ? "" : "s"}`);
+  const passes = v["generation.concern_passes"];
+  if (passes !== "auto") parts.push(`passes ${passes.join(",")}`);
+  if (v["generation.samples"] > 1) parts.push(`${v["generation.samples"]} samples`);
   if (v["paths.ignore"].length > 0) parts.push(`${v["paths.ignore"].length} ignored glob${v["paths.ignore"].length === 1 ? "" : "s"}`);
   return parts.join(" · ");
 }
@@ -805,7 +883,7 @@ export function renderProfileYaml(values: Partial<ProfileValues>, options: { rep
   }
   const lines: string[] = [];
   if (options.header) for (const line of options.header.split("\n")) lines.push(`# ${line}`);
-  if (guard === "behavior") lines.push("# Models, reasoning and the time budget are set in the Prunae dashboard (repoFileOverrides: behavior).");
+  if (guard === "behavior") lines.push("# Models, reasoning, the time budget and generation samples are set in the Prunae dashboard (repoFileOverrides: behavior).");
   lines.push("review:");
   const emit = (node: Node, depth: number) => {
     const pad = "  ".repeat(depth);

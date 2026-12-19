@@ -13,6 +13,7 @@ import type { SnapshotSource } from "../context/snapshotCache.ts";
 import type { GitHubClient } from "../github/client.ts";
 import type { FetchLike } from "../llm/client.ts";
 import type { BudgetSettings } from "./budget.ts";
+import type { GenerationSettings } from "./focus.ts";
 import type { LookupLimits } from "./lookups.ts";
 
 /**
@@ -88,6 +89,8 @@ export interface ReviewRuntime {
   verificationPolicy?: Partial<VerificationPolicy>;
   /** Inline comments per review before the rest move to the summary (default 15). */
   maxInlineComments?: number;
+  /** Overrides the review profile's generation knobs (tests and the offline eval). */
+  generation?: Partial<GenerationSettings>;
   /** Learned rules ranked into each part's Context Pack (default 8). */
   learnedRulesPerPart?: number;
   /** Transport for OSV advisory queries (defaults to the global `fetch`). */

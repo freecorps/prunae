@@ -9,6 +9,10 @@ import { DEGRADED_SYSTEM_PROMPT, PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTE
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
 import { parseSubmitReview } from "../src/review/tools.ts";
 
+/** One logic pass with one lookup round per part: these scenarios script a single generation call per part. */
+const SINGLE_PASS = { concernPasses: ["logic"], lookupRounds: 1, intentPass: false, fixRegressionPass: false } as const;
+
+
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
 /** A signed-in member of `shard`'s organization (test tokens: `user:<sub>|<email>|<name>|<org>`). */
@@ -382,6 +386,7 @@ async function startReview(setup: Setup) {
   const github = fakeGitHub(setup.diff);
   const llm = fakeLlm(setup.script);
   setReviewRuntime({
+    generation: SINGLE_PASS,
     github: () => new GitHubClient({ auth: { token: GH_TOKEN }, fetch: github.fetch, sleep: async () => undefined }),
     llmFetch: setup.wrapLlm ? setup.wrapLlm(llm.fetch) : llm.fetch,
     ...setup.runtime,
@@ -531,7 +536,7 @@ describe("staged review workflow", () => {
     const critique = JSON.parse(await r2Text(`traces/staged-one-turn/${reviewId}/critique.json`));
     expect(critique.outcome.verifications[0].calls[0].deadlineMs).toBe(90_000);
     expect(findings[0].verifier).toMatchObject({ verdict: "confirmed", reachable: true, introducedByPr: true, actionable: true, decidingLines: ["src/billing/invoice.ts:5"], calls: 1, lookups: 0 });
-    expect(trace.parts[0].outcome.calls[0]).toMatchObject({ label: "part-0/turn1", ok: true, hedged: true, attempts: 2 });
+    expect(trace.parts[0].outcome.calls[0]).toMatchObject({ label: "part-0/logic/turn1", ok: true, hedged: true, attempts: 2 });
 
     // One ledger row per call: the hedge's losing stream is not billed twice.
     const usage = await ok("query", "usage:byReview", { reviewId }, shard);
@@ -756,7 +761,7 @@ describe("staged review workflow", () => {
     const billing = parts.find((p: any) => p.files[0] === "src/billing/invoice.ts");
     const api = parts.find((p: any) => p.files[0] === "src/api/routes.ts");
     expect(billing).toMatchObject({ status: "degraded", degraded: true, findingsDrafted: 1, lookupCalls: 0 });
-    expect(billing.error).toMatch(/^degraded after turn1_timeout/);
+    expect(billing.error).toMatch(/^degraded after logic\/turn1_timeout/);
     expect(api).toMatchObject({ status: "failed", degraded: true, findingsDrafted: 0, lookupCalls: 1 });
     expect(api.error).toMatch(/turn2_parse_error/);
     expect(api.error).toMatch(/degraded call unparseable/);
@@ -788,7 +793,7 @@ describe("staged review workflow", () => {
     expect(trace.diagnostics.stageLeftOut).toEqual([]);
     const billingTrace = trace.parts.find((p: any) => p.files[0] === "src/billing/invoice.ts");
     expect(billingTrace.outcome.calls.map((c: any) => [c.label, c.ok, c.errorCategory ?? null])).toEqual([
-      [`part-${billing.partIndex}/turn1`, false, "timeout"],
+      [`part-${billing.partIndex}/logic/turn1`, false, "timeout"],
       [`part-${billing.partIndex}/degraded`, true, null],
     ]);
   });

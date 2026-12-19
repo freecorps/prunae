@@ -759,6 +759,57 @@ export const draftFindings = internalQuery({
 });
 
 /**
+ * Findings earlier rounds of the same PR posted (still open or since resolved), newest first, each with the last
+ * replies of its review thread: the fix-regression pass of an incremental round checks them against the new commits.
+ */
+export const priorFindingThreads = internalQuery({
+  args: { reviewId: v.id("reviews"), limit: v.optional(v.number()) },
+  handler: (ctx, { reviewId, limit }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review) return [];
+    const findings = ctx.db
+      .query("findings")
+      .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
+      .collect()
+      .filter((f) => f.reviewId !== reviewId && (f.status === "posted" || f.status === "resolved"))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, Math.max(1, Math.min(limit ?? 20, 50)));
+    if (findings.length === 0) return [];
+    const threadByFinding = new Map(
+      ctx.db
+        .query("chatThreads")
+        .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
+        .collect()
+        .filter((t) => t.findingId !== undefined)
+        .map((t) => [t.findingId, t] as const),
+    );
+    return findings.map((f) => {
+      const thread = threadByFinding.get(f._id);
+      const replies = thread
+        ? ctx.db
+            .query("chatMessages")
+            .withIndex("by_thread", (q) => q.eq("threadId", thread._id))
+            .collect()
+            .filter((m) => m.status === "done")
+            .slice(-6)
+            .map((m) => ({ role: m.role, ...(m.author !== undefined ? { author: m.author } : {}), text: m.text.slice(0, 600) }))
+        : [];
+      return {
+        path: f.path,
+        line: f.line,
+        ...(f.endLine !== undefined ? { endLine: f.endLine } : {}),
+        severity: f.severity,
+        title: f.title,
+        body: f.body.slice(0, 600),
+        status: f.status,
+        ...(f.verification !== undefined ? { verification: f.verification } : {}),
+        replies,
+      };
+    });
+  },
+});
+
+/**
  * What the publishing step reads: the review, its parts, its surviving `draft` findings and the PR's findings still
  * open from earlier rounds (`posted` by another review of the same PR; `resolved` / `dismissed` ones are closed).
  */

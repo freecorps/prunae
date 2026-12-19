@@ -10,8 +10,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LlmRequest, LlmResult } from "../../src/llm/client.ts";
-import type { BacktestArmConfig } from "../../src/quality/backtest.ts";
+import type { ArmFinding, BacktestArmConfig } from "../../src/quality/backtest.ts";
 import { stagedArmRunner } from "../../src/quality/staged.ts";
+import type { GenerationSettings } from "../../src/review/focus.ts";
 import { getReviewRuntime, setReviewRuntime } from "../../src/review/runtime.ts";
 import { describeEndpoint, endpointIdentity, scrub, type EvalEndpoint } from "./endpoint.ts";
 import { CACHE_DIR, RESULTS_DIR, readJson, writeJson } from "./io.ts";
@@ -50,6 +51,12 @@ export interface RunMeta {
   judgeModel: string;
   repeat: number;
   clock: "frozen" | "real";
+  /** Stopped after the reviewing stage (`--drafts-only`): only draft metrics mean anything. */
+  draftsOnly?: boolean;
+  /** Generation overrides on top of the balanced profile (`--passes`, `--lookup-rounds`, `--samples`, …). */
+  generation?: Partial<GenerationSettings>;
+  /** `--part-tokens`: chunk size override. */
+  partTokens?: number;
   fixtures: string[];
 }
 
@@ -60,7 +67,7 @@ export interface RunScore {
   tolerance: number;
   judge: JudgeMode;
   repeats: RepeatSummary[];
-  variance: Record<"recall" | "mustNotPost" | "commentsPerPr" | "extrasPerPr" | "usdPerPr", Spread>;
+  variance: Record<"recall" | "mustNotPost" | "commentsPerPr" | "extrasPerPr" | "usdPerPr" | "draftRecall" | "draftsPerPr" | "gatedDraftRecall", Spread>;
   /** `<fixture>/<label>` → repeats that hit it. */
   labelHits: Record<string, number>;
   judgeCost: { calls: number; cachedCalls: number; usd: number; unclear: number; errors?: number };
@@ -80,6 +87,12 @@ export interface RunOptions {
   cache?: boolean;
   cacheOnly?: boolean;
   realClock?: boolean;
+  /** Stop each replay after the reviewing stage (no critique): measures generation alone, cheaply. */
+  draftsOnly?: boolean;
+  /** Generation overrides on top of the balanced profile. */
+  generation?: Partial<GenerationSettings>;
+  /** Part size for chunking (`maxPartTokens`, default 24 000). */
+  partTokens?: number;
   label?: string;
   resultsDir?: string;
   cacheDir?: string;
@@ -121,7 +134,7 @@ export function selectFixtures(fixtures: readonly EvalFixture[], only?: Readonly
 export async function replayFixture(
   fixture: EvalFixture,
   repeat: number,
-  deps: { endpoint: EvalEndpoint; cache: DiskCache<LlmResult> | null; semaphore: Semaphore; cacheOnly?: boolean; stub?: RunOptions["stub"]; maxCalls?: number; maxUsd?: number },
+  deps: { endpoint: EvalEndpoint; cache: DiskCache<LlmResult> | null; semaphore: Semaphore; cacheOnly?: boolean; stub?: RunOptions["stub"]; maxCalls?: number; maxUsd?: number; draftsOnly?: boolean },
 ): Promise<FixtureOutput> {
   const completer = createCompleter({
     endpoint: deps.endpoint,
@@ -142,9 +155,37 @@ export async function replayFixture(
     pipeline: "staged",
   };
   const notes: string[] = [];
+  let drafts: PostedFinding[] | undefined;
+  let gatedDrafts: PostedFinding[] | undefined;
+  const asPosted = (list: readonly ArmFinding[]): PostedFinding[] =>
+    list.map((f, i) => ({
+      id: `d${f.id ?? i}`,
+      path: f.path,
+      line: f.line,
+      ...(f.endLine !== undefined ? { endLine: f.endLine } : {}),
+      severity: f.severity,
+      category: f.category,
+      title: f.title,
+      body: f.body,
+      confidence: f.confidence,
+      ...(f.pass !== undefined ? { pass: f.pass } : {}),
+    }));
   const started = Date.now();
   try {
-    const out = await stagedArmRunner({ arm: "a", config, fixture: fixture.bundle, complete: completer.complete, progressNotes: notes });
+    const out = await stagedArmRunner({
+      arm: "a",
+      config,
+      fixture: fixture.bundle,
+      complete: completer.complete,
+      progressNotes: notes,
+      onDrafts: (list) => {
+        drafts = asPosted(list);
+      },
+      onGatedDrafts: (list) => {
+        gatedDrafts = asPosted(list);
+      },
+      ...(deps.draftsOnly ? { draftsOnly: true } : {}),
+    });
     const findings: PostedFinding[] = out.findings.map((f, i) => ({
       id: (f as { id?: string }).id ?? `p${i}`,
       path: f.path,
@@ -157,10 +198,10 @@ export async function replayFixture(
       confidence: f.confidence,
       ...((f as { critiqueGrade?: string }).critiqueGrade ? { critiqueGrade: (f as { critiqueGrade?: string }).critiqueGrade! } : {}),
     }));
-    return { fixtureId: fixture.id, repo: fixture.repo, repeat, status: "ok", findings, notes: out.notes ?? notes, calls: completer.calls, wallMs: Date.now() - started };
+    return { fixtureId: fixture.id, repo: fixture.repo, repeat, status: "ok", findings, ...(drafts ? { drafts } : {}), ...(gatedDrafts ? { gatedDrafts } : {}), notes: out.notes ?? notes, calls: completer.calls, wallMs: Date.now() - started };
   } catch (error) {
     const message = scrub(error instanceof Error ? error.message : String(error), deps.endpoint).slice(0, 500);
-    return { fixtureId: fixture.id, repo: fixture.repo, repeat, status: "failed", error: message, findings: [], notes, calls: completer.calls, wallMs: Date.now() - started };
+    return { fixtureId: fixture.id, repo: fixture.repo, repeat, status: "failed", error: message, findings: [], ...(drafts ? { drafts } : {}), ...(gatedDrafts ? { gatedDrafts } : {}), notes, calls: completer.calls, wallMs: Date.now() - started };
   }
 }
 
@@ -188,6 +229,9 @@ export async function runEval(options: RunOptions): Promise<string> {
     judgeModel: options.endpoint.judgeModel,
     repeat,
     clock: options.realClock ? "real" : "frozen",
+    ...(options.draftsOnly ? { draftsOnly: true } : {}),
+    ...(options.generation ? { generation: options.generation } : {}),
+    ...(options.partTokens ? { partTokens: options.partTokens } : {}),
     fixtures: fixtures.map((f) => f.id),
   };
   writeJson(join(dir, "run.json"), meta);
@@ -198,7 +242,12 @@ export async function runEval(options: RunOptions): Promise<string> {
   const cache = options.cache === false || options.stub ? null : new DiskCache<LlmResult>(join(options.cacheDir ?? CACHE_DIR, "llm"));
   const semaphore = new Semaphore(options.endpoint.maxInFlight);
   const previous = getReviewRuntime();
-  if (!options.realClock) setReviewRuntime({ ...previous, now: () => FROZEN_NOW });
+  setReviewRuntime({
+    ...previous,
+    ...(options.realClock ? {} : { now: () => FROZEN_NOW }),
+    ...(options.generation ? { generation: { ...previous.generation, ...options.generation } } : {}),
+    ...(options.partTokens ? { chunk: { ...previous.chunk, maxPartTokens: options.partTokens } } : {}),
+  });
   try {
     const jobs = Array.from({ length: repeat }, (_, r) => fixtures.map((f) => ({ fixture: f, repeat: r }))).flat();
     let done = 0;
@@ -211,11 +260,12 @@ export async function runEval(options: RunOptions): Promise<string> {
         ...(options.stub ? { stub: options.stub } : {}),
         ...(options.maxCallsPerFixture !== undefined ? { maxCalls: options.maxCallsPerFixture } : {}),
         ...(options.maxUsdPerFixture !== undefined ? { maxUsd: options.maxUsdPerFixture } : {}),
+        ...(options.draftsOnly ? { draftsOnly: true } : {}),
       });
       writeJson(join(dir, "outputs", `${fixture.id.replace("#", "-")}.r${r}.json`), output);
       done++;
       const cached = output.calls.filter((c) => c.cached).length;
-      log(`[${done}/${jobs.length}] ${fixture.id} r${r}: ${output.status}${output.error ? ` (${output.error.slice(0, 120)})` : ""} posted=${output.findings.length} calls=${output.calls.length} cached=${cached}`);
+      log(`[${done}/${jobs.length}] ${fixture.id} r${r}: ${output.status}${output.error ? ` (${output.error.slice(0, 120)})` : ""} drafts=${output.drafts?.length ?? "?"} gated=${output.gatedDrafts?.length ?? "?"} posted=${output.findings.length} calls=${output.calls.length} cached=${cached}`);
     });
   } finally {
     setReviewRuntime(Object.keys(previous).length ? previous : null);
@@ -294,11 +344,13 @@ export async function scoreRunDir(dir: string, options: ScoreDirOptions): Promis
     };
     judgeCalls = completer.calls;
   }
-  const scores: FixtureScore[] = [];
-  for (const output of outputs) {
+  // Fixtures are scored concurrently (the judge's semaphore caps requests); the order of `scores` stays the outputs'.
+  const scored: (FixtureScore | undefined)[] = new Array(outputs.length);
+  await pool(outputs.map((output, i) => ({ output, i })), 8, async ({ output, i }) => {
     const fixture = byId.get(output.fixtureId);
-    if (fixture) scores.push(await scoreFixture(fixture, output, { tolerance, judge }));
-  }
+    if (fixture) scored[i] = await scoreFixture(fixture, output, { tolerance, judge });
+  });
+  const scores = scored.filter((s): s is FixtureScore => s !== undefined);
   const repeats: RepeatSummary[] = [];
   for (let r = 0; r < meta.repeat; r++) {
     repeats.push(summarizeRepeat(r, fixtures, outputs.filter((o) => o.repeat === r), scores.filter((s) => s.repeat === r)));
@@ -315,6 +367,9 @@ export async function scoreRunDir(dir: string, options: ScoreDirOptions): Promis
       commentsPerPr: spread(repeats.map((r) => r.commentsPerPr)),
       extrasPerPr: spread(repeats.map((r) => r.extrasPerPr)),
       usdPerPr: spread(repeats.map((r) => r.usdPerPr)),
+      draftRecall: spread(repeats.map((r) => r.drafts?.recall.rate ?? 0)),
+      draftsPerPr: spread(repeats.map((r) => r.drafts?.perPr ?? 0)),
+      gatedDraftRecall: spread(repeats.map((r) => r.gatedDrafts?.recall.rate ?? 0)),
     },
     labelHits: labelHitCounts(scores),
     judgeCost: {
@@ -329,6 +384,10 @@ export async function scoreRunDir(dir: string, options: ScoreDirOptions): Promis
   writeJson(join(dir, "score.json"), score);
   writeFileSync(join(dir, "report.md"), renderReport(meta, score, fixtures, outputs));
   if (judgeErrors) options.log?.(`warning: ${judgeErrors} judge calls failed; those pairs count as misses`);
-  options.log?.(`scored ${scores.length} replays: recall ${(score.repeats[0]?.recall.rate ?? 0).toFixed(3)}, mustNotPost hits ${score.repeats[0]?.mustNotPost.hit ?? 0}`);
+  const first = score.repeats[0];
+  const draftLine =
+    (first?.drafts ? `, draft recall ${first.drafts.recall.rate.toFixed(3)} at ${first.drafts.perPr.toFixed(1)} drafts/PR` : "") +
+    (first?.gatedDrafts ? `, after gates ${first.gatedDrafts.recall.rate.toFixed(3)} at ${first.gatedDrafts.perPr.toFixed(1)}/PR` : "");
+  options.log?.(`scored ${scores.length} replays: recall ${(first?.recall.rate ?? 0).toFixed(3)}, mustNotPost hits ${first?.mustNotPost.hit ?? 0}${draftLine}`);
   return score;
 }

@@ -9,6 +9,10 @@ import { PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "..
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
 import { parseUnifiedDiff } from "@freecorps/prunae-core";
 
+/** One logic pass with one lookup round per part: these scenarios script a single generation call per part. */
+const SINGLE_PASS = { concernPasses: ["logic"], lookupRounds: 1, intentPass: false, fixRegressionPass: false } as const;
+
+
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
 /** A signed-in member of `shard`'s organization (test tokens: `user:<sub>|<email>|<name>|<org>`). */
@@ -383,6 +387,7 @@ async function startReview(shard: string, diff: string, timeBudgetSeconds: numbe
   const github = fakeGitHub(diff, gh);
   const llm = fakeLlm(script);
   setReviewRuntime({
+    generation: SINGLE_PASS,
     github: () => new GitHubClient({ auth: { token: GH_TOKEN }, fetch: github.fetch, sleep: async () => undefined }),
     llmFetch: llm.fetch,
     ...runtime,

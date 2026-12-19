@@ -25,6 +25,8 @@ export interface PostedFinding {
   body: string;
   confidence: number;
   critiqueGrade?: string;
+  /** Drafts: the generation pass that produced it. */
+  pass?: string;
 }
 
 /** `outputs/<fixture>.r<k>.json`: what one replay of one fixture produced. */
@@ -35,6 +37,13 @@ export interface FixtureOutput {
   status: "ok" | "failed";
   error?: string;
   findings: PostedFinding[];
+  /**
+   * Every pre-critique draft (parts and side passes), when the runner recorded them. Scored like posted findings to
+   * measure generation apart from critique (draft recall).
+   */
+  drafts?: PostedFinding[];
+  /** The drafts that passed the evidence gates (re-anchored by their quotes), before critique. */
+  gatedDrafts?: PostedFinding[];
   notes: string[];
   calls: CallRecord[];
   wallMs: number;
@@ -64,6 +73,16 @@ export interface FixtureScore {
   candidates: number;
   judgeCalls: number;
   judgeUnclear: number;
+  /** The same matching over the pre-critique drafts (absent when the output recorded none). */
+  drafts?: DraftScore;
+  /** The same over the drafts that passed the evidence gates. */
+  gatedDrafts?: DraftScore;
+}
+
+export interface DraftScore {
+  count: number;
+  labels: LabelOutcome[];
+  extras: number;
 }
 
 export interface ScoreOptions {
@@ -71,9 +90,17 @@ export interface ScoreOptions {
   judge: Judge;
 }
 
-export async function scoreFixture(fixture: ScoredFixture, output: FixtureOutput, options: ScoreOptions): Promise<FixtureScore> {
-  const tolerance = Math.max(0, options.tolerance ?? DEFAULT_LINE_TOLERANCE);
-  const findings = output.status === "ok" ? output.findings : [];
+interface Matching {
+  labels: LabelOutcome[];
+  /** Indexes of findings no label took. */
+  unmatched: number[];
+  candidates: number;
+  judgeCalls: number;
+  judgeUnclear: number;
+}
+
+/** One-to-one matching of findings to labels: nearest candidates first, each confirmed by the judge. */
+async function matchLabels(fixture: ScoredFixture, findings: readonly PostedFinding[], tolerance: number, judge: Judge): Promise<Matching> {
   const pairs: { label: EvalLabel; li: number; finding: PostedFinding; fi: number; distance: number }[] = [];
   fixture.labels.forEach((label, li) => {
     const path = normalizeFindingPathKey(label.path);
@@ -93,30 +120,53 @@ export async function scoreFixture(fixture: ScoredFixture, output: FixtureOutput
   for (const pair of pairs) {
     if (usedLabel.has(pair.li) || usedFinding.has(pair.fi)) continue;
     judgeCalls++;
-    const verdict = await options.judge(pair.label, pair.finding);
+    const verdict = await judge(pair.label, pair.finding);
     if (verdict === null) judgeUnclear++;
     if (verdict !== true) continue;
     usedLabel.set(pair.li, { finding: pair.finding, distance: pair.distance });
     usedFinding.add(pair.fi);
   }
   return {
-    fixtureId: fixture.id,
-    repo: fixture.repo,
-    repeat: output.repeat,
-    status: output.status,
-    ...(output.error !== undefined ? { error: output.error } : {}),
-    comments: findings.length,
     labels: fixture.labels.map((label, li) => {
       const hit = usedLabel.get(li);
       return hit
         ? { labelId: label.id, kind: label.kind, hit: true, findingId: hit.finding.id, distance: hit.distance }
         : { labelId: label.id, kind: label.kind, hit: false };
     }),
-    extras: findings.filter((_, fi) => !usedFinding.has(fi)).map((f) => f.id),
+    unmatched: findings.flatMap((_, fi) => (usedFinding.has(fi) ? [] : [fi])),
     candidates: pairs.length,
     judgeCalls,
     judgeUnclear,
   };
+}
+
+export async function scoreFixture(fixture: ScoredFixture, output: FixtureOutput, options: ScoreOptions): Promise<FixtureScore> {
+  const tolerance = Math.max(0, options.tolerance ?? DEFAULT_LINE_TOLERANCE);
+  const findings = output.status === "ok" ? output.findings : [];
+  const posted = await matchLabels(fixture, findings, tolerance, options.judge);
+  const score: FixtureScore = {
+    fixtureId: fixture.id,
+    repo: fixture.repo,
+    repeat: output.repeat,
+    status: output.status,
+    ...(output.error !== undefined ? { error: output.error } : {}),
+    comments: findings.length,
+    labels: posted.labels,
+    extras: posted.unmatched.map((fi) => findings[fi]!.id),
+    candidates: posted.candidates,
+    judgeCalls: posted.judgeCalls,
+    judgeUnclear: posted.judgeUnclear,
+  };
+  // Drafts are scored even when a later stage failed: they measure generation alone.
+  for (const key of ["drafts", "gatedDrafts"] as const) {
+    const list = output[key];
+    if (!list) continue;
+    const drafts = await matchLabels(fixture, list, tolerance, options.judge);
+    score[key] = { count: list.length, labels: drafts.labels, extras: drafts.unmatched.length };
+    score.judgeCalls += drafts.judgeCalls;
+    score.judgeUnclear += drafts.judgeUnclear;
+  }
+  return score;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -142,6 +192,77 @@ export interface CostSummary {
   cachedCalls: number;
 }
 
+/**
+ * Generation alone: labels matched by any draft. Fixtures whose replay failed before its drafts were recorded count
+ * their mustFind labels as misses.
+ */
+export interface DraftSummary {
+  recall: Rate;
+  recallInDiff: Rate;
+  recallByRepo: Record<string, Rate>;
+  recallByCategory: Record<string, Rate>;
+  /** mustNotPost labels some draft raised (the verifier must drop them). */
+  mustNotPost: Rate;
+  count: number;
+  perPr: number;
+  extras: number;
+  /** Per generation pass (`logic`, `state#1`, `side_pass`, …): drafts written and mustFind labels they matched. */
+  byPass: Record<string, { drafts: number; mustFind: number }>;
+}
+
+/** Draft metrics of one repeat over `drafts` or `gatedDrafts`; `null` when no replay recorded them (older runs). */
+function summarizeDrafts(
+  key: "drafts" | "gatedDrafts",
+  fixtures: ReadonlyMap<string, ScoredFixture>,
+  outputs: readonly FixtureOutput[],
+  scores: readonly FixtureScore[],
+): DraftSummary | null {
+  if (!scores.some((s) => s[key] !== undefined)) return null;
+  const drafts: DraftSummary = {
+    recall: rate(0, 0),
+    recallInDiff: rate(0, 0),
+    recallByRepo: {},
+    recallByCategory: {},
+    mustNotPost: rate(0, 0),
+    count: 0,
+    perPr: 0,
+    extras: 0,
+    byPass: {},
+  };
+  const outputOf = new Map(outputs.map((o) => [`${o.fixtureId}.r${o.repeat}`, o]));
+  for (const score of scores) {
+    const fixture = fixtures.get(score.fixtureId);
+    if (!fixture) continue;
+    const labels = new Map(fixture.labels.map((l) => [l.id, l]));
+    const scored = score[key];
+    const outcomes = new Map((scored?.labels ?? []).map((o) => [o.labelId, o.hit]));
+    drafts.count += scored?.count ?? 0;
+    drafts.extras += scored?.extras ?? 0;
+    const passOf = new Map((outputOf.get(`${score.fixtureId}.r${score.repeat}`)?.[key] ?? []).map((d) => [d.id, d.pass ?? "side_pass"]));
+    for (const pass of passOf.values()) (drafts.byPass[pass] ??= { drafts: 0, mustFind: 0 }).drafts++;
+    for (const o of scored?.labels ?? []) {
+      if (o.kind !== "mustFind" || !o.hit || o.findingId === undefined) continue;
+      const pass = passOf.get(o.findingId);
+      if (pass !== undefined) (drafts.byPass[pass] ??= { drafts: 0, mustFind: 0 }).mustFind++;
+    }
+    for (const outcome of score.labels) {
+      const label = labels.get(outcome.labelId);
+      if (!label) continue;
+      const hit = outcomes.get(label.id) ?? false;
+      if (label.kind === "mustFind") {
+        bumpRate(drafts.recall, hit);
+        if (label.inDiff) bumpRate(drafts.recallInDiff, hit);
+        bump(drafts.recallByRepo, fixture.repo, hit);
+        bump(drafts.recallByCategory, label.category, hit);
+      } else if (scored) {
+        bumpRate(drafts.mustNotPost, hit);
+      }
+    }
+  }
+  drafts.perPr = drafts.count / Math.max(1, scores.length);
+  return drafts;
+}
+
 export interface RepeatSummary {
   repeat: number;
   fixtures: number;
@@ -162,6 +283,13 @@ export interface RepeatSummary {
   commentsPerPr: number;
   extras: number;
   extrasPerPr: number;
+  /**
+   * Generation alone: labels matched by any pre-critique draft. `null` when no replay recorded drafts (older runs).
+   * Fixtures whose replay failed before its drafts were recorded count their mustFind labels as misses.
+   */
+  drafts: DraftSummary | null;
+  /** The same after the evidence gates (`null` when no replay recorded gated drafts). */
+  gatedDrafts: DraftSummary | null;
   cost: CostSummary;
   usdPerPr: number;
   /** Model time per fixture (sum of call latencies; cached calls report their original latency). */
@@ -186,6 +314,12 @@ function bump(map: Record<string, Rate>, key: string, hit: boolean): void {
   if (hit) r.hit++;
   r.rate = r.hit / r.total;
   map[key] = r;
+}
+
+function bumpRate(r: Rate, hit: boolean): void {
+  r.total++;
+  if (hit) r.hit++;
+  r.rate = r.hit / r.total;
 }
 
 function percentile(values: readonly number[], p: number): number {
@@ -296,6 +430,8 @@ export function summarizeRepeat(repeat: number, fixtures: readonly ScoredFixture
     commentsPerPr: comments / n,
     extras,
     extrasPerPr: extras / n,
+    drafts: summarizeDrafts("drafts", byId, outputs, scores),
+    gatedDrafts: summarizeDrafts("gatedDrafts", byId, outputs, scores),
     cost,
     usdPerPr: cost.usd / n,
     latency: { p50Ms: percentile(modelMs, 50), p90Ms: percentile(modelMs, 90), maxMs: modelMs.length ? Math.max(...modelMs) : 0 },

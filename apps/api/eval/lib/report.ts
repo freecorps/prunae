@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import { readJson } from "./io.ts";
 import type { RunMeta, RunScore } from "./run.ts";
-import type { FixtureOutput, Rate, RepeatSummary } from "./score.ts";
+import type { DraftSummary, FixtureOutput, Rate, RepeatSummary } from "./score.ts";
 import type { EvalFixture } from "./types.ts";
 
 const pct = (r: Rate) => (r.total ? `${(r.rate * 100).toFixed(1)}% (${r.hit}/${r.total})` : "–");
@@ -79,10 +79,37 @@ export function renderStats(s: DatasetStats): string {
 
 function repeatSection(r: RepeatSummary): string {
   const c = r.cost;
+  const d = r.drafts;
+  const g = r.gatedDrafts;
+  const byPass = (x: DraftSummary) =>
+    Object.entries(x.byPass ?? {})
+      .sort()
+      .map(([k, v]) => `${k} ${v.drafts}→${v.mustFind}`)
+      .join(", ") || "–";
+  const draftRows: (string | number)[][] = [
+    ...(d
+      ? [
+          ["DRAFT recall: mustFind with a pre-critique draft (generation alone)", pct(d.recall)],
+          ["DRAFT recall (labels inside the diff)", pct(d.recallInDiff)],
+          ["drafts", `${d.count} (${num(d.perPr)}/PR, ${d.extras} match no label)`],
+          ["mustNotPost drafted (the verifier must drop these)", pct(d.mustNotPost)],
+          ["drafts by pass (drafts → mustFind matched)", byPass(d)],
+        ]
+      : []),
+    ...(g
+      ? [
+          ["GATED draft recall: drafts that passed the evidence gates", pct(g.recall)],
+          ["gated drafts", `${g.count} (${num(g.perPr)}/PR, ${g.extras} match no label)`],
+          ["mustNotPost after the gates", pct(g.mustNotPost)],
+          ["gated drafts by pass", byPass(g)],
+        ]
+      : []),
+  ];
   return [
     table(
       ["metric", "value"],
       [
+        ...draftRows,
         ["mustFind recall (all labels; failed fixtures count as misses)", pct(r.recall)],
         ["mustFind recall (labels inside the diff)", pct(r.recallInDiff)],
         ["mustFind recall (completed fixtures only)", pct(r.recallCompleted)],
@@ -105,6 +132,10 @@ function repeatSection(r: RepeatSummary): string {
     "",
     rateTable("Recall by category", r.recallByCategory),
     "",
+    d ? rateTable("Draft recall by repository", d.recallByRepo) : "",
+    "",
+    d ? rateTable("Draft recall by category", d.recallByCategory) : "",
+    "",
     rateTable("mustNotPost posted, by repository", r.mustNotPostByRepo),
     "",
     rateTable("mustNotPost posted, by rejection reason", r.mustNotPostByReason),
@@ -114,11 +145,13 @@ function repeatSection(r: RepeatSummary): string {
 export function renderReport(meta: RunMeta, score: RunScore, fixtures: readonly Pick<EvalFixture, "id" | "labels">[], outputs: readonly FixtureOutput[]): string {
   const labels = new Map(fixtures.map((f) => [f.id, new Map(f.labels.map((l) => [l.id, l]))]));
   const findings = new Map(outputs.map((o) => [`${o.fixtureId}.r${o.repeat}`, new Map(o.findings.map((f) => [f.id, f]))]));
+  const drafts = new Map(outputs.map((o) => [`${o.fixtureId}.r${o.repeat}`, new Map((o.drafts ?? []).map((f) => [f.id, f]))]));
   const out: string[] = [
     `# Prunae freecorps eval — ${meta.runId}`,
     "",
     `- endpoint: ${meta.endpoint}`,
-    `- commit: ${meta.gitSha ?? "unknown"} · clock: ${meta.clock} · repeats: ${meta.repeat} · fixtures: ${meta.fixtures.length}`,
+    `- commit: ${meta.gitSha ?? "unknown"} · clock: ${meta.clock} · repeats: ${meta.repeat} · fixtures: ${meta.fixtures.length}${meta.draftsOnly ? " · **drafts only** (no critique: only draft metrics are meaningful)" : ""}`,
+    ...(meta.generation ? [`- generation overrides: ${JSON.stringify(meta.generation)}`] : []),
     `- scoring: ±${score.tolerance} lines, judge=${score.judge} (${score.judgeCost.calls} calls, ${score.judgeCost.cachedCalls} cached, ${usd(score.judgeCost.usd)}, ${score.judgeCost.unclear} unclear${score.judgeCost.errors ? `, **${score.judgeCost.errors} failed — those pairs count as misses**` : ""})`,
     "",
     "Recall is relative to what any peer bot raised and the maintainer then fixed; extras are findings no label covers.",
@@ -141,13 +174,14 @@ export function renderReport(meta: RunMeta, score: RunScore, fixtures: readonly 
   out.push("## Per fixture (repeat 0)", "");
   out.push(
     table(
-      ["fixture", "status", "posted", "mustFind hit", "mustNotPost posted", "extras"],
+      ["fixture", "status", "drafts", "mustFind drafted", "posted", "mustFind hit", "mustNotPost posted", "extras"],
       score.fixtures
         .filter((s) => s.repeat === 0)
         .map((s) => {
           const f = s.labels.filter((l) => l.kind === "mustFind");
           const n = s.labels.filter((l) => l.kind === "mustNotPost");
-          return [s.fixtureId, s.status === "ok" ? "ok" : `failed: ${(s.error ?? "").slice(0, 60)}`, s.comments, `${f.filter((l) => l.hit).length}/${f.length}`, `${n.filter((l) => l.hit).length}/${n.length}`, s.extras.length];
+          const drafted = s.drafts ? `${s.drafts.labels.filter((l) => l.kind === "mustFind" && l.hit).length}/${f.length}` : "–";
+          return [s.fixtureId, s.status === "ok" ? "ok" : `failed: ${(s.error ?? "").slice(0, 60)}`, s.drafts?.count ?? "–", drafted, s.comments, `${f.filter((l) => l.hit).length}/${f.length}`, `${n.filter((l) => l.hit).length}/${n.length}`, s.extras.length];
         }),
     ),
     "",
@@ -157,13 +191,17 @@ export function renderReport(meta: RunMeta, score: RunScore, fixtures: readonly 
   for (const s of score.fixtures.filter((x) => x.repeat === 0)) {
     const ls = labels.get(s.fixtureId);
     const fs = findings.get(`${s.fixtureId}.r0`);
+    const ds = drafts.get(`${s.fixtureId}.r0`);
+    const draftOutcomes = new Map((s.drafts?.labels ?? []).map((o) => [o.labelId, o]));
     out.push(`### ${s.fixtureId}`, "");
     for (const o of s.labels) {
       const l = ls?.get(o.labelId);
       if (!l) continue;
       const mark = l.kind === "mustFind" ? (o.hit ? "FOUND" : "missed") : o.hit ? "POSTED (rejected by maintainer)" : "not posted";
       const by = o.hit && o.findingId ? ` ← "${fs?.get(o.findingId)?.title ?? o.findingId}" (Δ${o.distance})` : "";
-      out.push(`- [${l.id}] ${mark} — ${l.path}:${l.line} ${l.description}${by}`);
+      const d = draftOutcomes.get(o.labelId);
+      const drafted = d?.hit && d.findingId ? ` · drafted as "${ds?.get(d.findingId)?.title ?? d.findingId}" (Δ${d.distance})` : s.drafts ? " · not drafted" : "";
+      out.push(`- [${l.id}] ${mark} — ${l.path}:${l.line} ${l.description}${by}${drafted}`);
     }
     for (const id of s.extras) {
       const f = fs?.get(id);
@@ -194,7 +232,13 @@ export function compareRuns(dirA: string, dirB: string): string {
   const rb = b.repeats[0];
   if (!ra || !rb) return "one of the runs has no scored repeat";
   const common = ma.fixtures.filter((f) => mb.fixtures.includes(f));
+  const noRate: Rate = { hit: 0, total: 0, rate: 0 };
   const rows: (string | number)[][] = [
+    ["DRAFT recall", pct(ra.drafts?.recall ?? noRate), pct(rb.drafts?.recall ?? noRate), delta(ra.drafts?.recall.rate ?? 0, rb.drafts?.recall.rate ?? 0, 3, true)],
+    ["drafts / PR", num(ra.drafts?.perPr ?? 0), num(rb.drafts?.perPr ?? 0), delta(ra.drafts?.perPr ?? 0, rb.drafts?.perPr ?? 0, 2)],
+    ["GATED draft recall", pct(ra.gatedDrafts?.recall ?? noRate), pct(rb.gatedDrafts?.recall ?? noRate), delta(ra.gatedDrafts?.recall.rate ?? 0, rb.gatedDrafts?.recall.rate ?? 0, 3, true)],
+    ["gated drafts / PR", num(ra.gatedDrafts?.perPr ?? 0), num(rb.gatedDrafts?.perPr ?? 0), delta(ra.gatedDrafts?.perPr ?? 0, rb.gatedDrafts?.perPr ?? 0, 2)],
+    ["mustNotPost drafted", pct(ra.drafts?.mustNotPost ?? noRate), pct(rb.drafts?.mustNotPost ?? noRate), delta(ra.drafts?.mustNotPost.rate ?? 0, rb.drafts?.mustNotPost.rate ?? 0, 3, true)],
     ["mustFind recall", pct(ra.recall), pct(rb.recall), delta(ra.recall.rate, rb.recall.rate, 3, true)],
     ["recall (completed only)", pct(ra.recallCompleted), pct(rb.recallCompleted), delta(ra.recallCompleted.rate, rb.recallCompleted.rate, 3, true)],
     ["mustNotPost posted", pct(ra.mustNotPost), pct(rb.mustNotPost), delta(ra.mustNotPost.rate, rb.mustNotPost.rate, 3, true)],
@@ -210,6 +254,11 @@ export function compareRuns(dirA: string, dirB: string): string {
     const x = ra.recallByRepo[repo] ?? { hit: 0, total: 0, rate: 0 };
     const y = rb.recallByRepo[repo] ?? { hit: 0, total: 0, rate: 0 };
     rows.push([`recall ${repo}`, pct(x), pct(y), delta(x.rate, y.rate, 3, true)]);
+  }
+  for (const repo of repos) {
+    const x = ra.drafts?.recallByRepo[repo] ?? noRate;
+    const y = rb.drafts?.recallByRepo[repo] ?? noRate;
+    rows.push([`draft recall ${repo}`, pct(x), pct(y), delta(x.rate, y.rate, 3, true)]);
   }
   // Flips cover the fixtures both runs replayed; a label only one run saw has nothing to flip from.
   const flips = (kind: "mustFind" | "mustNotPost") => {
@@ -228,6 +277,22 @@ export function compareRuns(dirA: string, dirB: string): string {
     }
     return { gained, lost };
   };
+  const draftFlips = () => {
+    const hitsA = new Map<string, boolean>();
+    for (const s of a.fixtures.filter((x) => x.repeat === 0)) for (const l of s.drafts?.labels ?? []) if (l.kind === "mustFind") hitsA.set(`${s.fixtureId}/${l.labelId}`, l.hit);
+    const gained: string[] = [];
+    const lost: string[] = [];
+    for (const s of b.fixtures.filter((x) => x.repeat === 0)) {
+      for (const l of s.drafts?.labels ?? []) {
+        const before = hitsA.get(`${s.fixtureId}/${l.labelId}`);
+        if (l.kind !== "mustFind" || before === undefined) continue;
+        if (!before && l.hit) gained.push(`${s.fixtureId}/${l.labelId}`);
+        if (before && !l.hit) lost.push(`${s.fixtureId}/${l.labelId}`);
+      }
+    }
+    return { gained, lost };
+  };
+  const df = draftFlips();
   const f = flips("mustFind");
   const n = flips("mustNotPost");
   return [
@@ -244,5 +309,7 @@ export function compareRuns(dirA: string, dirB: string): string {
     `mustFind no longer found (${f.lost.length}): ${f.lost.join(", ") || "–"}`,
     `mustNotPost newly posted (${n.gained.length}): ${n.gained.join(", ") || "–"}`,
     `mustNotPost no longer posted (${n.lost.length}): ${n.lost.join(", ") || "–"}`,
+    `mustFind newly drafted (${df.gained.length}): ${df.gained.join(", ") || "–"}`,
+    `mustFind no longer drafted (${df.lost.length}): ${df.lost.join(", ") || "–"}`,
   ].join("\n");
 }

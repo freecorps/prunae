@@ -9,7 +9,8 @@
  *            reviewed head is an ancestor of the new one and that round was complete (no degraded or failed parts,
  *            no draft left without a verifier answer, no withheld drafts), else the full PR diff (`incrementalFallback`)
  * reviewing  Promise.all([part 0..N-1, system_pass (N ≥ 2), security_pass (N ≥ 2)])   ≤ 90% of the stage budget
- *            each part: Turn 1 → (lookups → Turn 2) → else exactly one degraded call; drafts + metrics persisted
+ *            each part: generation passes in parallel (concern checklists, intent, fix regression; each up to
+ *            `generation.lookup_rounds` lookup rounds) → merged drafts; every pass failed → exactly one degraded call
  *            finalizeReviewing: file counts, diagnostics (stage_left_out), full trace → R2 (r2TraceKey)
  *            gates (ember/gates.ts, no LLM): thread sync; quote → re-anchor, unchanged code, hedging, rejected
  *            memory, refuted absence claims → dropped drafts `dismissed`, outcome per row, counts in the trace
@@ -74,8 +75,8 @@ import { cancelLaneItem, enqueueLaneAction, estimateCallCost, resolveApiKey } fr
 import { pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
 import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
-import { inputDigest, missingPaths } from "../src/review/focus.ts";
-import { PART_SYSTEM_PROMPT } from "../src/review/prompts.ts";
+import { inputDigest, missingPaths, resolveGenerationSettings } from "../src/review/focus.ts";
+import { PART_SYSTEM_PROMPT, PASS_CHECKLISTS, renderPriorFindings } from "../src/review/prompts.ts";
 import { reconcileCoverage } from "../src/review/coverage.ts";
 import type { PullRequestFile } from "../src/github/types.ts";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
@@ -270,6 +271,8 @@ interface PartInputRecord {
   files: string[];
   diff: string;
   context: string;
+  /** Earlier rounds' findings and replies (incremental rounds with the fix-regression pass on). */
+  priorFindings?: string;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -738,6 +741,16 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     }),
   );
 
+  // Fix-regression input: on an incremental round, what earlier rounds reported and how their threads went.
+  let priorFindings = "";
+  if (incremental && profile.values["generation.fix_regression_pass"] && parts.length > 0) {
+    try {
+      priorFindings = renderPriorFindings(await ctx.runQuery(internal.reviews.priorFindingThreads, { reviewId }));
+    } catch (error) {
+      warnings.push(`fix-regression pass skipped: earlier findings unreadable (${describe(error)})`);
+    }
+  }
+
   await Promise.all(
     parts.map((part, i) =>
       putJson(bucket, partInputKey(org, reviewId, part.index), {
@@ -746,6 +759,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
         files: [...new Set(part.files.map((f) => f.path))],
         diff: renderReviewPart(part),
         context: withInstructions(profile, packs[i]?.text ?? ""),
+        ...(priorFindings !== "" ? { priorFindings } : {}),
       } satisfies PartInputRecord),
     ),
   );
@@ -940,7 +954,9 @@ export const reviewPart = internalAction({
       } else {
         const bucket = bucketOf(ctx);
         const record = await loadPrepareRecord(ctx, bucket, reviewId);
-        const models = requireModels(context, profileOf(context, record));
+        const profile = profileOf(context, record);
+        const models = requireModels(context, profile);
+        const generation = resolveGenerationSettings(profile.values, runtime.generation);
         const input = await getJson<PartInputRecord>(bucket, partInputKey(org, reviewId, partIndex));
         if (!input) throw new Error(`part ${partIndex} input missing from R2`);
         files = input.files;
@@ -966,7 +982,7 @@ export const reviewPart = internalAction({
         // Bind each read to the head that produced it. On rebase, compare today's inputs
         // against that exact prior head, allowing only the generated revision label to change.
         const keyForHead = (sourceHead: string) => inputDigest(input.diff, input.context, [
-          PART_SYSTEM_PROMPT, "focus-v3", sourceHead, record.pr.baseSha,
+          PART_SYSTEM_PROMPT, PASS_CHECKLISTS, generation, "focus-v4", sourceHead, record.pr.baseSha,
           models.endpoint._id, models.endpoint.provider, models.endpoint.baseUrl, models.review,
           models.reviewReasoning, record.pr.title, record.pr.description, record.pr.author,
           input.files, input.partIndex, input.totalParts,
@@ -986,6 +1002,7 @@ export const reviewPart = internalAction({
             budget: BudgetTracker.forStage(plan, now),
             models: { review: models.review, degraded: models.degraded },
             ...(models.reviewReasoning !== undefined ? { reasoningEffort: models.reviewReasoning } : {}),
+            generation,
             lookups: (calls) =>
               executeLookups(
                 calls,

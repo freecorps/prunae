@@ -5,7 +5,11 @@ import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT } from "../src/review/critique.ts";
 import { DEGRADED_SYSTEM_PROMPT, PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
-import { setReviewRuntime } from "../src/review/runtime.ts";
+import { getReviewRuntime, setReviewRuntime } from "../src/review/runtime.ts";
+
+/** One logic pass with one lookup round per part: these scenarios script a single generation call per part. */
+const SINGLE_PASS = { concernPasses: ["logic"], lookupRounds: 1, intentPass: false, fixRegressionPass: false } as const;
+
 
 /**
  * Follow-up rounds (#18): a push supersedes the in-flight review, a normal push reviews only the new commits and never
@@ -409,6 +413,7 @@ async function setup(shard: string, repo: FakeRepo, onPart: (call: LlmCall) => R
   const github = fakeGitHub(repo);
   const llm = fakeLlm(onPart, recheckLine);
   setReviewRuntime({
+    generation: SINGLE_PASS,
     github: () => new GitHubClient({ auth: { token: GH_TOKEN }, fetch: github.fetch, sleep: async () => undefined }),
     llmFetch: llm.fetch,
     budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 1 },
@@ -625,6 +630,40 @@ describe("incremental follow-up reviews", () => {
     expect(trace.diagnostics.incrementalFallback).toBeUndefined();
     expect(trace.prepare.diffSource).toBe("incremental");
     expect(trace.prepare.imports).toEqual({ "src/billing/invoice.ts": ["src/billing/tax.ts"] });
+  });
+
+  it("runs the fix-regression pass on an incremental round with the earlier findings and their replies", async () => {
+    const shard = "org:fix-regression";
+    const repo: FakeRepo = {
+      head: H1,
+      prDiffs: { [H1]: INVOICE_DIFF + ROUTES_DIFF, [H2]: FULL_INVOICE_H2 + ROUTES_DIFF + DELTA_TAX },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE + DELTA_TAX } },
+    };
+    let round = 1;
+    const { llm } = await setup(shard, repo, (call) =>
+      round === 1 ? submit([ROUNDING]) : call.user.includes("<earlier_findings>") ? submit([RATE_BUMP]) : submit([]),
+    );
+    setReviewRuntime({ ...getReviewRuntime(), generation: { ...SINGLE_PASS, fixRegressionPass: true } });
+
+    const first = await push(shard, H1, "opened");
+    await waitForReview(shard, first.reviewId);
+    // Round 1 is a full review: no earlier findings, so no fix-regression pass.
+    expect(llm.parts().some((c) => c.user.includes("<earlier_findings>"))).toBe(false);
+
+    round = 2;
+    repo.head = H2;
+    const partsBefore = llm.parts().length;
+    const r2 = await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    expect(r2.review).toMatchObject({ status: "completed", diffMode: "incremental" });
+    const round2 = llm.parts().slice(partsBefore);
+    expect(round2).toHaveLength(2);
+    const fix = round2.find((c) => c.user.includes("<earlier_findings>"))!;
+    expect(fix.user).toContain(`src/billing/invoice.ts:5 (high, posted) ${ROUNDING.title}`);
+    expect(fix.user).toContain("fix regression: did the latest commits break something?");
+    expect(round2.find((c) => c !== fix)!.user).not.toContain(ROUNDING.title);
+    expect(r2.findings.find((f: any) => f.title === RATE_BUMP.title)).toMatchObject({ status: "posted" });
+    const trace = await r2Json(r2.review.r2TraceKey);
+    expect(trace.parts[0].outcome.passes.map((p: any) => p.pass)).toEqual(["logic", "fix_regression"]);
   });
 
   it("rejects a clean entry from the wrong revision even with identical review content", async () => {

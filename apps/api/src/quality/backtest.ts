@@ -236,6 +236,8 @@ export interface ArmFinding extends QualityFinding {
   title: string;
   body: string;
   confidence: number;
+  /** The generation pass that drafted it (drafts only). */
+  pass?: string;
 }
 
 export interface ArmRunInput {
@@ -246,6 +248,12 @@ export interface ArmRunInput {
   fixture: BacktestFixtureBundle;
   /** Sends one completion (usage is recorded by the caller under stage `backtest`). */
   complete: (request: LlmRequest) => Promise<LlmResult>;
+  /** Receives every pre-critique draft (staged runner), so generation can be scored apart from critique. */
+  onDrafts?: (drafts: readonly ArmFinding[]) => void;
+  /** Receives the drafts that passed the evidence gates (re-anchored by their quotes), before critique. */
+  onGatedDrafts?: (drafts: readonly ArmFinding[]) => void;
+  /** Stop after the reviewing stage and the evidence gates: no critique, no findings (the offline eval's `--drafts-only`). */
+  draftsOnly?: boolean;
 }
 
 export interface ArmRunOutput {
