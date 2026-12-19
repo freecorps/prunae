@@ -110,6 +110,8 @@ export const OPENDESIGN_PLANS: readonly PlanPreset[] = [
 export const OPENDESIGN_MULTIPLIERS: Readonly<Record<string, number>> = {
   "deepseek-v4.1-flash-eco": 0.27,
   "deepseek-v4.1-flash": 0.5,
+  "deepseek-v4.1-flash-eco-1214": 0.27,
+  "deepseek-v4.1-flash-1214": 0.5,
 };
 
 export function providerPreset(id: ProviderId): ProviderPreset {

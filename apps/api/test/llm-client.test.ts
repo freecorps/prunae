@@ -638,6 +638,9 @@ describe("presets", () => {
     expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-eco")).toBe(0.27);
     expect(creditMultiplier("opendesign", "deepseek-v4.1-flash")).toBe(0.5);
     expect(creditMultiplier("opendesign", "some-other-model")).toBe(1);
+    // Dated snapshots bill like their base model.
+    expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-eco-1214")).toBe(0.27);
+    expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-1214")).toBe(0.5);
   });
 
   it("builds Cloudflare URLs and gateway auth, and redacts secrets", () => {
@@ -814,6 +817,14 @@ describe("DeepSeek failure shapes", () => {
     const plain = buildLlmHttpRequest(OPENDESIGN, baseRequest({ maxOutputTokens: 4_096, reasoningMode: "none" }));
     expect(plain.body.max_tokens).toBe(4_096);
     expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash", 60_000, true)).toBe(65_536);
+    // The non-eco 1214 snapshot rejects more than 32k output tokens, so the reasoning reserve stops there; the eco
+    // snapshot keeps the DeepSeek ceiling.
+    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-1214", 30_000, true)).toBe(32_000);
+    // A model's own limit is hard: an explicit request above it is clamped too, thinking or not.
+    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-1214", 60_000, false)).toBe(32_000);
+    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash", 100_000, false)).toBe(65_536);
+    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-eco-1214", 30_000, true)).toBe(38_192);
+    expect(resolveModelProfile(OPENDESIGN, "deepseek-v4.1-flash-eco-1214")).toMatchObject({ openEndedThinking: false, creditMultiplier: 0.27 });
     // Models without a reserve keep the requested cap.
     expect(effectiveOutputCap({ provider: "openai" }, "gpt-5.2", 4_096, true)).toBe(4_096);
   });

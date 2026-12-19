@@ -311,6 +311,8 @@ export function useQualityData(): QualityDataValue {
 export const BACKTEST_MODELS = [
   "deepseek-v4.1-flash",
   "deepseek-v4.1-flash-eco",
+  "deepseek-v4.1-flash-1214",
+  "deepseek-v4.1-flash-eco-1214",
   "claude-sonnet-5-5",
   "claude-opus-5-5",
   "claude-haiku-5-5",
