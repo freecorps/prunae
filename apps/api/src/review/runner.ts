@@ -363,7 +363,7 @@ export function mergePassDrafts(findings: readonly DraftFinding[]): DraftFinding
   const kept: DraftFinding[] = [];
   const ranked = findings
     .map((f, i) => ({ f, i }))
-    .sort((a, b) => severityRank(a.f.severity) - severityRank(b.f.severity) || b.f.confidence - a.f.confidence || a.i - b.i);
+    .sort((a, b) => severityRank(b.f.severity) - severityRank(a.f.severity) || b.f.confidence - a.f.confidence || a.i - b.i);
   for (const { f } of ranked) {
     const asGroupable = (d: DraftFinding) => ({ ...d, id: "" });
     if (!kept.some((k) => isDuplicateFinding(asGroupable(k), asGroupable(f)))) kept.push(f);

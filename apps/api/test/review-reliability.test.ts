@@ -6,7 +6,8 @@ import { parseUnifiedDiff } from "@freecorps/prunae-core";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../src/review/budget.ts";
 import { runVerification, type VerifyItem } from "../src/review/critique.ts";
 import { diagnosticNotes, planPublication } from "../src/review/publish.ts";
-import { runReviewPart, runSidePass, type CompleteFn, type LlmCallMeta, type PartRunInput } from "../src/review/runner.ts";
+import { mergePassDrafts, runReviewPart, runSidePass, type CompleteFn, type LlmCallMeta, type PartRunInput } from "../src/review/runner.ts";
+import type { DraftFinding } from "../src/review/types.ts";
 import { neutralSummary, priorRoundGaps, stageFallbacks } from "../src/review/summary.ts";
 import type { ReviewDiagnostics } from "../src/review/trace.ts";
 
@@ -191,6 +192,14 @@ describe("generation passes of a part", () => {
       ["edges", true, 2],
       ["state", true, 0],
     ]);
+  });
+
+  it("keeps the most severe copy of a defect two passes both raised", () => {
+    const low = { ...FINDING, severity: "low" as const, confidence: 0.9, pass: "logic" };
+    const high = { ...FINDING, severity: "high" as const, confidence: 0.4, pass: "edges" };
+    const merged = mergePassDrafts([low, high] as unknown as DraftFinding[]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ severity: "high", pass: "edges" });
   });
 
   it("keeps the drafts of the passes that answered when one fails, and marks the part degraded without a fallback call", async () => {
