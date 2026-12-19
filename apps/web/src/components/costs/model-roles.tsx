@@ -29,7 +29,12 @@ const LIST_MODELS_REF = makeFunctionReference<
 >("endpoints:listModels");
 
 const FALLBACK_MODELS: Readonly<Record<ProviderId, readonly string[]>> = {
-  opendesign: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-eco"],
+  opendesign: [
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-eco",
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-eco-1214",
+  ],
   openai: ["gpt-5.2", "gpt-5.2-mini", "o4-mini"],
   anthropic: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-4-5"],
   "cloudflare-gateway": ["openai/gpt-5.2", "anthropic/claude-sonnet-5-5"],

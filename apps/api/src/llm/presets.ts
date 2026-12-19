@@ -190,13 +190,15 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
     defaultReasoningLevels: OPENAI_STYLE_LEVELS,
     defaultMaxOutputTokens: 32_000,
     models: [
+      // Dated snapshots (`-1214`, …) bill like their base model. The non-eco 1214 snapshot caps output at 32k tokens.
+      { match: "deepseek-v4.1-flash-1214", maxOutputTokens: 32_000 },
       {
-        match: "deepseek-v4.1-flash-eco",
+        match: "deepseek-v4.1-flash-eco*",
         creditMultiplier: 0.27,
         pricing: { inputUsdPerMillion: 0.14, cachedInputUsdPerMillion: 0.014, outputUsdPerMillion: 0.28 },
       },
       {
-        match: "deepseek-v4.1-flash",
+        match: "deepseek-v4.1-flash*",
         creditMultiplier: 0.5,
         pricing: { inputUsdPerMillion: 0.28, cachedInputUsdPerMillion: 0.028, outputUsdPerMillion: 0.42 },
       },
