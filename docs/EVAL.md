@@ -20,16 +20,22 @@ apps/api/eval/
 
 ## Dataset
 
-60 fixtures over 60 PRs: brigade 12, ember 12, freecorpsNFE 14, mail 9, prunae 13 (every prunae PR #29–#42).
-235 **mustFind** labels and 126 **mustNotPost** labels.
+76 fixtures over 76 PRs: brigade 12, ember 12, freecorpsNFE 22, mail 9, prunae 21 (every prunae PR #29–#50).
+278 **mustFind** labels and 186 **mustNotPost** labels.
 
 | repo | fixtures | mustFind | mustNotPost |
 | --- | --- | --- | --- |
 | brigade | 12 | 42 | 9 |
 | ember | 12 | 57 | 41 |
-| freecorpsNFE | 14 | 33 | 53 |
+| freecorpsNFE | 22 | 39 | 69 |
 | mail | 9 | 43 | 1 |
-| prunae | 13 | 60 | 22 |
+| prunae | 21 | 97 | 66 |
+
+**Shadow PRs.** freecorpsNFE #949, #950, #952, #953, #954, #960, #969, #972 and prunae #43–#50 were reviewed by Prunae
+in production next to the peer bots. Keep them out of tuning (prompt or policy changes judged on them) when you want an
+unbiased holdout: `--only` with these ids runs the group alone. On freecorpsNFE #952 and #954 the labels also cite
+Prunae's own fixed findings (posted in the review body, so the source is the review id). freecorpsNFE #968 was labelled
+but is not in the dataset: its reviewable diff (1.8 MiB) is above the 512 KiB ceiling.
 
 - **mustFind**: an issue a peer bot (mira = `freecorps-review[bot]`, gitar, cursor, coderabbit, or Prunae itself on
   the prunae repo) raised and the maintainer **fixed**. Categories: logic, ui-state, error-handling, concurrency,
@@ -63,7 +69,7 @@ rebuild is offline and byte-identical (gzip with a zero mtime). For each labelle
    parent of the oldest match, which keeps a rebased parent branch out of the diff.
 2. Fetches `base...reviewedSha` and drops the sections the pipeline skips anyway (lockfiles, generated, vendored,
    binary). PRs whose reviewable diff exceeds 160 KiB are skipped unless the label file sets `maxDiffKiB`
-   (prunae#41 and ember#420 do).
+   (ember#420, freecorpsNFE#950, prunae#41 and prunae#43–#47 and #49 do).
 3. Archives head files: labelled changed files first, then the other changed files, one hop of their relative imports,
    and sibling tests (max 40 files, 64 KiB each, 480 KiB total), through `sanitizeFixture` (redaction, sensitive files
    dropped).
@@ -94,7 +100,7 @@ export PRUNAE_EVAL_API_KEY=...              # never commit it
 export PRUNAE_EVAL_MODEL=deepseek-v4.1-flash-eco
 
 bun run eval run --limit 5                  # a cheap smoke run
-bun run eval run --label baseline           # all 60 fixtures
+bun run eval run --label baseline           # all 76 fixtures
 bun run eval run --repeat 3 --label var     # variance: each repeat has its own cache namespace
 bun run eval run --only prunae,ember#418    # repo names or repo#pr
 bun run eval run --review-reasoning none --verify-reasoning high --model deepseek-v4.1-flash
