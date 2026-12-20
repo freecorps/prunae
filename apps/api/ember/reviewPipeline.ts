@@ -94,7 +94,7 @@ import {
   enclosingSymbolExcerpt,
   hunkExcerpt,
   isAddedLine,
-  replacementLine,
+  replacementInRange,
   runVerification,
   surroundingExcerpt,
   VERIFY_LOOKUP_LIMITS,
@@ -105,6 +105,7 @@ import {
 import { executeLookups } from "../src/review/lookups.ts";
 import {
   diagnosticNotes,
+  isRepeatOfPrior,
   matchCommentIds,
   planPublication,
   toReviewComments,
@@ -1367,13 +1368,22 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const budget = BudgetTracker.forStage(plan, now);
   const diffFiles = filesByPath(await readDiffFiles(bucket, context.review.r2DiffKey));
 
-  // Only exact replacements of a previously reported line in a directly comparable delta are eligible.
+  // Only exact replacements of a previously reported line (or of one line of a short reported range) in a directly
+  // comparable delta are eligible. A new draft that re-reports the same defect keeps the earlier finding open: the
+  // round would otherwise judge it twice, once as fixed and once as still there.
   const rechecks = previous.flatMap(f => {
     const file = diffFiles.get(f.path);
-    if (!file || file.status !== "modified" || drafts.some(d => d.path === f.path)) return [];
-    if (f.endLine !== undefined && f.endLine !== f.line) return [];
-    const replacement = replacementLine(file, f.line);
-    return replacement ? [{ f, ...replacement }] : [];
+    if (!file || file.status !== "modified") return [];
+    const replacement = replacementInRange(file, f.line, f.endLine ?? f.line);
+    if (!replacement) return [];
+    // Drafts sit on head lines; the finding was posted on the earlier revision's. Match either place, each on its own
+    // (their union could span unrelated code when later commits moved lines).
+    const repeatsAt = (line: number, endLine: number) => drafts.some(d => isRepeatOfPrior({
+      id: d._id, path: d.path, line: d.line, ...(d.endLine !== undefined ? { endLine: d.endLine } : {}),
+      severity: d.severity, category: d.category, confidence: d.confidence, title: d.title,
+    }, { id: f._id as string, path: f.path, line, ...(endLine > line ? { endLine } : {}), severity: f.severity, category: f.category, confidence: f.confidence, title: f.title }));
+    const repeated = repeatsAt(f.line, f.endLine ?? f.line) || repeatsAt(replacement.line, replacement.line);
+    return repeated ? [] : [{ f, ...replacement }];
   }).slice(0, 3);
   if (!drafts.length && !rechecks.length) return emptyCritique(0);
 
@@ -1478,7 +1488,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     }
     const symbol = enclosingSymbolExcerpt(text, f.path, line, undefined);
     items.push({
-      recheck: { originalLine: f.line, line, content },
+      recheck: { originalLine: f.line, ...(f.endLine !== undefined ? { originalEndLine: f.endLine } : {}), line, content },
       draft: { id: f._id, path: f.path, line, severity: f.severity, category: f.category, confidence: f.confidence, title: f.title, body: f.body },
       material: {
         hunk: hunkExcerpt(diffFiles.get(f.path), line, undefined, 12),
