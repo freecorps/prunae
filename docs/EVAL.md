@@ -34,8 +34,8 @@ apps/api/eval/
 **Shadow PRs.** freecorpsNFE #949, #950, #952, #953, #954, #960, #969, #972 and prunae #43–#50 were reviewed by Prunae
 in production next to the peer bots. Keep them out of tuning (prompt or policy changes judged on them) when you want an
 unbiased holdout: `--only` with these ids runs the group alone. On freecorpsNFE #952 and #954 the labels also cite
-Prunae's own fixed findings (posted in the review body, so the source is the review id). freecorpsNFE #968 was labelled
-but is not in the dataset: its reviewable diff (1.8 MiB) is above the 512 KiB ceiling.
+Prunae's own fixed findings (posted in the review body, so the source is the review id). freecorpsNFE #968 is neither
+labelled nor in the dataset: its reviewable diff (1.8 MiB) is above the 512 KiB ceiling.
 
 - **mustFind**: an issue a peer bot (mira = `freecorps-review[bot]`, gitar, cursor, coderabbit, or Prunae itself on
   the prunae repo) raised and the maintainer **fixed**. Categories: logic, ui-state, error-handling, concurrency,
