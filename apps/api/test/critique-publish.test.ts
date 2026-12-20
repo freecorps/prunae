@@ -7,7 +7,7 @@ import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT, hunkExcerpt, replacementLi
 import { matchCommentIds, planPublication } from "../src/review/publish.ts";
 import { PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
-import { parseUnifiedDiff } from "@freecorps/prunae-core";
+import { parseUnifiedDiff, type Severity } from "@freecorps/prunae-core";
 
 /** One logic pass with one lookup round per part: these scenarios script a single generation call per part. */
 const SINGLE_PASS = { concernPasses: ["logic"], lookupRounds: 1, intentPass: false, fixRegressionPass: false } as const;
@@ -904,6 +904,22 @@ describe("critique and publication building blocks", () => {
     expect(text).toContain("+  const total = amount + computeTax(amount);");
     expect(text).not.toContain("return { id, total }");
     expect(hunkExcerpt(file, 90, undefined)).toBe("");
+  });
+
+  it("carries forward threaded and blocking earlier findings, not summary-only notes", () => {
+    const prior = (id: string, severity: Severity, threaded: boolean, line: number) => ({
+      id, path: "src/billing/invoice.ts", line, severity, category: "correctness", confidence: 0.9,
+      title: `Earlier finding ${id}`, body: "Still there.", ...(threaded ? { threaded } : {}),
+    });
+    const base = { findings: [], files: parseUnifiedDiff(INVOICE_DIFF), filesChanged: 1, filesReviewed: 1, filesSkipped: 0, filesExcluded: 0, skippedFiles: [] };
+    const notes = planPublication({ ...base, priorOpen: [prior("n1", "low", false, 2), prior("n2", "medium", false, 6)] });
+    expect(notes).toMatchObject({ verdict: { verdict: "approve" }, checkRun: { conclusion: "success" } });
+    expect(notes.body).not.toContain("Carried-forward");
+
+    const open = planPublication({ ...base, priorOpen: [prior("t1", "low", true, 2), prior("h1", "high", false, 6)] });
+    expect(open).toMatchObject({ verdict: { verdict: "request_changes", carried: 2 }, checkRun: { conclusion: "failure" } });
+    expect(open.body).toContain("Earlier finding t1");
+    expect(open.body).toContain("Earlier finding h1");
   });
 
   it("plans a clean review as an approval and pairs comment ids per path", () => {

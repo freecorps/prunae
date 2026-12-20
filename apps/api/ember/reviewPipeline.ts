@@ -1754,6 +1754,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     if (f.endLine !== undefined) out.endLine = f.endLine;
     if (f.critiqueGrade !== undefined) out.critiqueGrade = f.critiqueGrade;
     if (f.groupKey !== undefined) out.groupKey = f.groupKey;
+    if (f.githubCommentId !== undefined) out.threaded = true;
     return out;
   });
   const profile = profileOf(context, prepared);

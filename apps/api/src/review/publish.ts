@@ -62,6 +62,18 @@ export interface PublishFinding extends GroupableFinding {
 /** A finding an earlier review of the same PR posted and nobody resolved or dismissed since. */
 export interface PriorOpenFinding extends GroupableFinding {
   body: string;
+  /** Posted as an inline comment: its GitHub thread can be resolved, and resolving it closes the finding. */
+  threaded?: boolean;
+}
+
+/**
+ * Whether an earlier round's open finding is carried into this round's summary and verdict. A summary-only note
+ * (no thread) below `high` is shown once: nobody can resolve it on GitHub, and only a rewrite of its exact line
+ * would clear it, so carrying it would keep the check red for good. It is still matched as a repeat, so it is not
+ * posted again either.
+ */
+export function carriesForward(p: PriorOpenFinding): boolean {
+  return p.threaded === true || p.severity === "critical" || p.severity === "high";
 }
 
 export interface PublicationInput {
@@ -234,10 +246,13 @@ export function splitRepeats<T extends GroupableFinding>(
   return { fresh, repeats };
 }
 
-/** One summary entry per root cause of the still-open earlier findings; files this diff deletes are left out. */
+/**
+ * One summary entry per root cause of the still-open earlier findings that carry forward (`carriesForward`); files
+ * this diff deletes are left out.
+ */
 function carriedForward(priorOpen: readonly PriorOpenFinding[], files: readonly DiffFile[]): FindingGroup<PriorOpenFinding>[] {
   const deleted = new Set(files.filter((f) => f.status === "deleted").map((f) => normalizeFindingPathKey(f.oldPath)));
-  return groupFindings(priorOpen.filter((p) => !deleted.has(normalizeFindingPathKey(p.path))));
+  return groupFindings(priorOpen.filter((p) => carriesForward(p) && !deleted.has(normalizeFindingPathKey(p.path))));
 }
 
 /** Builds the review, its inline comments and the check-run update. */
