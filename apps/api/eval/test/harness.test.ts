@@ -51,6 +51,15 @@ describe("endpoint", () => {
     expect(() => endpointFromEnv({ PRUNAE_EVAL_API_KEY: "k", PRUNAE_EVAL_REVIEW_REASONING: "max" })).toThrow(/REVIEW_REASONING/);
   });
 
+  it("runs the verifier on its own model only when PRUNAE_EVAL_VERIFY_MODEL names one", () => {
+    expect(endpoint.verifyModel).toBe("deepseek-v4.1-flash-eco");
+    expect(describeEndpoint(endpoint)).not.toContain("verifyModel=");
+    const split = endpointFromEnv({ PRUNAE_EVAL_API_KEY: KEY, PRUNAE_EVAL_MODEL: "deepseek-v4.1-flash-eco", PRUNAE_EVAL_VERIFY_MODEL: " minimax-m4 " });
+    expect(split.verifyModel).toBe("minimax-m4");
+    expect(describeEndpoint(split)).toContain("verifyModel=minimax-m4");
+    expect(endpointFromEnv({ PRUNAE_EVAL_API_KEY: KEY, PRUNAE_EVAL_MODEL: "m", PRUNAE_EVAL_VERIFY_MODEL: "  " }).verifyModel).toBe("m");
+  });
+
   it("never prints or keeps the key", () => {
     expect(describeEndpoint(endpoint)).not.toContain(KEY);
     expect(scrub(`failed with ${KEY}`, endpoint)).toBe("failed with [redacted]");
