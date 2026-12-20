@@ -101,8 +101,9 @@ describe("per-finding verifier loop", () => {
     expect(first).toMatchObject({ reasoningMode: "thinking", reasoningEffort: "high", toolChoice: "auto" });
     expect(first.tools?.map((t) => t.name)).toEqual(["read_file", "search_files", "find_usages", "submit_verdict"]);
     const last = llm.call("verify/0/turn3")!;
-    expect(last.tools?.map((t) => t.name)).toEqual(["submit_verdict"]);
-    expect(last.toolChoice).toEqual({ name: "submit_verdict" });
+    // Same tool list as the lookup turns and no named tool_choice (both would miss the prefix cache).
+    expect(last.tools?.map((t) => t.name)).toEqual(["read_file", "search_files", "find_usages", "submit_verdict"]);
+    expect(last.toolChoice).toBe("required");
     expect(last.messages.filter((m) => m.role === "tool").map((m) => (m as { content: string }).content).join("\n")).toContain("2 |   if (amount < 0) throw new Error('negative');");
     expect(last.messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("last lookup round") });
 

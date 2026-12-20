@@ -895,8 +895,11 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
       messages,
       reasoningMode: thinking ? "thinking" : "none",
       ...(thinking && deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
-      tools: final ? [tool] : [...LOOKUP_TOOLS, tool],
-      toolChoice: final ? { name: tool.name } : "auto",
+      // The tool list stays the same on every turn and the last one asks for `tool_choice: "required"`: tools sit at
+      // the head of the prompt, and both a narrower list and a named tool_choice rewrite that head, which misses the
+      // provider's prefix cache for the whole conversation. A lookup asked for anyway ends in the submit-only retry.
+      tools: rounds > 0 ? [...LOOKUP_TOOLS, tool] : [tool],
+      toolChoice: !final ? "auto" : rounds > 0 ? "required" : { name: tool.name },
       deadlineMs: ms,
       idleTimeoutMs: deps.idleTimeoutMs ?? (thinking ? DEFAULT_VERIFY_THINKING_IDLE_TIMEOUT_MS : DEFAULT_VERIFY_IDLE_TIMEOUT_MS),
       maxOutputTokens: deps.maxOutputTokens ?? DEFAULT_VERIFY_MAX_OUTPUT_TOKENS,

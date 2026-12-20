@@ -617,10 +617,11 @@ describe("staged review workflow", () => {
       "src/billing/invoice.ts:5:posted",
     ]);
 
-    // Turn 2 was offered submit_review only and carried Turn 1's tool calls plus the deterministic results.
+    // Turn 2 kept Turn 1's tool list with tool_choice "required" (prefix cache) and carried Turn 1's tool calls plus the deterministic results.
     const [turn2] = llm.of("turn2", "billing");
     expect(llm.of("turn2", "billing")).toHaveLength(1);
-    expect(turn2!.tools).toEqual(["submit_review"]);
+    expect(turn2!.tools).toEqual(["read_file", "search_files", "find_usages", "submit_review"]);
+    expect(turn2!.toolChoice).toBe("required");
     expect(turn2!.reasoningEffort).toBe("none");
     const assistant = turn2!.messages.find((m) => m.role === "assistant")!;
     expect(assistant.tool_calls).toHaveLength(2);
