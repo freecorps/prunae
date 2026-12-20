@@ -213,7 +213,8 @@ export function classifyDiffFile(file: DiffFile, options: FilterOptions = {}, ch
       const hit = firstMatch(rule.patterns, path);
       if (hit !== undefined) return skip(file, rule.reason, hit);
     }
-    const data = firstMatch(DATA_FILE_PATTERNS, path);
+    // Extensions in any case: exports and vendor dumps often come as `.JSON` or `.CSV`.
+    const data = firstMatch(DATA_FILE_PATTERNS, path.toLowerCase());
     const changed = file.additions + file.deletions;
     if (data !== undefined && changed > BULK_DATA_MAX_CHANGED_LINES) return skip(file, "bulk_data", `${data}, ${changed} changed lines`);
   }

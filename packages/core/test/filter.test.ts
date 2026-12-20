@@ -105,6 +105,7 @@ describe("filterDiffFiles", () => {
     expect(classifyDiffFile(bulk("tests/fixtures/oracle/expectations.json"))?.detail).toContain("changed lines");
     expect(classifyDiffFile(bulk("data/export.csv"))?.reason).toBe("bulk_data");
     expect(classifyDiffFile(bulk("schemas/nfe.xsd"))?.reason).toBe("bulk_data");
+    expect(classifyDiffFile(bulk("exports/Report.CSV"))?.reason).toBe("bulk_data");
     expect(classifyDiffFile(bulk("packages/fiscal/src/schemas.json", 0))).toBeNull();
     expect(classifyDiffFile(bulk("src/big-module.ts"))).toBeNull();
     expect(reasonFor("package.json")).toBeNull();
