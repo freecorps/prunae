@@ -1005,10 +1005,12 @@ describe("refusalBackoffMs", () => {
     expect(refusalBackoffMs(1, 2_000, () => 0)).toBe(2_000);
     expect(refusalBackoffMs(3, 2_000, () => 1)).toBe(2_400);
     expect(refusalBackoffMs(1, 120_000, () => 0)).toBe(30_000);
+    expect(refusalBackoffMs(1, 29_000, () => 1)).toBe(30_000);
   });
 
   it("backs off exponentially without a reset, capped at about 8 s", () => {
     expect([1, 2, 3, 4, 5, 9].map((n) => refusalBackoffMs(n, undefined, () => 0.5))).toEqual([1_000, 2_000, 4_000, 8_000, 8_000, 8_000]);
+    expect(refusalBackoffMs(9, undefined, () => 1)).toBe(8_000);
     expect(refusalBackoffMs(1, undefined, () => 0)).toBe(500);
   });
 });
