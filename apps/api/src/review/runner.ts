@@ -26,7 +26,7 @@
  * Side passes: one call (plus a repair), then one fast non-thinking pass, and only if that fails too is the stage
  * left out.
  */
-import { isLlmError, redactSecrets } from "../llm/errors.ts";
+import { IN_CALL_REFUSAL_RETRIES, isLlmError, redactSecrets, refusalBackoffMs } from "../llm/errors.ts";
 import type { LlmRequest, LlmResult } from "../llm/client.ts";
 import type { LlmMessage, LlmToolCall, LlmToolDefinition, ReasoningLevel, ReasoningMode } from "../llm/types.ts";
 import type { BudgetTracker } from "./budget.ts";
@@ -86,7 +86,7 @@ export interface RunnerDeps {
   maxOutputTokens?: number;
   /** Abort a stream that stops emitting SSE chunks for this long. Default 25 000 ms (90 000 ms for thinking calls). */
   idleTimeoutMs?: number;
-  /** Refusal retries per call (`concurrency_limit`). Default 2. */
+  /** Refusal retries per call (`concurrency_limit`). Default `IN_CALL_REFUSAL_RETRIES`. */
   maxRefusalRetries?: number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -203,7 +203,7 @@ async function call(deps: RunnerDeps, spec: CallSpec): Promise<CallResult> {
   const started = deps.budget.now();
   const deadlineAt = started + spec.deadlineMs;
   const sleep = deps.sleep ?? defaultSleep;
-  const maxRefusals = deps.maxRefusalRetries ?? 2;
+  const maxRefusals = deps.maxRefusalRetries ?? IN_CALL_REFUSAL_RETRIES;
   const trace: LlmCallTrace = {
     label: spec.label,
     stage: spec.stage,
@@ -251,7 +251,7 @@ async function call(deps: RunnerDeps, spec: CallSpec): Promise<CallResult> {
       const info = errorInfo(error);
       trace.attempts += 1;
       trace.latencyMs = deps.budget.now() - started;
-      const wait = info.retryAfterMs ?? 1_000;
+      const wait = refusalBackoffMs(refusals + 1, info.retryAfterMs);
       if (info.category === "concurrency_limit" && refusals < maxRefusals && deps.budget.now() + wait + 1_000 < deadlineAt) {
         await sleep(wait);
         continue;

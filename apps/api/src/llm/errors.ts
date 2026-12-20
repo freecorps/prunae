@@ -48,6 +48,26 @@ export function isLlmError(error: unknown): error is LlmError {
   return error instanceof LlmError;
 }
 
+/**
+ * In-call refusal retries: a `concurrency_limit` refusal means nothing ran, so waiting for a slot is always safe.
+ * The plan's limit is shared with other clients of the same key (other reviews, chat, other bots), so a burst of
+ * parallel calls routinely meets a few refusals; dropping work on the first one loses verdicts and drafts.
+ */
+export const IN_CALL_REFUSAL_RETRIES = 6;
+
+/**
+ * Wait before the `attempt`-th refusal retry (1-based): the provider's reported reset plus up to 20% jitter when it
+ * gave one, else a jittered exponential backoff (about 1 s, 2 s, 4 s …), so a burst of refused calls does not return
+ * in lockstep. Never more than 30 s (reset) or 8 s (backoff).
+ */
+export function refusalBackoffMs(attempt: number, retryAfterMs?: number, random: () => number = Math.random): number {
+  if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.round(Math.min(30_000, retryAfterMs * (1 + 0.2 * random())));
+  }
+  const base = Math.min(8_000, 1_000 * 2 ** Math.max(0, attempt - 1));
+  return Math.round(Math.min(8_000, base * (0.5 + random())));
+}
+
 /** Matches provider messages that mean "too many requests in flight for your plan". */
 const CONCURRENCY_PATTERN =
   /tier_limit_exceeded|concurrency[ _-]?limit|too many concurrent|max(?:imum)? concurrent|concurrent request(?:s)? limit/i;

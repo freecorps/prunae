@@ -35,7 +35,7 @@ import {
   type VerifierVerdict,
 } from "@freecorps/prunae-core";
 import type { LlmRequest, LlmResult } from "../llm/client.ts";
-import { isLlmError, redactSecrets } from "../llm/errors.ts";
+import { IN_CALL_REFUSAL_RETRIES, isLlmError, redactSecrets, refusalBackoffMs } from "../llm/errors.ts";
 import { REPAIR_MAX_OUTPUT_TOKENS, runStructured, type AttemptResult, type ParseResult, type RecoverySource, type ToolPayload } from "../llm/structured.ts";
 import type { LlmMessage, LlmToolCall, LlmToolDefinition, ReasoningLevel } from "../llm/types.ts";
 import { REPAIR_CALL_CAP_MS, type BudgetTracker } from "./budget.ts";
@@ -642,7 +642,12 @@ export interface VerifyDeps {
   maxOutputTokens?: number;
   /** Abort a stalled stream after this many ms without chunks. Default 25 000 ms (90 000 ms for thinking turns). */
   idleTimeoutMs?: number;
+  /** Refusal retries per call (`concurrency_limit`). Default `IN_CALL_REFUSAL_RETRIES`. */
+  maxRefusalRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
 }
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export type VerificationStatus = "verified" | "failed" | "skipped";
 
@@ -711,24 +716,41 @@ function traceOf(label: string, request: LlmRequest): LlmCallTrace {
   };
 }
 
-/** Sends one call bounded by its deadline, filling `trace`; `holder.result` keeps the full completion. */
+/**
+ * Sends one call bounded by its deadline, filling `trace`; `holder.result` keeps the full completion. A provider
+ * refusal (`concurrency_limit`: nothing ran) waits for a slot and tries again while the call's deadline allows.
+ */
 async function send(deps: VerifyDeps, request: LlmRequest, trace: LlmCallTrace, holder?: { result?: LlmResult }): Promise<AttemptResult> {
   const started = deps.budget.now();
-  let result: LlmResult;
-  try {
-    result = await guard(deps.complete(request, { label: trace.label, stage: "critique" }), (request.deadlineMs ?? 0) + 250);
-  } catch (error) {
-    const timedOut = (error as { verifyTimeout?: unknown } | null)?.verifyTimeout === true;
-    const info = timedOut ? { category: "timeout", message: (error as Error).message } : describe(error);
-    trace.attempts = 1;
-    trace.latencyMs = deps.budget.now() - started;
-    trace.errorCategory = info.category;
-    trace.error = info.message;
-    return { ok: false, category: info.category, error: info.message };
+  const deadlineAt = started + (request.deadlineMs ?? 0);
+  const sleep = deps.sleep ?? defaultSleep;
+  const maxRefusals = deps.maxRefusalRetries ?? IN_CALL_REFUSAL_RETRIES;
+  let result: LlmResult | undefined;
+  let refusals = 0;
+  while (result === undefined) {
+    const remaining = deadlineAt - deps.budget.now();
+    const attempt: LlmRequest = refusals === 0 ? request : { ...request, deadlineMs: Math.max(1, remaining) };
+    try {
+      result = await guard(deps.complete(attempt, { label: trace.label, stage: "critique" }), (attempt.deadlineMs ?? 0) + 250);
+    } catch (error) {
+      const timedOut = (error as { verifyTimeout?: unknown } | null)?.verifyTimeout === true;
+      const info = timedOut ? { category: "timeout", message: (error as Error).message } : describe(error);
+      const wait = refusalBackoffMs(refusals + 1, isLlmError(error) ? error.retryAfterMs : undefined);
+      if (info.category === "concurrency_limit" && refusals < maxRefusals && deps.budget.now() + wait + VERIFY_MIN_CALL_MS < deadlineAt) {
+        refusals += 1;
+        await sleep(wait);
+        continue;
+      }
+      trace.attempts = refusals + 1;
+      trace.latencyMs = deps.budget.now() - started;
+      trace.errorCategory = info.category;
+      trace.error = info.message;
+      return { ok: false, category: info.category, error: info.message };
+    }
   }
   trace.ok = true;
   trace.hedged = result.hedged;
-  trace.attempts = result.attempts;
+  trace.attempts = result.attempts + refusals;
   trace.latencyMs = deps.budget.now() - started;
   trace.finishReason = result.finishReason;
   trace.usage = result.usage;

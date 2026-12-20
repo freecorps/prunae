@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { GitHubClient } from "../src/github/client.ts";
 import { guardOutbound, UNREADABLE_ANSWER } from "../src/github/outbound.ts";
-import type { LlmRequest } from "../src/llm/index.ts";
+import { LlmError, type LlmRequest } from "../src/llm/index.ts";
 import { parseUnifiedDiff } from "@freecorps/prunae-core";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../src/review/budget.ts";
 import { runVerification, type VerifyItem } from "../src/review/critique.ts";
@@ -154,6 +154,46 @@ describe("review parts read every answer shape and fall back once", () => {
     expect(outcome).toMatchObject({ status: "degraded", path: "one_turn", degraded: true, fallbackCode: "length" });
     expect(outcome.findings.map((f) => f.title)).toEqual([FINDING.title]);
     expect(outcome.warnings.some((w) => /cut off by the output cap/.test(w))).toBe(true);
+  });
+});
+
+describe("generation turns wait for a plan slot", () => {
+  const refusal = (retryAfterMs?: number) =>
+    new LlmError("concurrency_limit", "LLM request failed with HTTP 400: [code=tier_limit_exceeded] Plan concurrency limit exceeded (20).", {
+      status: 400,
+      code: "tier_limit_exceeded",
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    });
+
+  it("retries a refused turn after a backoff and reads the answer", async () => {
+    let refused = 0;
+    const llm = scripted(() => {
+      if (refused < 2) {
+        refused += 1;
+        throw refusal();
+      }
+      return tool("submit_review", { findings: [FINDING], summary: "Adds tax." });
+    });
+    const waits: number[] = [];
+    const outcome = await runReviewPart(part, { ...partDeps(llm.complete), sleep: async (ms: number) => void waits.push(ms), maxRefusalRetries: 3 });
+    expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/logic/turn1", "part-0/logic/turn1"]);
+    expect(waits).toHaveLength(2);
+    expect(outcome).toMatchObject({ status: "completed", findings: [expect.objectContaining({ title: FINDING.title })] });
+    expect(outcome.calls[0]).toMatchObject({ ok: true, attempts: 3 });
+  });
+
+  it("does not wait past the turn's deadline: the pass fails and the part degrades", async () => {
+    const llm = scripted((meta) => {
+      if (meta.label === "part-0/logic/turn1") throw refusal(120_000);
+      return tool("submit_review", { findings: [FINDING] });
+    });
+    const waits: number[] = [];
+    const short = new BudgetTracker(planReviewBudget(Date.now(), resolveBudgetSettings({ timeBudgetSeconds: 60 })));
+    const outcome = await runReviewPart(part, { ...partDeps(llm.complete), budget: short, sleep: async (ms: number) => void waits.push(ms) });
+    expect(waits).toEqual([]);
+    expect(llm.labels().filter((l) => l === "part-0/logic/turn1")).toHaveLength(1);
+    expect(outcome.calls[0]).toMatchObject({ ok: false, errorCategory: "concurrency_limit", attempts: 1 });
+    expect(outcome).toMatchObject({ status: "degraded", path: "degraded" });
   });
 });
 

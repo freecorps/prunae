@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseUnifiedDiff } from "@freecorps/prunae-core";
-import type { LlmRequest } from "../src/llm/index.ts";
+import { LlmError, type LlmRequest } from "../src/llm/index.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../src/review/budget.ts";
 import {
   RECHECK_SYSTEM_PROMPT,
@@ -179,6 +179,36 @@ describe("per-finding verifier loop", () => {
     expect(userOf(retry)).toContain("throw new Error('negative')");
     expect(outcome.results[0]).toMatchObject({ status: "verified", retried: true, verdict: { verdict: "confirmed" } });
     expect(outcome.notices).toContain("verifier: 1 retried without thinking, 1 answered");
+  });
+
+  it("waits for a slot when the plan refuses a call, instead of dropping the verdict", async () => {
+    let refused = 0;
+    const llm = scripted((meta) => {
+      if (meta.label === "verify/0/turn1" && refused < 2) {
+        refused += 1;
+        throw new LlmError("concurrency_limit", "LLM request failed with HTTP 400: [code=tier_limit_exceeded] Plan concurrency limit exceeded (20).", { status: 400, code: "tier_limit_exceeded" });
+      }
+      return verdict(CONFIRMED);
+    });
+    const waits: number[] = [];
+    const sleep = async (ms: number) => void waits.push(ms);
+    const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", rounds: 0, sleep });
+    expect(llm.labels()).toEqual(["verify/0/turn1", "verify/0/turn1", "verify/0/turn1"]);
+    expect(waits).toHaveLength(2);
+    expect(outcome.results[0]).toMatchObject({ status: "verified", retried: false, verdict: { verdict: "confirmed" } });
+    expect(outcome.results[0]!.calls[0]).toMatchObject({ ok: true, attempts: 3 });
+    expect(outcome.failedIds).toEqual([]);
+  });
+
+  it("gives up on refusals after the retry allowance and reports the item without a verdict", async () => {
+    const llm = scripted(() => {
+      throw new LlmError("concurrency_limit", "Plan concurrency limit exceeded (20).", { status: 400, code: "tier_limit_exceeded" });
+    });
+    const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", rounds: 0, sleep: async () => {}, maxRefusalRetries: 1 });
+    // One refusal retry for the investigation, one for the no-thinking retry.
+    expect(llm.labels()).toEqual(["verify/0/turn1", "verify/0/turn1", "verify/0/retry", "verify/0/retry"]);
+    expect(outcome.results[0]).toMatchObject({ status: "failed", retried: true });
+    expect(outcome.notices).toContain("verifier: 1 item(s) without a verdict (1 concurrency limit); never posted inline");
   });
 
   it("retries without thinking when the investigation thought until the cap, and fails closed when that fails too", async () => {
