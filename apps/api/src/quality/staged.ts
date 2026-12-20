@@ -129,7 +129,7 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
   // The production verifier: one fresh investigation per draft, with lookups over the archived snapshot.
   // `critiqueReasoning` covers only the verification stage; parts and side passes keep `reasoning`.
   const verified = await runVerification(pr, items, {
-    complete, budget, model: config.model, reasoningEffort: config.critiqueReasoning ?? config.reasoning, concurrency: 1,
+    complete, budget, model: config.critiqueModel ?? config.model, reasoningEffort: config.critiqueReasoning ?? config.reasoning, concurrency: 1,
     lookups: calls => executeLookups(calls, { source, headSha: pr.headSha, priorityPaths, limits: VERIFY_LOOKUP_LIMITS }),
   });
   // As in production, a draft no verifier call answered is withheld (never inline), not a failed replay. The note keeps

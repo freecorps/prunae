@@ -5,7 +5,7 @@ import { DEGRADED_SYSTEM_PROMPT, SYSTEM_PASS_PROMPT, SECURITY_PASS_PROMPT } from
 import { setReviewRuntime } from "../src/review/runtime.ts";
 import { signGitHubPayload } from "../src/github/signature.ts";
 import { correctionLink } from "../src/quality/corrections.ts";
-import { setQualityRuntime } from "../src/quality/backtest.ts";
+import { sameArmConfig, setQualityRuntime } from "../src/quality/backtest.ts";
 import { PEER_RULE_DRAFT_SYSTEM_PROMPT } from "../src/quality/peerRecall.ts";
 
 /** One logic pass with one lookup round per part: these scenarios script a single generation call per part. */
@@ -780,5 +780,18 @@ describe("paired A/B backtests", () => {
     );
     expect(res.status).not.toBe(200);
     expect(JSON.stringify(res.body)).toContain("at least one fixture");
+  });
+});
+
+describe("sameArmConfig", () => {
+  const arm = { label: "a", model: "deepseek-v4.1-flash", reasoning: "none" as const, promptRevision: "r1" };
+  it("tells staged arms apart by their verification model, defaulting to the review model", () => {
+    const staged = { ...arm, pipeline: "staged" as const };
+    expect(sameArmConfig(staged, { ...staged, critiqueModel: "minimax-m4" })).toBe(false);
+    expect(sameArmConfig(staged, { ...staged, critiqueModel: " deepseek-v4.1-flash " })).toBe(true);
+    expect(sameArmConfig({ ...staged, critiqueModel: "minimax-m4" }, { ...staged, critiqueModel: "minimax-m4" })).toBe(true);
+  });
+  it("ignores the verification model on single-pass arms", () => {
+    expect(sameArmConfig(arm, { ...arm, critiqueModel: "minimax-m4" })).toBe(true);
   });
 });
