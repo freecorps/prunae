@@ -265,6 +265,8 @@ Verdicts:
 - refuted: you saw code that prevents the failure, or the code does not do what the claim says, or the behaviour is what the author plainly intends (a comment, test, name or the PR description says so).
 - undetermined: the deciding fact is still not visible. Do not guess in either direction.
 
+A claim that something is missing (a symbol, import, export, module, file, script, caller or handler) is confirmed only after you read the place it would have to be: the file's imports and declarations, the module, the package manifest. A search that did not scan every file (its result says so) cannot show that something does not exist; when you could not read that place, the verdict is undetermined. Likewise, before confirming that a value or error goes unhandled, look at the callers and shared helpers that would handle it.
+
 Refuted is about the failure, not about who caused it or how big it is. Code that fails the same way at the base revision is confirmed with introduced_by_pr false, never refuted. A small impact is confirmed with a corrected_severity, never refuted.
 
 These are real defects when a caller, user or reader can observe them: an argument that is accepted and then ignored, an error surfaced with a different status or shape than the code or docs promise, a doc or comment added by this diff that contradicts the code it describes, a resource or listener left open on an error path, a state that is set and never reset, a test added or changed by this diff that cannot fail or never runs the code its name or assertions claim to cover (that path is mocked, stubbed, skipped or bypassed).
