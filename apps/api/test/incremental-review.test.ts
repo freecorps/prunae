@@ -822,6 +822,27 @@ describe("incremental follow-up reviews", () => {
     expect(prior.findings[0].status).toBe(line === 6 ? "resolved" : "posted");
   });
 
+  it.each([
+    ["another defect on the same file", false],
+    ["the same defect re-reported", true],
+  ])("rechecks a carried range finding when this round drafts %s only if it is not a repeat", async (_label, repeat) => {
+    const shard = "org:recheck-range-" + (repeat ? "repeat" : "other");
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE } } };
+    const currency = { ...ROUNDING, title: "Invoice lacks currency", body: "Consumers cannot display the amount.", line: 5, endLine: 6, evidence: "return { id, total };", quote: undefined };
+    const hardcoded = { ...ROUNDING, severity: "medium", category: "maintainability", title: "Currency code is hard-coded to EUR", body: "Every tenant is billed in euros.", line: 6, evidence: 'return { id, total, currency: "EUR" };', quote: undefined };
+    const { llm } = await setup(shard, repo, () => submit(repo.head === H1 ? [currency] : [repeat ? { ...currency, line: 6, endLine: undefined } : hardcoded]), 6);
+    const first = await push(shard, H1, "opened");
+    await waitForReview(shard, first.reviewId);
+    repo.head = H2;
+    await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    const rechecks = llm.calls.filter(c => c.user.includes("<reported_finding>"));
+    expect(rechecks).toHaveLength(repeat ? 0 : 1);
+    if (!repeat) expect(rechecks[0]!.user).toContain("Posted on: src/billing/invoice.ts:5-6 (earlier revision)");
+    const prior = await waitForReview(shard, first.reviewId);
+    expect(prior.findings[0].status).toBe(repeat ? "posted" : "resolved");
+  });
+
   it("reuses only the matching clean part after a force push, still publishing a new review", async () => {
     const shard = "org:rebase-clean";
     const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H3]: INVOICE_DIFF, [H2]: INVOICE_DIFF },

@@ -337,6 +337,15 @@ export const REVIEW_SETTINGS = [
     combine: "append",
   },
   {
+    key: "paths.include",
+    label: "Always reviewed paths",
+    description: "Globs kept in review even when a built-in rule would skip them (lockfiles, generated, vendored, bulk data). Ignored paths still win. Layers add up.",
+    group: "scope",
+    kind: { type: "globs", maxItems: 50, maxLength: 200 },
+    default: [],
+    combine: "append",
+  },
+  {
     key: "incremental",
     label: "Incremental follow-ups",
     description: "On a push, review only the commits since the last reviewed head (off: the full PR diff).",
@@ -845,6 +854,7 @@ export function formatProfileLine(profile: ReviewProfile): string {
   if (passes !== "auto") parts.push(`passes ${passes.join(",")}`);
   if (v["generation.samples"] > 1) parts.push(`${v["generation.samples"]} samples`);
   if (v["paths.ignore"].length > 0) parts.push(`${v["paths.ignore"].length} ignored glob${v["paths.ignore"].length === 1 ? "" : "s"}`);
+  if (v["paths.include"].length > 0) parts.push(`${v["paths.include"].length} always-reviewed glob${v["paths.include"].length === 1 ? "" : "s"}`);
   return parts.join(" · ");
 }
 
