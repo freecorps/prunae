@@ -152,6 +152,7 @@ export const PASS_CHECKLISTS: Readonly<Record<GenerationPassKind, { title: strin
       "tests that cannot fail, assert something other than what their name promises, or assert nothing",
       "tests that leave global state changed (mocks, hooks, timers, environment) or depend on order, time or randomness",
       "a doc comment separated from the code it documents, or describing the code it replaced",
+      "an edited passage that now disagrees with another section of the same document (changed documents appear in the context pack, whole when the budget allows, otherwise as their headings and changed sections with omitted lines marked; never treat an omitted section as missing): a rule stated one way here and another way there, a list or count that no longer matches",
     ],
   },
   intent: {

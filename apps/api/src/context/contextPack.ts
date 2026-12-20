@@ -153,7 +153,7 @@ const SECTION_TITLES: Readonly<Record<ContextSectionKind, string>> = {
 
 const SECTION_NOTES: Readonly<Record<ContextSectionKind, string>> = {
   instructions: "Files are listed root first; deeper files are more specific and take precedence. Learned rules come from past reviews.",
-  enclosing: "Full functions/types around each changed hunk, numbered with head line numbers.",
+  enclosing: "Full functions/types around each changed hunk, and changed documents with their other sections, numbered with head line numbers.",
   references: "Definitions of identifiers the change uses and places that use the symbols it changes.",
   tests: "Existing tests that likely exercise the changed files.",
 };
@@ -168,6 +168,80 @@ const SHARES: Readonly<Record<ContextBlockKind, number>> = {
   test: 0.15,
 };
 const INSTRUCTIONS_SECTION_SHARE = 0.4;
+
+/** Prose documents whose edits are shown with the rest of the document (see "Changed documents"). */
+const DOC_FILE = /\.(?:md|mdx|markdown|rst|adoc|txt)$/i;
+/** Markdown ATX titles (`## Title`). */
+const MD_PREFIX_HEADING = /^\s{0,3}#{1,6}\s+\S/;
+/** Markdown setext underlines (`===` / `---` under a paragraph line). */
+const MD_UNDERLINE = /^\s{0,3}(?:=+|-{2,})\s*$/;
+/** Markdown code fences: nothing inside one is a title. */
+const MD_FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+/** A closing fence carries no info string (CommonMark). */
+const MD_FENCE_CLOSE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
+/** AsciiDoc titles (`== Title`). Its `====` lines delimit blocks, so underlines are not titles there. */
+const ADOC_PREFIX_HEADING = /^={1,6}\s+\S/;
+/** reStructuredText title underlines: one punctuation character repeated. */
+const RST_UNDERLINE = /^([=\-~^"'`#*+:.])\1{2,}\s*$/;
+
+/**
+ * Head lines (1-based) of a document's section titles, as `[title, underline]` ranges, by format: Markdown ATX and
+ * setext titles outside code fences, AsciiDoc `=` titles, reStructuredText underlined titles. Plain text has none.
+ */
+export function documentHeadings(lines: readonly string[], path: string): Array<[number, number]> {
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  const out: Array<[number, number]> = [];
+  const underlined = (k: number, rule: RegExp) => {
+    const above = (lines[k - 1] ?? "").trim();
+    // An underline titles the non-empty line above it; a lone rule (after a blank line or another rule) does not.
+    return k > 0 && rule.test(lines[k] ?? "") && above !== "" && !rule.test(above);
+  };
+  if (ext === "adoc") {
+    lines.forEach((line, k) => ADOC_PREFIX_HEADING.test(line) && out.push([k + 1, k + 1]));
+  } else if (ext === "rst") {
+    lines.forEach((_, k) => underlined(k, RST_UNDERLINE) && out.push([k, k + 1]));
+  } else if (ext !== "txt") {
+    let fence: string | null = null;
+    lines.forEach((line, k) => {
+      const marker = (fence === null ? MD_FENCE : MD_FENCE_CLOSE).exec(line)?.[1];
+      if (marker !== undefined && (fence === null || (marker[0] === fence[0] && marker.length >= fence.length))) {
+        fence = fence === null ? marker : null;
+        return;
+      }
+      if (fence !== null) return;
+      if (MD_PREFIX_HEADING.test(line)) out.push([k + 1, k + 1]);
+      // Under a fence or an ATX title, `---` is a rule, not a setext underline.
+      else if (underlined(k, MD_UNDERLINE) && !MD_FENCE.test(lines[k - 1] ?? "") && !MD_PREFIX_HEADING.test(lines[k - 1] ?? "")) out.push([k, k + 1]);
+    });
+  }
+  return out;
+}
+
+/** Fence language of a document, by extension. */
+function documentLang(path: string): string {
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  return ext === "rst" ? "rst" : ext === "adoc" ? "asciidoc" : ext === "txt" ? "text" : "markdown";
+}
+/** Longer documents are left to lookups: the outline alone would crowd out code context. */
+const MAX_DOC_LINES = 2_000;
+
+/** `3-5, 9, 12-14`: a sorted list of line numbers as ranges. */
+function compactLines(lines: readonly number[]): string {
+  const out: string[] = [];
+  let start: number | undefined;
+  let prev: number | undefined;
+  for (const n of [...new Set(lines)].sort((a, b) => a - b)) {
+    if (start !== undefined && prev !== undefined && n === prev + 1) {
+      prev = n;
+      continue;
+    }
+    if (start !== undefined && prev !== undefined) out.push(start === prev ? `${start}` : `${start}-${prev}`);
+    start = n;
+    prev = n;
+  }
+  if (start !== undefined && prev !== undefined) out.push(start === prev ? `${start}` : `${start}-${prev}`);
+  return out.join(", ");
+}
 
 const FENCE_LANG: Readonly<Record<SourceLanguage, string>> = {
   ts: "ts",
@@ -494,6 +568,39 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
         share: SHARES.enclosing,
       });
     }
+  }
+
+  // 2b. Changed documents. Prose has no symbols, so without this the model sees a doc edit through three lines of
+  // diff context and cannot notice the edit contradicting another section of the same document. A doc the PR
+  // edits (not one it adds: the diff already holds all of it) is shown whole, or as its outline plus the changed
+  // sections when the budget is short.
+  for (const file of partFiles) {
+    if (!file.text || file.fromBase || file.changed.length === 0 || file.status === "added" || !DOC_FILE.test(file.path)) continue;
+    const lines = file.lines;
+    const end = lines.length;
+    if (end === 0 || end > MAX_DOC_LINES) continue;
+    const headings = documentHeadings(lines, file.path);
+    const heading = `### document \`${file.path}\` (${end} lines; changed lines ${compactLines(file.changed)})`;
+    const full: Variant = { heading, lang: documentLang(file.path), fenced: true, excerpt: false, rows: numberedRows(lines, 1, end) };
+    const around = (pad: number): Array<[number, number]> => [...headings, ...file.changed.map((l) => [l - pad, l + pad] as [number, number])];
+    candidates.push({
+      section: "enclosing",
+      kind: "enclosing",
+      title: `document ${file.path}`,
+      path: file.path,
+      startLine: 1,
+      endLine: end,
+      // Never cut from the top: a prefix of a long document can lose the very sections that changed. When not even the
+      // changed lines alone fit, the document is left out.
+      variants: [
+        full,
+        { ...full, excerpt: true, rows: excerptRows(lines, 1, end, around(12)) },
+        { ...full, excerpt: true, rows: excerptRows(lines, 1, end, around(3)) },
+        { ...full, excerpt: true, rows: excerptRows(lines, 1, end, file.changed.map((l) => [l - 2, l + 2] as [number, number])) },
+      ],
+      trimmable: false,
+      share: SHARES.enclosing,
+    });
   }
 
   // 3. References: definitions of referenced identifiers and call sites of changed symbols.
