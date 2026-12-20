@@ -281,7 +281,7 @@ describe("generation passes of a part", () => {
     expect(outcome.passes).toEqual([{ pass: "logic", sample: 0, ok: true, rounds: 1, drafts: 1 }]);
   });
 
-  it("allows several lookup rounds, then forces submit_review on the last turn of a non-thinking pass", async () => {
+  it("allows several lookup rounds, then requires a tool call on the last turn, keeping the tool list (prefix cache)", async () => {
     let n = 0;
     const llm = scripted((meta) => {
       if (meta.label.endsWith("/turn3")) return tool("submit_review", { findings: [FINDING] });
