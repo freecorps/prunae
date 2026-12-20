@@ -117,6 +117,7 @@ describe("presets", () => {
       incremental: true,
       "budget.time_seconds": 300,
       "paths.ignore": [],
+      "paths.include": [],
       instructions: "",
       // Reasoning follows the model preset's per-role recommendation unless a layer pins it.
       "models.review.reasoning": "auto",
@@ -523,6 +524,7 @@ describe("presentation", () => {
         "    fix_regression_pass: true",
         "  paths:",
         '    ignore: ["docs/**"]',
+        "    include: []",
         "  incremental: true",
         "  instructions: |",
         "    Line one.",

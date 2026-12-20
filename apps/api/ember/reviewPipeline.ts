@@ -635,9 +635,12 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     if (!expected) warnings.push("GitHub file manifest unavailable. Coverage is unknown.");
   }
   const ignored = profile.values["paths.ignore"];
-  const filter: FilterOptions = ignored.length > 0
-    ? { ...runtime.filter, exclude: [...(runtime.filter?.exclude ?? []), ...ignored] }
-    : (runtime.filter ?? {});
+  const forced = profile.values["paths.include"];
+  const filter: FilterOptions = {
+    ...runtime.filter,
+    ...(ignored.length > 0 ? { exclude: [...(runtime.filter?.exclude ?? []), ...ignored] } : {}),
+    ...(forced.length > 0 ? { include: [...(runtime.filter?.include ?? []), ...forced] } : {}),
+  };
   const coverage = reconcileCoverage(files, expected, incremental ? expected?.length ?? 0 : pull.changedFiles, filter);
   if ((incremental && (expected?.length ?? 0) >= 300) || pull.head.sha !== review.headSha) coverage.unknown = true;
   // Recompute missing patches from the fresh response. Recovered patches can now join failed parts.

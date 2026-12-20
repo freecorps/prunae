@@ -29,7 +29,7 @@ level preset  <  org defaults  <  repository (dashboard)  <  .prunae.yaml `revie
 explicit values of each layer override the preset in precedence order. A repository that sets `level: quiet` still
 keeps an org's explicit `comments.max_inline: 20`.
 
-Most keys **replace** the lower layer's value. `paths.ignore` and `instructions` **add up**: globs are unioned across
+Most keys **replace** the lower layer's value. `paths.ignore`, `paths.include` and `instructions` **add up**: globs are unioned across
 layers and instruction texts are joined in layer order. A lower layer's globs cannot be removed from a higher one.
 
 The resolved profile is archived with every review (the `prepare` trace in R2, `profile` field) with its per-key
@@ -96,6 +96,7 @@ Costs & Models (or on the repository) only.
 | `generation.intent_pass` | boolean | `true` | One extra pass per part that checks the code against the PR title and description. Only this pass sees the description; it runs only when the PR has one. |
 | `generation.fix_regression_pass` | boolean | `true` | On an incremental round, one extra pass per part that gets the earlier rounds' findings and their replies and asks whether the new commits fixed them fully or broke something else. |
 | `paths.ignore` | list of globs | `[]` | Extra exclusions on top of the built-in lockfile, generated, vendored, minified and binary rules, and bulk data (a JSON/CSV/XML-like file with more than 2,000 changed lines; list it in `paths.include` to review it anyway). Adds up across layers. Excluded files are counted in the summary and listed in the trace. |
+| `paths.include` | list of globs | `[]` | Files kept in review even when a built-in rule would skip them (lockfile, generated, vendored, minified, bulk data). `paths.ignore` still wins. Adds up across layers. |
 | `incremental` | boolean | `true` | On a push after a completed review, review only the commits since the last reviewed head. `false` reviews the full PR diff every time. |
 | `instructions` | text, up to 4000 characters | empty | Free text added to the repository instructions (`AGENTS.md`, `REVIEW.md`) of every part and side pass. Adds up across layers. |
 
