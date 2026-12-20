@@ -259,6 +259,28 @@ describe("generation passes of a part", () => {
     expect(outcome).toMatchObject({ status: "degraded", path: "degraded", findings: [expect.objectContaining({ title: FINDING.title })] });
   });
 
+  it("resends the last turn with submit_review alone when the model still asks for a lookup there", async () => {
+    let n = 0;
+    const llm = scripted((meta) => {
+      if (meta.label.endsWith("/turn2/submit")) return tool("submit_review", { findings: [FINDING] });
+      n++;
+      return reply({ toolCalls: [{ id: `lk${n}`, name: "read_file", arguments: JSON.stringify({ path: "src/tax.ts" }) }], finishReason: "tool_calls" });
+    });
+    const outcome = await runReviewPart(part, {
+      ...partDeps(llm.complete),
+      reasoningEffort: "none",
+      lookups: async (calls) => lookupRound(calls),
+      generation: passes({ lookupRounds: 1 }),
+    });
+    expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/logic/turn2", "part-0/logic/turn2/submit"]);
+    expect(llm.call("part-0/logic/turn2")!.tools?.map((t) => t.name)).toContain("read_file");
+    const resent = llm.call("part-0/logic/turn2/submit")!;
+    expect(resent.tools?.map((t) => t.name)).toEqual(["submit_review"]);
+    expect(resent.messages).toEqual(llm.call("part-0/logic/turn2")!.messages);
+    expect(outcome).toMatchObject({ status: "completed", lookupCalls: 1 });
+    expect(outcome.passes).toEqual([{ pass: "logic", sample: 0, ok: true, rounds: 1, drafts: 1 }]);
+  });
+
   it("allows several lookup rounds, then forces submit_review on the last turn of a non-thinking pass", async () => {
     let n = 0;
     const llm = scripted((meta) => {
@@ -275,7 +297,8 @@ describe("generation passes of a part", () => {
     expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/logic/turn2", "part-0/logic/turn3"]);
     expect(llm.call("part-0/logic/turn2")!.tools?.map((t) => t.name)).toContain("read_file");
     const last = llm.call("part-0/logic/turn3")!;
-    expect(last.tools?.map((t) => t.name)).toEqual(["submit_review"]);
+    // Same tool list as the lookup turns (prefix cache), the submission forced by tool_choice.
+    expect(last.tools?.map((t) => t.name)).toEqual(llm.call("part-0/logic/turn1")!.tools?.map((t) => t.name));
     expect(last.toolChoice).toEqual({ name: "submit_review" });
     expect(String(llm.call("part-0/logic/turn2")!.messages.at(-1)?.content)).toMatch(/1 round left/);
     expect(outcome).toMatchObject({ status: "completed", path: "two_turn", lookupCalls: 2 });

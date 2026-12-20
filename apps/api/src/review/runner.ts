@@ -396,20 +396,24 @@ async function runPass(
   let lookupCalls = 0;
   const failed = (round: number, code: string, reason: string): PassResult => ({ plan, ok: false, rounds: round, lookupCalls, code, reason });
 
+  // The last turn keeps the lookup tools in the request (tools sit at the head of the prompt, so dropping them would
+  // miss the provider's prefix cache for the whole conversation). Only if the model still asks for a lookup there is
+  // that turn sent again with submit_review alone.
+  let submitOnly = settings.lookupRounds === 0;
   for (let round = 0; ; round++) {
     const canLookup = round < settings.lookupRounds;
     const deadlineMs = deps.budget.thinkingTurnMs();
     if (deadlineMs === null) return failed(round, "budget", `budget: no time for ${round === 0 ? "the pass" : `lookup round ${round + 1}`}`);
     // The last turn may only report; without thinking it is forced to, which DeepSeek-style models need.
     const spec: CallSpec = {
-      label: `${label}/turn${round + 1}`,
+      label: `${label}/turn${round + 1}${submitOnly && settings.lookupRounds > 0 ? "/submit" : ""}`,
       stage: "review_part",
       model: deps.models.review,
       reasoningMode,
       ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
       maxOutputTokens: round === 0 ? DEFAULT_TURN1_MAX_OUTPUT_TOKENS : DEFAULT_TURN2_MAX_OUTPUT_TOKENS,
       messages: [...messages],
-      tools: canLookup ? [...LOOKUP_TOOLS, SUBMIT_HYPOTHESES_TOOL] : [SUBMIT_HYPOTHESES_TOOL],
+      tools: submitOnly ? [SUBMIT_HYPOTHESES_TOOL] : [...LOOKUP_TOOLS, SUBMIT_HYPOTHESES_TOOL],
       toolChoice: !canLookup && reasoningMode === "none" ? { name: SUBMIT_REVIEW } : "auto",
       deadlineMs,
       hedgeAfterMs: deps.budget.plan.hedgeAfterMs,
@@ -441,6 +445,11 @@ async function runPass(
     if (turn === undefined) return failed(round, outcome.code, `${tag}: ${outcome.error}`);
     const requests = turn.toolCalls.filter((c) => c.name !== SUBMIT_REVIEW);
     const submittedBadly = turn.toolCalls.some((c) => c.name === SUBMIT_REVIEW);
+    if (!canLookup && !submitOnly && requests.length > 0 && !submittedBadly) {
+      submitOnly = true;
+      round -= 1;
+      continue;
+    }
     if (!canLookup || requests.length === 0 || submittedBadly) {
       const why = outcome.code === "length" ? "the output cap was reached before a usable call" : outcome.error;
       return failed(round, outcome.code, `${tag}: ${why}`);

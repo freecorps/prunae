@@ -895,7 +895,9 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
       messages,
       reasoningMode: thinking ? "thinking" : "none",
       ...(thinking && deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
-      tools: final ? [tool] : [...LOOKUP_TOOLS, tool],
+      // The tool list stays the same on every turn: tools sit at the head of the prompt, so narrowing them on the
+      // last turn would miss the provider's prefix cache for the whole conversation. The verdict is forced instead.
+      tools: rounds > 0 ? [...LOOKUP_TOOLS, tool] : [tool],
       toolChoice: final ? { name: tool.name } : "auto",
       deadlineMs: ms,
       idleTimeoutMs: deps.idleTimeoutMs ?? (thinking ? DEFAULT_VERIFY_THINKING_IDLE_TIMEOUT_MS : DEFAULT_VERIFY_IDLE_TIMEOUT_MS),
