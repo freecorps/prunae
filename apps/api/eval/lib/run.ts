@@ -49,6 +49,8 @@ export interface RunMeta {
   reviewReasoning: string;
   verifyReasoning: string;
   judgeModel: string;
+  /** Verification model, when it differs from `model`. */
+  verifyModel?: string;
   repeat: number;
   clock: "frozen" | "real";
   /** Stopped after the reviewing stage (`--drafts-only`): only draft metrics mean anything. */
@@ -151,6 +153,7 @@ export async function replayFixture(
     model: deps.endpoint.model,
     reasoning: deps.endpoint.reviewReasoning,
     critiqueReasoning: deps.endpoint.verifyReasoning,
+    ...(deps.endpoint.verifyModel !== deps.endpoint.model ? { critiqueModel: deps.endpoint.verifyModel } : {}),
     promptRevision: "eval",
     pipeline: "staged",
   };
@@ -227,6 +230,7 @@ export async function runEval(options: RunOptions): Promise<string> {
     reviewReasoning: options.endpoint.reviewReasoning,
     verifyReasoning: options.endpoint.verifyReasoning,
     judgeModel: options.endpoint.judgeModel,
+    ...(options.endpoint.verifyModel !== options.endpoint.model ? { verifyModel: options.endpoint.verifyModel } : {}),
     repeat,
     clock: options.realClock ? "real" : "frozen",
     ...(options.draftsOnly ? { draftsOnly: true } : {}),

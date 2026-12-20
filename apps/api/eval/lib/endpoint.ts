@@ -14,6 +14,8 @@ export interface EvalEndpoint {
   model: string;
   /** Model of the same-defect judge (always called without thinking). */
   judgeModel: string;
+  /** Model of the verification stage (`PRUNAE_EVAL_VERIFY_MODEL`, default: `model`). */
+  verifyModel: string;
   /** Reasoning of the review turns and side passes. Default `none`: thinking review calls on DeepSeek Flash tend to
    * reason until the output cap without ever calling `submit_review`. */
   reviewReasoning: BacktestReasoning;
@@ -45,7 +47,8 @@ export function endpointFromEnv(env: Readonly<Record<string, string | undefined>
   const config: LlmEndpointConfig = { provider, ...(apiKey ? { apiKey } : {}), ...(baseUrl ? { baseUrl } : {}), ...(plan ? { plan } : {}) };
   const explicit = Number(env.PRUNAE_EVAL_MAX_IN_FLIGHT);
   const maxInFlight = Number.isInteger(explicit) && explicit > 0 ? explicit : Math.max(1, Math.min(8, planConcurrency(config) ?? 8));
-  return { config, model, judgeModel: env.PRUNAE_EVAL_JUDGE_MODEL?.trim() || model, reviewReasoning, verifyReasoning, maxInFlight };
+  const verifyModel = env.PRUNAE_EVAL_VERIFY_MODEL?.trim() || model;
+  return { config, model, judgeModel: env.PRUNAE_EVAL_JUDGE_MODEL?.trim() || model, verifyModel, reviewReasoning, verifyReasoning, maxInFlight };
 }
 
 /** Parses a `--review-reasoning` / `--verify-reasoning` value. */
@@ -62,7 +65,7 @@ export function describeEndpoint(e: EvalEndpoint): string {
   } catch {
     /* keep "preset" */
   }
-  return `${e.config.provider} @ ${host} model=${e.model} review=${e.reviewReasoning} verify=${e.verifyReasoning} judge=${e.judgeModel} inFlight=${e.maxInFlight}`;
+  return `${e.config.provider} @ ${host} model=${e.model} review=${e.reviewReasoning} verify=${e.verifyReasoning}${e.verifyModel !== e.model ? ` verifyModel=${e.verifyModel}` : ""} judge=${e.judgeModel} inFlight=${e.maxInFlight}`;
 }
 
 /** Endpoint identity for cache keys and run metadata. */
