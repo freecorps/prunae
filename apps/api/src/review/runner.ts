@@ -396,9 +396,10 @@ async function runPass(
   let lookupCalls = 0;
   const failed = (round: number, code: string, reason: string): PassResult => ({ plan, ok: false, rounds: round, lookupCalls, code, reason });
 
-  // The last turn keeps the lookup tools in the request (tools sit at the head of the prompt, so dropping them would
-  // miss the provider's prefix cache for the whole conversation). Only if the model still asks for a lookup there is
-  // that turn sent again with submit_review alone.
+  // The last turn keeps the lookup tools and asks for `tool_choice: "required"`: tools sit at the head of the prompt,
+  // and both a narrower list and a named tool_choice rewrite that head, which misses the provider's prefix cache for
+  // the whole conversation. Only if the model still asks for a lookup there is that turn sent again with
+  // submit_review alone.
   let submitOnly = settings.lookupRounds === 0;
   for (let round = 0; ; round++) {
     const canLookup = round < settings.lookupRounds;
@@ -414,7 +415,7 @@ async function runPass(
       maxOutputTokens: round === 0 ? DEFAULT_TURN1_MAX_OUTPUT_TOKENS : DEFAULT_TURN2_MAX_OUTPUT_TOKENS,
       messages: [...messages],
       tools: submitOnly ? [SUBMIT_HYPOTHESES_TOOL] : [...LOOKUP_TOOLS, SUBMIT_HYPOTHESES_TOOL],
-      toolChoice: !canLookup && reasoningMode === "none" ? { name: SUBMIT_REVIEW } : "auto",
+      toolChoice: canLookup ? "auto" : !submitOnly ? "required" : reasoningMode === "none" ? { name: SUBMIT_REVIEW } : "auto",
       deadlineMs,
       hedgeAfterMs: deps.budget.plan.hedgeAfterMs,
     };

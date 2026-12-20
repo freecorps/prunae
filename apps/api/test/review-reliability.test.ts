@@ -297,9 +297,9 @@ describe("generation passes of a part", () => {
     expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/logic/turn2", "part-0/logic/turn3"]);
     expect(llm.call("part-0/logic/turn2")!.tools?.map((t) => t.name)).toContain("read_file");
     const last = llm.call("part-0/logic/turn3")!;
-    // Same tool list as the lookup turns (prefix cache), the submission forced by tool_choice.
+    // Same tool list as the lookup turns and no named tool_choice (both would miss the prefix cache).
     expect(last.tools?.map((t) => t.name)).toEqual(llm.call("part-0/logic/turn1")!.tools?.map((t) => t.name));
-    expect(last.toolChoice).toEqual({ name: "submit_review" });
+    expect(last.toolChoice).toBe("required");
     expect(String(llm.call("part-0/logic/turn2")!.messages.at(-1)?.content)).toMatch(/1 round left/);
     expect(outcome).toMatchObject({ status: "completed", path: "two_turn", lookupCalls: 2 });
     expect(outcome.lookups).toHaveLength(2);
