@@ -543,8 +543,15 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
       path: file.path,
       startLine: 1,
       endLine: end,
-      variants: [full, { ...full, excerpt: true, rows: excerptRows(lines, 1, end, around(12)) }, { ...full, excerpt: true, rows: excerptRows(lines, 1, end, around(3)) }],
-      trimmable: true,
+      // Never cut from the top: a prefix of a long document can lose the very sections that changed. When not even the
+      // changed lines alone fit, the document is left out.
+      variants: [
+        full,
+        { ...full, excerpt: true, rows: excerptRows(lines, 1, end, around(12)) },
+        { ...full, excerpt: true, rows: excerptRows(lines, 1, end, around(3)) },
+        { ...full, excerpt: true, rows: excerptRows(lines, 1, end, file.changed.map((l) => [l - 2, l + 2] as [number, number])) },
+      ],
+      trimmable: false,
       share: SHARES.enclosing,
     });
   }

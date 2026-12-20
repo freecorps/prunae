@@ -417,6 +417,20 @@ describe("buildContextPack", () => {
     expect(text).toContain(`${at} ${lines[at - 1]}`);
     expect(text).toContain("## Step 29");
     expect(pack.diagnostics.budgetUsed).toBeLessThanOrEqual(3_000);
+
+    // Tighter still: the changed lines alone, or no document at all; never the top of the file cut to fit.
+    let sawChangedOnly = false;
+    for (const maxTokens of [300, 700, 1_200]) {
+      const tight = await buildContextPack({ cache: newCache(fakeGitHub(files).client), headSha: sha, part: parts[0] as ReviewPart, maxTokens });
+      const doc = tight.sections.find((s) => s.kind === "enclosing")?.blocks.find((b) => b.title === "document docs/guide.md");
+      const rendered = renderContextPack(tight);
+      expect(rendered).not.toContain("cut to fit");
+      if (doc) {
+        expect(rendered).toContain(`${at} ${lines[at - 1]}`);
+        if (!rendered.includes("## Step 29")) sawChangedOnly = true;
+      }
+    }
+    expect(sawChangedOnly).toBe(true);
   });
 
   it("does not repeat a document the PR adds: the diff already holds all of it", async () => {
