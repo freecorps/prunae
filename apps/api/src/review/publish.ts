@@ -62,6 +62,18 @@ export interface PublishFinding extends GroupableFinding {
 /** A finding an earlier review of the same PR posted and nobody resolved or dismissed since. */
 export interface PriorOpenFinding extends GroupableFinding {
   body: string;
+  /** Posted as an inline comment: its GitHub thread can be resolved, and resolving it closes the finding. */
+  threaded?: boolean;
+}
+
+/**
+ * Whether an earlier round's open finding is carried into this round's summary and verdict. A summary-only note
+ * (no thread) below `high` is shown once: nobody can resolve it on GitHub, and only a rewrite of its exact line
+ * would clear it, so carrying it would keep the check red for good. When a later round finds the same defect again,
+ * it is posted again as a fresh finding.
+ */
+export function carriesForward(p: PriorOpenFinding): boolean {
+  return p.threaded === true || p.severity === "critical" || p.severity === "high";
 }
 
 export interface PublicationInput {
@@ -234,15 +246,20 @@ export function splitRepeats<T extends GroupableFinding>(
   return { fresh, repeats };
 }
 
-/** One summary entry per root cause of the still-open earlier findings; files this diff deletes are left out. */
+/**
+ * One summary entry per root cause of the still-open earlier findings that carry forward (`carriesForward`); files
+ * this diff deletes are left out.
+ */
 function carriedForward(priorOpen: readonly PriorOpenFinding[], files: readonly DiffFile[]): FindingGroup<PriorOpenFinding>[] {
   const deleted = new Set(files.filter((f) => f.status === "deleted").map((f) => normalizeFindingPathKey(f.oldPath)));
-  return groupFindings(priorOpen.filter((p) => !deleted.has(normalizeFindingPathKey(p.path))));
+  return groupFindings(priorOpen.filter((p) => carriesForward(p) && !deleted.has(normalizeFindingPathKey(p.path))));
 }
 
 /** Builds the review, its inline comments and the check-run update. */
 export function planPublication(input: PublicationInput): Publication {
-  const { fresh, repeats } = splitRepeats(input.findings, input.priorOpen ?? []);
+  // Repeats are matched only against findings that carry forward: a draft repeating a summary-only note is posted
+  // again as fresh (the defect is still there), instead of vanishing with the note.
+  const { fresh, repeats } = splitRepeats(input.findings, (input.priorOpen ?? []).filter(carriesForward));
   const carried = carriedForward(input.priorOpen ?? [], input.files);
   const { findings: deduped, duplicates } = dedupeFindings(fresh);
   const index = buildDiffLineIndex(input.files);
