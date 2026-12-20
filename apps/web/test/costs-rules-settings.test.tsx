@@ -32,7 +32,8 @@ describe("costs & models: endpoint dialog", () => {
   const endpointRows = () => within(screen.getByRole("table", { name: "LLM endpoints" })).getAllByRole("row");
   const openDialog = async () => {
     openView("costs");
-    fireEvent.click(await screen.findByRole("button", { name: "Add endpoint" }));
+    // The first render of the view loads its chunk; on a cold CI runner that alone can take longer than 1 s.
+    fireEvent.click(await screen.findByRole("button", { name: "Add endpoint" }, { timeout: 5_000 }));
     return screen.getByRole("dialog", { name: "Add endpoint" });
   };
   const field = (dialog: HTMLElement, label: string) => within(dialog).getByLabelText(label) as HTMLInputElement;
