@@ -5,10 +5,14 @@
  * `concurrency_limit`, whatever status code it arrives with. OpenDesign Cloud reports it as
  * `400 tier_limit_exceeded`; treating that as a schema or format error would make the pipeline degrade or drop work
  * that only needed to wait for a slot.
+ *
+ * The other way round, a plan whose quota (credits, a 5-hour or weekly allowance) has run out is a `quota_exhausted`:
+ * waiting a few seconds never helps, so it fails at once and the caller may move to a fallback endpoint.
  */
 
 export type LlmErrorCategory =
   | "concurrency_limit"
+  | "quota_exhausted"
   | "timeout"
   | "parse_error"
   | "auth_error"
@@ -71,6 +75,21 @@ export function refusalBackoffMs(attempt: number, retryAfterMs?: number, random:
 /** Matches provider messages that mean "too many requests in flight for your plan". */
 const CONCURRENCY_PATTERN =
   /tier_limit_exceeded|concurrency[ _-]?limit|too many concurrent|max(?:imum)? concurrent|concurrent request(?:s)? limit/i;
+
+/**
+ * Matches provider messages that mean "the plan's quota or credits are used up". Kept in one place so it can grow as
+ * providers' real wording is observed. Concurrency signals (`tier_limit_exceeded`) are checked separately and never
+ * read as quota.
+ */
+export const QUOTA_PATTERN =
+  /insufficient[_ ]?quota|quota[_ ]?(?:exceeded|exhausted|reached|used up)|usage[_ ]limit|out of credits|insufficient[_ ](?:credits?|balance|funds)|credits? (?:exhausted|exceeded|depleted|used up)|plan (?:limit|quota) (?:reached|exceeded)|exceeded your (?:current )?(?:quota|plan)|billing[_ ](?:hard[_ ])?limit|billing (?:is )?(?:not active|inactive|required)/i;
+
+/**
+ * The explicit quota phrases. A `429` (or an in-stream rate-limit error) is read as a spent quota only on one of these:
+ * broader wording such as "usage limit" is just as likely a per-minute rate limit, which is waited out.
+ */
+export const STRICT_QUOTA_PATTERN =
+  /insufficient[_ ]?quota|quota[_ ]?(?:exceeded|exhausted|used up)|out of credits|credits? (?:exhausted|depleted|used up)|exceeded your (?:current )?quota/i;
 
 const MAX_MESSAGE_CHARS = 500;
 
@@ -230,6 +249,19 @@ export function parseRetryAfterMs(
   return undefined;
 }
 
+/**
+ * A quota signal that is not also a concurrency signal. Deliberate: OpenDesign's `tier_limit_exceeded` body must stay a
+ * concurrency refusal that waits for a slot, whatever else it mentions.
+ */
+function isQuotaSignal(detail: ErrorDetail, raw: string, pattern: RegExp = QUOTA_PATTERN): boolean {
+  if (isConcurrencySignal(detail, raw)) return false;
+  return (
+    pattern.test(raw) ||
+    (detail.code !== undefined && pattern.test(detail.code)) ||
+    (detail.type !== undefined && pattern.test(detail.type))
+  );
+}
+
 function isConcurrencySignal(detail: ErrorDetail, raw: string): boolean {
   return (
     CONCURRENCY_PATTERN.test(raw) ||
@@ -252,7 +284,15 @@ export function classifyHttpError(
   const code = detail.code ?? detail.type;
   const base: LlmErrorOptions = { status, ...(code === undefined ? {} : { code }) };
 
-  // Concurrency first: OpenDesign Cloud sends `400 tier_limit_exceeded`, which must never read as a bad request.
+  // Credentials first: a 401/403 is an auth problem even when its message mentions billing.
+  if (status === 401 || status === 403) return new LlmError("auth_error", message, base);
+  // Quota before concurrency: a spent plan often answers 429 too, and waiting for a slot would never end. A 429 needs
+  // an explicit quota phrase; a 402 always is one.
+  if (status === 402 || isQuotaSignal(detail, bodyText, status === 429 ? STRICT_QUOTA_PATTERN : QUOTA_PATTERN)) {
+    const retryAfterMs = parseRetryAfterMs(headers, bodyText, now);
+    return new LlmError("quota_exhausted", message, { ...base, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+  }
+  // Concurrency next: OpenDesign Cloud sends `400 tier_limit_exceeded`, which must never read as a bad request.
   if (status === 429 || isConcurrencySignal(detail, bodyText)) {
     const retryAfterMs = parseRetryAfterMs(headers, bodyText, now);
     return new LlmError("concurrency_limit", message, {
@@ -260,7 +300,6 @@ export function classifyHttpError(
       ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     });
   }
-  if (status === 401 || status === 403) return new LlmError("auth_error", message, base);
   if (status === 408 || status === 504 || status === 522 || status === 524) {
     return new LlmError("timeout", message, base);
   }
@@ -283,7 +322,12 @@ export function classifyStreamError(payload: unknown, now: number = Date.now()):
   const base: LlmErrorOptions = code === undefined ? {} : { code };
   const type = (detail.type ?? detail.code ?? "").toLowerCase();
 
-  if (type === "rate_limit_error" || type === "rate_limit_exceeded" || isConcurrencySignal(detail, raw)) {
+  const rateLimited = type === "rate_limit_error" || type === "rate_limit_exceeded";
+  if (isQuotaSignal(detail, raw, rateLimited ? STRICT_QUOTA_PATTERN : QUOTA_PATTERN)) {
+    const retryAfterMs = parseRetryAfterMs(undefined, raw, now);
+    return new LlmError("quota_exhausted", message, { ...base, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+  }
+  if (rateLimited || isConcurrencySignal(detail, raw)) {
     const retryAfterMs = parseRetryAfterMs(undefined, raw, now);
     return new LlmError("concurrency_limit", message, {
       ...base,

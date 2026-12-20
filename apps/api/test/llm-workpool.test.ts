@@ -68,6 +68,7 @@ function sseCompletion(text: string, model = "deepseek-v4.1-flash"): Response {
 
 interface ProviderCall {
   tag: string;
+  url: string;
   authorization: string | null;
 }
 
@@ -84,7 +85,7 @@ function fakeProvider(script: Script = (tag) => sseCompletion(`ok:${tag}`)) {
     const body = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
     const tag = body.messages[body.messages.length - 1]!.content;
     const headers = new Headers(init?.headers);
-    calls.push({ tag, authorization: headers.get("authorization") });
+    calls.push({ tag, url, authorization: headers.get("authorization") });
     await gate;
     return script(tag, calls.filter((c) => c.tag === tag).length);
   });
@@ -225,6 +226,30 @@ describe("llm endpoints", () => {
     expect(await ok("mutation", "endpoints:remove", { endpointId }, shard)).toMatchObject({ removed: true });
     expect(await ok("query", "endpoints:get", { endpointId }, shard)).toBeNull();
   });
+
+  it("links fallback endpoints without self links or cycles, and unlinks a removed fallback", async () => {
+    const shard = "org:fallbacks";
+    const a = await createEndpoint(shard, { name: "plan-a", provider: "opendesign", planId: "pro", secretRef: "OPENDESIGN_API_KEY" });
+    const b = await createEndpoint(shard, { name: "plan-b", provider: "opendesign", planId: "go", secretRef: "OPENDESIGN_GO_API_KEY", fallbackEndpointId: a });
+    expect(await ok("query", "endpoints:get", { endpointId: b }, shard)).toMatchObject({ fallbackEndpointId: a });
+
+    expect((await rpc("mutation", "endpoints:update", { endpointId: a, fallbackEndpointId: a }, shard)).status).not.toBe(200);
+    // b already falls back to a, so a → b would close a loop.
+    expect((await rpc("mutation", "endpoints:update", { endpointId: a, fallbackEndpointId: b }, shard)).status).not.toBe(200);
+
+    await ok("mutation", "endpoints:update", { endpointId: b, fallbackEndpointId: null }, shard);
+    expect(await ok("query", "endpoints:get", { endpointId: b }, shard)).not.toHaveProperty("fallbackEndpointId");
+    await ok("mutation", "endpoints:update", { endpointId: a, fallbackEndpointId: b }, shard);
+    expect(await ok("query", "endpoints:get", { endpointId: a }, shard)).toMatchObject({ fallbackEndpointId: b });
+
+    await ok("mutation", "endpoints:remove", { endpointId: b }, shard);
+    expect(await ok("query", "endpoints:get", { endpointId: a }, shard)).not.toHaveProperty("fallbackEndpointId");
+
+    await run("endpoints:markExhausted", { endpointId: a, until: Date.now() + HOUR }, shard);
+    expect((await ok("query", "endpoints:get", { endpointId: a }, shard)).exhaustedUntil).toBeGreaterThan(Date.now());
+    await ok("mutation", "endpoints:clearExhausted", { endpointId: a }, shard);
+    expect(await ok("query", "endpoints:get", { endpointId: a }, shard)).not.toHaveProperty("exhaustedUntil");
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -351,6 +376,45 @@ describe("llmPool priority lanes", () => {
 
     const [summary] = await ok("query", "usage:summaryByEndpoint", { endpointId }, shard);
     expect(summary.fiveHour.calls).toBe(1);
+  });
+
+  it("moves a call to the fallback endpoint when the plan's quota is spent, and marks the spent endpoint", async () => {
+    const shard = "org:quota";
+    const provider = fakeProvider();
+    provider.spy.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const body = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+      const tag = body.messages[body.messages.length - 1]!.content;
+      provider.calls.push({ tag, url, authorization: null });
+      if (url.startsWith(`${LLM_HOST}/spent`)) {
+        return new Response(JSON.stringify({ error: { type: "insufficient_quota", message: "5-hour usage limit reached" } }), {
+          status: 429,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return sseCompletion(`ok:${tag}`);
+    });
+    const spare = await createEndpoint(shard, { name: "spare", provider: "opendesign", baseUrl: `${LLM_HOST}/spare`, secretRef: "", maxConcurrency: 2, headroomSlots: 1 });
+    const spent = await createEndpoint(shard, {
+      name: "spent",
+      provider: "opendesign",
+      baseUrl: `${LLM_HOST}/spent`,
+      secretRef: "",
+      maxConcurrency: 2,
+      headroomSlots: 1,
+      fallbackEndpointId: spare,
+    });
+
+    const first = await run("llm:schedule", { endpointId: spent, stage: "chat", request: request("hello") }, shard);
+    await waitFor(() => poolStatus(shard), (s) => idle(s) && provider.calls.some((c) => c.url.startsWith(`${LLM_HOST}/spare`)));
+    expect((await workStatus(shard, first.workId)).result.returnValue).toMatchObject({ kind: "requeued", reason: "quota_exhausted" });
+    expect((await ok("query", "endpoints:get", { endpointId: spent }, shard)).exhaustedUntil).toBeGreaterThan(Date.now());
+
+    // While the mark holds, calls for the spent endpoint go straight to the fallback.
+    const before = provider.calls.length;
+    await run("llm:schedule", { endpointId: spent, stage: "chat", request: request("again") }, shard);
+    await waitFor(() => poolStatus(shard), (s) => idle(s) && provider.calls.length > before);
+    expect(provider.calls.slice(before).map((c) => c.url.startsWith(`${LLM_HOST}/spare`))).toEqual([true]);
   });
 
   it("fails fast with a masked message when the endpoint's secret is not configured", async () => {

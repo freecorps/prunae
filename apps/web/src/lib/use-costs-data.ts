@@ -198,6 +198,10 @@ export interface EndpointRow {
   headroomSlots: number;
   costScale: number;
   enabled: boolean;
+  /** Endpoint calls move to while this one's plan quota is spent. */
+  fallbackEndpointId?: string;
+  /** The provider reported the plan's quota as spent; calls use the fallback until then. */
+  exhaustedUntil?: number;
   updatedAt: number;
   lanes: LaneCapacity;
 }
@@ -245,6 +249,8 @@ export interface EndpointInput {
   maxConcurrency: number;
   headroomSlots: number;
   enabled: boolean;
+  /** Absent: no fallback. */
+  fallbackEndpointId?: string;
 }
 
 export const MODEL_ROLES = ["review", "critique", "chat", "mechanical"] as const;
@@ -304,6 +310,7 @@ export interface EndpointCreateArgs {
   maxConcurrency?: number;
   headroomSlots?: number;
   enabled?: boolean;
+  fallbackEndpointId?: string;
 }
 
 export interface EndpointUpdateArgs {
@@ -317,6 +324,7 @@ export interface EndpointUpdateArgs {
   maxConcurrency?: number;
   headroomSlots?: number;
   enabled?: boolean;
+  fallbackEndpointId?: string | null;
 }
 
 export interface LiveModelRoleDoc {
@@ -335,6 +343,7 @@ export const COSTS_REFS = {
     { endpointId: string },
     { removed: boolean; unlinkedRepositories: number }
   >("endpoints:remove"),
+  endpointsClearExhausted: makeFunctionReference<"mutation", { endpointId: string }, null>("endpoints:clearExhausted"),
   endpointsGetModelRoles: makeFunctionReference<"query", Record<string, never>, LiveModelRoleDoc[] | null>(
     "endpoints:getModelRoles",
   ),
@@ -363,6 +372,7 @@ export function toCreateArgs(input: EndpointInput): EndpointCreateArgs {
     maxConcurrency: input.maxConcurrency,
     headroomSlots: input.headroomSlots,
     enabled: input.enabled,
+    ...(input.fallbackEndpointId !== undefined ? { fallbackEndpointId: input.fallbackEndpointId } : {}),
   };
 }
 
@@ -378,6 +388,7 @@ export function toUpdateArgs(endpointId: string, input: EndpointInput): Endpoint
     maxConcurrency: input.maxConcurrency,
     headroomSlots: input.headroomSlots,
     enabled: input.enabled,
+    fallbackEndpointId: input.fallbackEndpointId ?? null,
   };
 }
 
@@ -525,6 +536,8 @@ export interface CostsDataValue {
   updateEndpoint: (endpointId: string, input: EndpointInput) => Promise<MutationOutcome>;
   setEndpointEnabled: (endpointId: string, enabled: boolean) => Promise<MutationOutcome>;
   removeEndpoint: (endpointId: string) => Promise<MutationOutcome>;
+  /** Clears a spent-quota mark (the plan was topped up or reset early). */
+  clearExhausted: (endpointId: string) => Promise<MutationOutcome>;
   setRole: (role: ModelRole, patch: Partial<Omit<RoleAssignment, "role">>) => void;
   /** Subscribes to the per-review spend breakdown (only the Costs view needs it). */
   watchSpend: (on: boolean) => void;

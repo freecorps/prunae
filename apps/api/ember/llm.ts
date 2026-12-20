@@ -33,6 +33,7 @@ import { components, fromAuth, internalAction, internalMutation, query, type Mut
 import { laneCapacity, maskSecretRef } from "./endpoints";
 import { streamLlm, type LlmRequest } from "../src/llm/client.ts";
 import { isLlmError, LlmError, type LlmErrorCategory } from "../src/llm/errors.ts";
+import { exhaustedUntil } from "../src/llm/failover.ts";
 import { REFERENCE_PRICING, creditMultiplier, modelPricing, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { LlmFinishReason, LlmToolCall, ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { getReviewRuntime } from "../src/review/runtime.ts";
@@ -544,13 +545,21 @@ function toLlmRequest(request: CompletionRequest): LlmRequest {
   return request;
 }
 
-/** One attempt of one LLM call (run by `llmPool`). Records usage for every completed call. */
+/**
+ * One attempt of one LLM call (run by `llmPool`). Records usage for every completed call.
+ *
+ * Failover: the attempt runs on the endpoint's first usable fallback while its plan quota is spent. A
+ * `quota_exhausted` answer marks the endpoint used and, when its chain still has a usable endpoint, requeues the call
+ * at once so the next attempt lands there; otherwise it fails like any other non-retryable error.
+ */
 export const executeCompletion = internalAction({
   args: vExecuteArgs,
   handler: async (ctx, args): Promise<CompletionOutcome> => {
-    const endpoint = await ctx.runQuery(internal.endpoints.getInternal, { endpointId: args.endpointId });
-    if (!endpoint) throw new Error("[bad_request] LLM endpoint not found");
-    if (!endpoint.enabled) throw new Error(`[bad_request] LLM endpoint "${endpoint.name}" is disabled`);
+    const configured = await ctx.runQuery(internal.endpoints.getInternal, { endpointId: args.endpointId });
+    if (!configured) throw new Error("[bad_request] LLM endpoint not found");
+    if (!configured.enabled) throw new Error(`[bad_request] LLM endpoint "${configured.name}" is disabled`);
+    const clock = getReviewRuntime().now ?? Date.now;
+    const endpoint = (await ctx.runQuery(internal.endpoints.activeFor, { endpointId: configured._id, now: clock() })) ?? configured;
 
     let completed;
     try {
@@ -563,6 +572,14 @@ export const executeCompletion = internalAction({
       );
     } catch (error) {
       if (!isLlmError(error)) throw error;
+      if (error.category === "quota_exhausted") {
+        await ctx.runMutation(internal.endpoints.markExhausted, { endpointId: endpoint._id, until: exhaustedUntil(clock(), error.retryAfterMs) });
+        const next = await ctx.runQuery(internal.endpoints.activeFor, { endpointId: configured._id, now: clock() });
+        if (next === null || next._id === endpoint._id) throw new Error(`[${error.category}] ${error.message}`);
+        console.warn(`prunae: endpoint ${endpoint.name} quota spent; ${args.stage} call moves to ${next.name}`);
+        await ctx.scheduler.runAfter(0, internal.llm.requeue, { ...args, attempt: args.attempt + 1 });
+        return { kind: "requeued", requestId: args.requestId, attempt: args.attempt, reason: error.category, retryAfterMs: 0 };
+      }
       const decision = retryDecision(error, args);
       if (!decision.retry) throw new Error(`[${error.category}] ${error.message}`);
       await ctx.scheduler.runAfter(decision.delayMs, internal.llm.requeue, {

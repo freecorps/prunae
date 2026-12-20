@@ -1,5 +1,5 @@
 import { KeyRound, Pencil, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Tag } from "@/components/reviews/review-badges";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,14 @@ export interface EndpointsTableProps {
   onEdit: (endpoint: EndpointRow) => void;
   onToggle: (endpointId: string, enabled: boolean) => Promise<MutationOutcome>;
   onRemove: (endpointId: string) => Promise<MutationOutcome>;
+  /** Clears a spent-quota mark; without it the mark is shown read-only. */
+  onClearExhausted?: (endpointId: string) => Promise<MutationOutcome>;
+  /** Clock for the spent-quota mark (tests). */
+  now?: number;
+}
+
+function clockTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 const HEAD = "h-9 text-[11px] font-medium tracking-wide uppercase";
@@ -37,7 +45,18 @@ export function EndpointsTable({
   onEdit,
   onToggle,
   onRemove,
+  onClearExhausted,
+  now: fixedNow,
 }: EndpointsTableProps) {
+  // A minute clock, so a spent-quota mark disappears once it expires.
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (fixedNow !== undefined) return;
+    const timer = setInterval(() => setClock(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [fixedNow]);
+  const now = fixedNow ?? clock;
+  const byId = new Map(endpoints.map((e) => [e.id, e]));
   // Optimistic switch positions until the source of truth catches up (or the call fails and they roll back).
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [removing, setRemoving] = useState<EndpointRow | null>(null);
@@ -51,6 +70,13 @@ export function EndpointsTable({
       return rest;
     });
     if (result.ok) toast.success(`${endpoint.name} ${enabled ? "enabled" : "disabled"}`);
+    else toast.error(`Couldn't update ${endpoint.name}`, { description: result.error });
+  };
+
+  const clearExhausted = async (endpoint: EndpointRow) => {
+    if (!onClearExhausted) return;
+    const result = await onClearExhausted(endpoint.id);
+    if (result.ok) toast.success(`${endpoint.name} is back in use`);
     else toast.error(`Couldn't update ${endpoint.name}`, { description: result.error });
   };
 
@@ -98,6 +124,12 @@ export function EndpointsTable({
           ) : (
             endpoints.map((endpoint) => {
               const enabled = overrides[endpoint.id] ?? endpoint.enabled;
+              const spentUntil =
+                endpoint.exhaustedUntil !== undefined && endpoint.exhaustedUntil > now
+                  ? endpoint.exhaustedUntil
+                  : undefined;
+              const fallback =
+                endpoint.fallbackEndpointId !== undefined ? byId.get(endpoint.fallbackEndpointId) : undefined;
               return (
                 <TableRow key={endpoint.id} className={cn(!enabled && "text-muted-foreground")}>
                   <TableCell className="max-w-[320px] pl-4">
@@ -115,6 +147,27 @@ export function EndpointsTable({
                     <p className="mt-0.5 truncate pl-3.5 font-mono text-[11px] text-muted-foreground">
                       {endpoint.baseUrl}
                     </p>
+                    {fallback ? (
+                      <p className="mt-0.5 truncate pl-3.5 text-[11.5px] text-muted-foreground">
+                        Falls back to <span className="text-foreground">{fallback.name}</span>
+                      </p>
+                    ) : null}
+                    {spentUntil !== undefined ? (
+                      <p className="mt-1 flex items-center gap-2 pl-3.5 text-[11.5px]" data-testid="quota-spent">
+                        <span className="text-amber-700 dark:text-amber-300">
+                          Quota spent until {clockTime(spentUntil)}
+                        </span>
+                        {onClearExhausted ? (
+                          <button
+                            type="button"
+                            className="pressable text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                            onClick={() => void clearExhausted(endpoint)}
+                          >
+                            Use it now
+                          </button>
+                        ) : null}
+                      </p>
+                    ) : null}
                   </TableCell>
                   <TableCell>
                     {endpoint.planLabel ? (

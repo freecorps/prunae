@@ -84,7 +84,8 @@ import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
 import { guardOutbound } from "../src/github/outbound.ts";
 import { streamLlm } from "../src/llm/client.ts";
-import { LlmError } from "../src/llm/errors.ts";
+import { isLlmError, LlmError } from "../src/llm/errors.ts";
+import { activeEndpoint, exhaustedUntil, nextUsable } from "../src/llm/failover.ts";
 import { openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { ReasoningLevel } from "../src/llm/types.ts";
 import { resolveRoleReasoning } from "../src/review/roleReasoning.ts";
@@ -398,14 +399,22 @@ function roleOf(context: PipelineContext, role: "review" | "critique" | "chat" |
   return (context.modelRoles ?? []).find((r) => r.role === role);
 }
 
-/** The review endpoint. Endpoints stay dashboard-only (role assignments), so no profile layer can change it. */
+/** `endpoint`, or the first usable endpoint of its fallback chain while its plan quota is spent. */
+function usableEndpoint(context: PipelineContext, endpoint: Doc<"llmEndpoints">): Doc<"llmEndpoints"> {
+  return activeEndpoint(endpoint, context.allEndpoints ?? context.enabledEndpoints ?? [], nowFn()());
+}
+
+/**
+ * The review endpoint. Endpoints stay dashboard-only (role assignments), so no profile layer can change it. While its
+ * plan quota is spent (`exhaustedUntil`), its fallback chain stands in.
+ */
 function requireEndpoint(context: PipelineContext) {
   const endpoint =
     (context.repo.endpointId !== undefined ? context.endpoint : null) ??
     endpointById(context, roleOf(context, "review")?.endpointId) ??
     context.endpoint;
   if (!endpoint) throw new ReviewSetupError("no_llm_endpoint", "no enabled LLM endpoint is configured for this repository");
-  return endpoint;
+  return usableEndpoint(context, endpoint);
 }
 
 function requireModels(context: PipelineContext, profile: ReviewProfile): ResolvedPipelineModels {
@@ -417,7 +426,8 @@ function requireModels(context: PipelineContext, profile: ReviewProfile): Resolv
   const review = settings["models.review.model"] || PROVIDER_DEFAULT_REVIEW_MODEL[endpoint.provider];
   if (!review) throw new ReviewSetupError("no_review_model", "the repository has no review model configured");
 
-  const critiqueEndpoint = endpointById(context, critiqueRole?.endpointId) ?? endpoint;
+  const critiqueAssigned = endpointById(context, critiqueRole?.endpointId);
+  const critiqueEndpoint = critiqueAssigned ? usableEndpoint(context, critiqueAssigned) : endpoint;
   const critique = settings["models.verify.model"] || review;
   const degraded = settings["models.mechanical.model"] || review;
   // `auto` (the default) defers to the model's per-role recommendation (DeepSeek: review none, verify high).
@@ -453,17 +463,52 @@ function modelsTrace(models: ResolvedPipelineModels): NonNullable<PrepareRecord[
 /**
  * `CompleteFn` over the streaming client: one call, then a usage-ledger row rolled up onto the review. A ledger
  * failure never fails the call.
+ *
+ * Failover: when the endpoint reports its plan quota as spent (`quota_exhausted`), it is marked `exhaustedUntil`
+ * the provider's reset (else `QUOTA_EXHAUSTED_DEFAULT_MS`) and the same request goes to the next usable endpoint of
+ * its fallback chain, with the same model id and that endpoint's own key. Later calls through this completer stay on
+ * the fallback. With no usable fallback the quota error is thrown as before.
  */
-function completer(ctx: ActionCtx, endpoint: Doc<"llmEndpoints">, reviewId: Id<"reviews">): CompleteFn {
+function completer(
+  ctx: ActionCtx,
+  start: Doc<"llmEndpoints">,
+  reviewId: Id<"reviews">,
+  endpoints: readonly Doc<"llmEndpoints">[],
+): CompleteFn {
   const runtime = getReviewRuntime();
-  const apiKey = resolveApiKey(ctx.env, endpoint.secretRef);
-  const options = {
-    endpoint: endpointConfig(endpoint, apiKey),
+  const now = runtime.now ?? Date.now;
+  const optionsFor = (endpoint: Doc<"llmEndpoints">) => ({
+    endpoint: endpointConfig(endpoint, resolveApiKey(ctx.env, endpoint.secretRef)),
     ...(runtime.llmFetch ? { fetch: runtime.llmFetch } : {}),
     ...(runtime.now ? { now: runtime.now } : {}),
+  });
+  let current = { endpoint: start, options: optionsFor(start) };
+  const spent = new Set<string>();
+  const run = async (request: Parameters<CompleteFn>[0], label: string) => {
+    for (;;) {
+      const using = current;
+      try {
+        return { result: await streamLlm(using.options, request), endpoint: using.endpoint };
+      } catch (error) {
+        if (!isLlmError(error) || error.category !== "quota_exhausted") throw error;
+        spent.add(using.endpoint._id);
+        try {
+          await ctx.runMutation(internal.endpoints.markExhausted, { endpointId: using.endpoint._id, until: exhaustedUntil(now(), error.retryAfterMs) });
+        } catch (markError) {
+          console.error(`prunae: marking endpoint ${using.endpoint.name} exhausted failed: ${describe(markError)}`);
+        }
+        // A parallel call already moved on: follow it.
+        if (current.endpoint._id !== using.endpoint._id && !spent.has(current.endpoint._id)) continue;
+        const known = endpoints.map((e) => (spent.has(e._id) ? { ...e, exhaustedUntil: Number.POSITIVE_INFINITY } : e));
+        const next = nextUsable(start, using.endpoint, known, now());
+        if (next === undefined) throw error;
+        console.warn(`prunae: endpoint ${using.endpoint.name} quota spent; ${label} and later calls move to ${next.name}`);
+        current = { endpoint: endpoints.find((e) => e._id === next._id) ?? next, options: optionsFor(next) };
+      }
+    }
   };
   return async (request, meta) => {
-    const result = await streamLlm(options, request);
+    const { result, endpoint } = await run(request, meta.label);
     const model = result.model ?? request.model;
     const cost = estimateCallCost(endpoint, model, result.usage);
     try {
@@ -1002,7 +1047,7 @@ export const reviewPart = internalAction({
         } : await runReviewPart(
           { ...input, pr: record.pr, allowedPaths: new Set(record.reviewedPaths) },
           {
-            complete: completer(ctx, models.endpoint, reviewId),
+            complete: completer(ctx, models.endpoint, reviewId, context.allEndpoints ?? context.enabledEndpoints ?? []),
             budget: BudgetTracker.forStage(plan, now),
             models: { review: models.review, degraded: models.degraded },
             ...(models.reviewReasoning !== undefined ? { reasoningEffort: models.reviewReasoning } : {}),
@@ -1094,7 +1139,7 @@ export const sidePass = internalAction({
       outcome = await runSidePass(
         { kind, pr: record.pr, material: input.material, allowedPaths: new Set(record.reviewedPaths) },
         {
-          complete: completer(ctx, models.endpoint, reviewId),
+          complete: completer(ctx, models.endpoint, reviewId, context.allEndpoints ?? context.enabledEndpoints ?? []),
           budget: BudgetTracker.forStage(plan, now),
           models: { review: models.review, degraded: models.degraded },
           ...(models.reviewReasoning !== undefined ? { reasoningEffort: models.reviewReasoning } : {}),
@@ -1506,7 +1551,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   if (!items.length) return emptyCritique(0, notices);
 
   const outcome: VerificationOutcome = await runVerification(record.pr, items, {
-    complete: completer(ctx, models.critiqueEndpoint, reviewId),
+    complete: completer(ctx, models.critiqueEndpoint, reviewId, context.allEndpoints ?? context.enabledEndpoints ?? []),
     budget,
     model: models.critique,
     ...(models.critiqueReasoning !== undefined ? { reasoningEffort: models.critiqueReasoning } : {}),

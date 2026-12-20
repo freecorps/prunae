@@ -83,6 +83,7 @@ export function CostsModelsView() {
           onEdit={(endpoint) => setDialog((d) => ({ open: true, key: d.key + 1, endpoint }))}
           onToggle={data.setEndpointEnabled}
           onRemove={data.removeEndpoint}
+          onClearExhausted={data.clearExhausted}
         />
       </Section>
 
@@ -102,6 +103,7 @@ export function CostsModelsView() {
         open={dialog.open}
         onOpenChange={(open) => setDialog((d) => ({ ...d, open }))}
         {...(dialog.endpoint ? { endpoint: dialog.endpoint } : {})}
+        endpoints={data.endpoints}
         onSubmit={(input) =>
           dialog.endpoint ? data.updateEndpoint(dialog.endpoint.id, input) : data.createEndpoint(input)
         }
