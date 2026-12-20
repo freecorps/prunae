@@ -376,4 +376,63 @@ describe("buildContextPack", () => {
     expect(pack.diagnostics.truncatedSections).toContain("enclosing");
     expect(pack.diagnostics.budgetUsed).toBeLessThanOrEqual(4_000);
   });
+  it("shows an edited document whole, so an edit can be read against the document's other sections", async () => {
+    const sha = "3".repeat(40);
+    const doc = ["# Releases", "", "## Rules", "", "Close the issue after the deploy is green.", "", "## Alerts", "", "With an alert, close the issue right away.", ""].join("\n");
+    const files = { ...FILES, "docs/releases.md": doc };
+    const diff = `diff --git a/docs/releases.md b/docs/releases.md
+--- a/docs/releases.md
++++ b/docs/releases.md
+@@ -9,1 +9,1 @@
+-With an alert, keep the issue open.
++With an alert, close the issue right away.
+`;
+    const parts = chunkDiffFiles(parseUnifiedDiff(diff));
+    const pack = await buildContextPack({ cache: newCache(fakeGitHub(files).client), headSha: sha, part: parts[0] as ReviewPart });
+    const enclosing = pack.sections.find((s) => s.kind === "enclosing");
+    expect(enclosing?.blocks).toEqual([expect.objectContaining({ title: "document docs/releases.md", startLine: 1, endLine: 10, excerpt: false })]);
+    const text = renderContextPack(pack);
+    expect(text).toContain("### document `docs/releases.md` (10 lines; changed lines 9)");
+    expect(text).toContain("5 Close the issue after the deploy is green.");
+    expect(fencesBalanced(text)).toBe(true);
+  });
+
+  it("keeps the outline and the changed sections of a long document when the budget is short", async () => {
+    const sha = "4".repeat(40);
+    const lines = ["# Guide", ...Array.from({ length: 30 }, (_, k) => [`## Step ${k}`, ...Array.from({ length: 12 }, (_, j) => `Line ${j} of step ${k} explains one more detail of the procedure.`)]).flat(), ""];
+    const files = { ...FILES, "docs/guide.md": lines.join("\n") };
+    const at = 200;
+    const diff = `diff --git a/docs/guide.md b/docs/guide.md
+--- a/docs/guide.md
++++ b/docs/guide.md
+@@ -${at},1 +${at},1 @@
+-old text
++${lines[at - 1]}
+`;
+    const parts = chunkDiffFiles(parseUnifiedDiff(diff));
+    const pack = await buildContextPack({ cache: newCache(fakeGitHub(files).client), headSha: sha, part: parts[0] as ReviewPart, maxTokens: 3_000 });
+    const block = pack.sections.find((s) => s.kind === "enclosing")?.blocks[0];
+    expect(block).toMatchObject({ title: "document docs/guide.md", excerpt: true });
+    const text = renderContextPack(pack);
+    expect(text).toContain(`${at} ${lines[at - 1]}`);
+    expect(text).toContain("## Step 29");
+    expect(pack.diagnostics.budgetUsed).toBeLessThanOrEqual(3_000);
+  });
+
+  it("does not repeat a document the PR adds: the diff already holds all of it", async () => {
+    const sha = "5".repeat(40);
+    const files = { ...FILES, "docs/new.md": "# New\n\nText.\n" };
+    const diff = `diff --git a/docs/new.md b/docs/new.md
+new file mode 100644
+--- /dev/null
++++ b/docs/new.md
+@@ -0,0 +1,3 @@
++# New
++
++Text.
+`;
+    const parts = chunkDiffFiles(parseUnifiedDiff(diff));
+    const pack = await buildContextPack({ cache: newCache(fakeGitHub(files).client), headSha: sha, part: parts[0] as ReviewPart });
+    expect(pack.sections.find((s) => s.kind === "enclosing")?.blocks).toEqual([]);
+  });
 });

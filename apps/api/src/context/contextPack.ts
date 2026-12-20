@@ -153,7 +153,7 @@ const SECTION_TITLES: Readonly<Record<ContextSectionKind, string>> = {
 
 const SECTION_NOTES: Readonly<Record<ContextSectionKind, string>> = {
   instructions: "Files are listed root first; deeper files are more specific and take precedence. Learned rules come from past reviews.",
-  enclosing: "Full functions/types around each changed hunk, numbered with head line numbers.",
+  enclosing: "Full functions/types around each changed hunk, and changed documents with their other sections, numbered with head line numbers.",
   references: "Definitions of identifiers the change uses and places that use the symbols it changes.",
   tests: "Existing tests that likely exercise the changed files.",
 };
@@ -168,6 +168,30 @@ const SHARES: Readonly<Record<ContextBlockKind, number>> = {
   test: 0.15,
 };
 const INSTRUCTIONS_SECTION_SHARE = 0.4;
+
+/** Prose documents whose edits are shown with the rest of the document (see "Changed documents"). */
+const DOC_FILE = /\.(?:md|mdx|markdown|rst|adoc|txt)$/i;
+const DOC_HEADING_LINE = /^\s{0,3}#{1,6}\s/;
+/** Longer documents are left to lookups: the outline alone would crowd out code context. */
+const MAX_DOC_LINES = 2_000;
+
+/** `3-5, 9, 12-14`: a sorted list of line numbers as ranges. */
+function compactLines(lines: readonly number[]): string {
+  const out: string[] = [];
+  let start: number | undefined;
+  let prev: number | undefined;
+  for (const n of [...new Set(lines)].sort((a, b) => a - b)) {
+    if (start !== undefined && prev !== undefined && n === prev + 1) {
+      prev = n;
+      continue;
+    }
+    if (start !== undefined && prev !== undefined) out.push(start === prev ? `${start}` : `${start}-${prev}`);
+    start = n;
+    prev = n;
+  }
+  if (start !== undefined && prev !== undefined) out.push(start === prev ? `${start}` : `${start}-${prev}`);
+  return out.join(", ");
+}
 
 const FENCE_LANG: Readonly<Record<SourceLanguage, string>> = {
   ts: "ts",
@@ -494,6 +518,35 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
         share: SHARES.enclosing,
       });
     }
+  }
+
+  // 2b. Changed documents. Prose has no symbols, so without this the model sees a doc edit through three lines of
+  // diff context and cannot notice the edit contradicting another section of the same document. A doc the PR
+  // edits (not one it adds: the diff already holds all of it) is shown whole, or as its outline plus the changed
+  // sections when the budget is short.
+  for (const file of partFiles) {
+    if (!file.text || file.fromBase || file.changed.length === 0 || file.status === "added" || !DOC_FILE.test(file.path)) continue;
+    const lines = file.lines;
+    const end = lines.length;
+    if (end === 0 || end > MAX_DOC_LINES) continue;
+    const headings: Array<[number, number]> = [];
+    lines.forEach((line, k) => {
+      if (DOC_HEADING_LINE.test(line)) headings.push([k + 1, k + 1]);
+    });
+    const heading = `### document \`${file.path}\` (${end} lines; changed lines ${compactLines(file.changed)})`;
+    const full: Variant = { heading, lang: "markdown", fenced: true, excerpt: false, rows: numberedRows(lines, 1, end) };
+    const around = (pad: number): Array<[number, number]> => [...headings, ...file.changed.map((l) => [l - pad, l + pad] as [number, number])];
+    candidates.push({
+      section: "enclosing",
+      kind: "enclosing",
+      title: `document ${file.path}`,
+      path: file.path,
+      startLine: 1,
+      endLine: end,
+      variants: [full, { ...full, excerpt: true, rows: excerptRows(lines, 1, end, around(12)) }, { ...full, excerpt: true, rows: excerptRows(lines, 1, end, around(3)) }],
+      trimmable: true,
+      share: SHARES.enclosing,
+    });
   }
 
   // 3. References: definitions of referenced identifiers and call sites of changed symbols.
