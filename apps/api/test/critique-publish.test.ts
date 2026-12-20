@@ -894,10 +894,11 @@ describe("critique and publication building blocks", () => {
     expect(replacementLine(file, 2)).toBeNull();
     expect(replacementLine(file, 4)).toEqual({ line: 4, content: "  f" });
     expect(replacementLine(file, 6)).toBeNull();
-    expect(replacementInRange(file, 2, 4)).toEqual({ line: 3, content: "e", originalLine: 3 });
-    expect(replacementInRange(file, 1, 3)).toEqual({ line: 1, content: "b", originalLine: 1 });
+    expect(replacementInRange(file, 2, 4)).toEqual({ line: 3, content: "e" });
+    expect(replacementInRange(file, 1, 3)).toEqual({ line: 1, content: "b" });
     expect(replacementInRange(file, 5, 6)).toBeNull();
-    expect(replacementInRange(file, 1, 1 + RECHECK_MAX_RANGE_LINES)).toBeNull();
+    expect(replacementInRange(file, 1, RECHECK_MAX_RANGE_LINES)).toEqual({ line: 1, content: "b" }); // 12 lines
+    expect(replacementInRange(file, 1, 1 + RECHECK_MAX_RANGE_LINES)).toBeNull(); // 13 lines
     expect(replacementInRange(file, 4, 2)).toBeNull();
   });
 

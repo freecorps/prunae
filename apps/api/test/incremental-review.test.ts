@@ -838,7 +838,7 @@ describe("incremental follow-up reviews", () => {
     await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
     const rechecks = llm.calls.filter(c => c.user.includes("<reported_finding>"));
     expect(rechecks).toHaveLength(repeat ? 0 : 1);
-    if (!repeat) expect(rechecks[0]!.user).toContain("Posted on: src/billing/invoice.ts:6 (earlier revision)");
+    if (!repeat) expect(rechecks[0]!.user).toContain("Posted on: src/billing/invoice.ts:5-6 (earlier revision)");
     const prior = await waitForReview(shard, first.reviewId);
     expect(prior.findings[0].status).toBe(repeat ? "posted" : "resolved");
   });

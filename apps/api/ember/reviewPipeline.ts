@@ -1376,12 +1376,15 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     if (!file || file.status !== "modified") return [];
     const replacement = replacementInRange(file, f.line, f.endLine ?? f.line);
     if (!replacement) return [];
-    const prior = { id: f._id as string, path: f.path, line: replacement.line, severity: f.severity, category: f.category, confidence: f.confidence, title: f.title };
+    // Drafts sit on head lines; the finding was posted on the earlier revision's. Match either place.
+    const start = Math.min(f.line, replacement.line);
+    const end = Math.max(f.endLine ?? f.line, replacement.line);
+    const prior = { id: f._id as string, path: f.path, line: start, ...(end > start ? { endLine: end } : {}), severity: f.severity, category: f.category, confidence: f.confidence, title: f.title };
     const repeated = drafts.some(d => isRepeatOfPrior({
       id: d._id, path: d.path, line: d.line, ...(d.endLine !== undefined ? { endLine: d.endLine } : {}),
       severity: d.severity, category: d.category, confidence: d.confidence, title: d.title,
     }, prior));
-    return repeated ? [] : [{ f, line: replacement.line, content: replacement.content, originalLine: replacement.originalLine }];
+    return repeated ? [] : [{ f, ...replacement }];
   }).slice(0, 3);
   if (!drafts.length && !rechecks.length) return emptyCritique(0);
 
@@ -1478,7 +1481,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   });
 
   let skippedRechecks = 0;
-  for (const { f, line, content, originalLine } of rechecks) {
+  for (const { f, line, content } of rechecks) {
     const text = texts.get(f.path);
     if (!text) {
       skippedRechecks++;
@@ -1486,7 +1489,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     }
     const symbol = enclosingSymbolExcerpt(text, f.path, line, undefined);
     items.push({
-      recheck: { originalLine, line, content },
+      recheck: { originalLine: f.line, ...(f.endLine !== undefined ? { originalEndLine: f.endLine } : {}), line, content },
       draft: { id: f._id, path: f.path, line, severity: f.severity, category: f.category, confidence: f.confidence, title: f.title, body: f.body },
       material: {
         hunk: hunkExcerpt(diffFiles.get(f.path), line, undefined, 12),
