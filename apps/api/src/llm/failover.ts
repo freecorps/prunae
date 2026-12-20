@@ -43,10 +43,14 @@ export function activeEndpoint<E extends FailoverEndpoint>(start: E, endpoints: 
   return fallbackChain(start, endpoints).find((e) => isUsable(e, now)) ?? start;
 }
 
-/** The next usable endpoint after `current` in `start`'s chain, or `undefined` when the chain has no other. */
+/**
+ * The next usable endpoint after `current` in `start`'s chain, or `undefined` when the chain has no other (or
+ * `current` is not in it).
+ */
 export function nextUsable<E extends FailoverEndpoint>(start: E, current: E, endpoints: readonly E[], now: number): E | undefined {
   const chain = fallbackChain(start, endpoints);
   const at = chain.findIndex((e) => e._id === current._id);
+  if (at === -1) return undefined;
   return chain.slice(at + 1).find((e) => isUsable(e, now));
 }
 

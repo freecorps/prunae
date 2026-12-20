@@ -56,6 +56,7 @@ export function EndpointsTable({
     return () => clearInterval(timer);
   }, [fixedNow]);
   const now = fixedNow ?? clock;
+  const byId = new Map(endpoints.map((e) => [e.id, e]));
   // Optimistic switch positions until the source of truth catches up (or the call fails and they roll back).
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [removing, setRemoving] = useState<EndpointRow | null>(null);
@@ -127,7 +128,8 @@ export function EndpointsTable({
                 endpoint.exhaustedUntil !== undefined && endpoint.exhaustedUntil > now
                   ? endpoint.exhaustedUntil
                   : undefined;
-              const fallback = endpoints.find((e) => e.id === endpoint.fallbackEndpointId);
+              const fallback =
+                endpoint.fallbackEndpointId !== undefined ? byId.get(endpoint.fallbackEndpointId) : undefined;
               return (
                 <TableRow key={endpoint.id} className={cn(!enabled && "text-muted-foreground")}>
                   <TableCell className="max-w-[320px] pl-4">

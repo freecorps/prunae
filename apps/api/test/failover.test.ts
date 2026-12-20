@@ -41,6 +41,24 @@ describe("endpoint failover", () => {
     expect(nextUsable(a, a, [a, b, c], NOW)?._id).toBe("b");
     expect(nextUsable(a, b, [a, b, c], NOW)?._id).toBe("c");
     expect(nextUsable(a, c, [a, b, c], NOW)).toBeUndefined();
+    // An endpoint outside the chain has no "next": never restart from the top.
+    expect(nextUsable(a, ep("elsewhere"), [a, b, c], NOW)).toBeUndefined();
+  });
+
+  it("walks a chain to its end and stops once every endpoint is spent", () => {
+    const a = ep("a", { fallbackEndpointId: "b" });
+    const b = ep("b", { fallbackEndpointId: "a" });
+    // What the completer does on each quota miss: mark the endpoint spent and ask for the next one.
+    const spent = new Set<string>();
+    const tried: string[] = [];
+    let current: E | undefined = a;
+    while (current !== undefined) {
+      tried.push(current._id);
+      spent.add(current._id);
+      const known = [a, b].map((e) => (spent.has(e._id) ? { ...e, exhaustedUntil: Number.POSITIVE_INFINITY } : e));
+      current = nextUsable(a, current, known, NOW);
+    }
+    expect(tried).toEqual(["a", "b"]);
   });
 
   it("detects self links and cycles", () => {

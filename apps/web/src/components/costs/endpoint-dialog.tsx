@@ -430,7 +430,11 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
             <FormField
               id={`${id}-fallback`}
               label="Fallback endpoint"
-              hint="Used while this endpoint's plan quota is spent (same model ids). Prunae switches back when it resets."
+              hint={
+                fallbackChoices.find((e) => e.id === draft.fallbackEndpointId)?.enabled === false
+                  ? "That endpoint is disabled, so Prunae skips it until you enable it again."
+                  : "Used while this endpoint's plan quota is spent (same model ids). Prunae switches back when it resets."
+              }
             >
               <Select
                 value={draft.fallbackEndpointId === "" ? NO_FALLBACK : draft.fallbackEndpointId}

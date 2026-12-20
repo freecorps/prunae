@@ -131,7 +131,7 @@ describe("costs & models: endpoint dialog", () => {
     const now = Date.parse("2026-12-20T12:00:00Z");
     const row = (id: string, extra: Partial<EndpointRow> = {}): EndpointRow => ({
       id,
-      name: id,
+      name: `Plan ${id.toUpperCase()}`,
       provider: "opendesign",
       providerLabel: "OpenDesign Cloud",
       baseUrl: "https://amr-link.open-design.ai/v1",
@@ -169,7 +169,7 @@ describe("costs & models: endpoint dialog", () => {
     // Only the live mark shows; an expired one is ignored.
     expect(spent).toHaveLength(1);
     expect(spent[0]!.textContent).toMatch(/Quota spent until/);
-    expect(screen.getByText(/Falls back to/).textContent).toContain("go");
+    expect(screen.getByText(/Falls back to/).textContent).toBe("Falls back to Plan GO");
     fireEvent.click(within(spent[0]!).getByRole("button", { name: "Use it now" }));
     await waitFor(() => expect(cleared).toEqual(["pro"]));
   });

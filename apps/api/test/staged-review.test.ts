@@ -860,9 +860,13 @@ describe("staged review workflow", () => {
     });
     const { review } = await waitForReview(shard, reviewId);
     expect(review).toMatchObject({ status: "completed", findingsPosted: 1 });
-    // One refused call on the spent endpoint; everything after it ran on the fallback.
-    expect(urls.filter((u) => !u.startsWith(`${LLM_HOST}/spare/`))).toHaveLength(1);
-    expect(urls.filter((u) => u.startsWith(`${LLM_HOST}/spare/`)).length).toBeGreaterThanOrEqual(2);
+    // The spent endpoint was tried first; once a call reached the fallback, nothing went back to the spent one.
+    const onSpare = (u: string) => u.startsWith(`${LLM_HOST}/spare/`);
+    expect(onSpare(urls[0]!)).toBe(false);
+    const firstSpare = urls.findIndex(onSpare);
+    expect(firstSpare).toBeGreaterThan(0);
+    expect(urls.slice(firstSpare).every(onSpare)).toBe(true);
+    expect(urls.filter(onSpare).length).toBeGreaterThanOrEqual(2);
     expect((await ok("query", "endpoints:get", { endpointId }, shard)).exhaustedUntil).toBeGreaterThan(Date.now());
   });
 

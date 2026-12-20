@@ -84,6 +84,13 @@ const CONCURRENCY_PATTERN =
 export const QUOTA_PATTERN =
   /insufficient[_ ]?quota|quota[_ ]?(?:exceeded|exhausted|reached|used up)|usage[_ ]limit|out of credits|insufficient[_ ](?:credits?|balance|funds)|credits? (?:exhausted|exceeded|depleted|used up)|plan (?:limit|quota) (?:reached|exceeded)|exceeded your (?:current )?(?:quota|plan)|billing[_ ](?:hard[_ ])?limit|billing (?:is )?(?:not active|inactive|required)/i;
 
+/**
+ * The explicit quota phrases. A `429` (or an in-stream rate-limit error) is read as a spent quota only on one of these:
+ * broader wording such as "usage limit" is just as likely a per-minute rate limit, which is waited out.
+ */
+export const STRICT_QUOTA_PATTERN =
+  /insufficient[_ ]?quota|quota[_ ]?(?:exceeded|exhausted|used up)|out of credits|credits? (?:exhausted|depleted|used up)|exceeded your (?:current )?quota/i;
+
 const MAX_MESSAGE_CHARS = 500;
 
 /** Strips anything that looks like a credential before a provider body ends up in an error message or trace. */
@@ -242,13 +249,16 @@ export function parseRetryAfterMs(
   return undefined;
 }
 
-/** A quota signal that is not also a concurrency signal (`tier_limit_exceeded` stays a concurrency refusal). */
-function isQuotaSignal(detail: ErrorDetail, raw: string): boolean {
+/**
+ * A quota signal that is not also a concurrency signal. Deliberate: OpenDesign's `tier_limit_exceeded` body must stay a
+ * concurrency refusal that waits for a slot, whatever else it mentions.
+ */
+function isQuotaSignal(detail: ErrorDetail, raw: string, pattern: RegExp = QUOTA_PATTERN): boolean {
   if (isConcurrencySignal(detail, raw)) return false;
   return (
-    QUOTA_PATTERN.test(raw) ||
-    (detail.code !== undefined && QUOTA_PATTERN.test(detail.code)) ||
-    (detail.type !== undefined && QUOTA_PATTERN.test(detail.type))
+    pattern.test(raw) ||
+    (detail.code !== undefined && pattern.test(detail.code)) ||
+    (detail.type !== undefined && pattern.test(detail.type))
   );
 }
 
@@ -274,8 +284,11 @@ export function classifyHttpError(
   const code = detail.code ?? detail.type;
   const base: LlmErrorOptions = { status, ...(code === undefined ? {} : { code }) };
 
-  // Quota before concurrency: a spent plan often answers 429 too, and waiting for a slot would never end.
-  if (status === 402 || isQuotaSignal(detail, bodyText)) {
+  // Credentials first: a 401/403 is an auth problem even when its message mentions billing.
+  if (status === 401 || status === 403) return new LlmError("auth_error", message, base);
+  // Quota before concurrency: a spent plan often answers 429 too, and waiting for a slot would never end. A 429 needs
+  // an explicit quota phrase; a 402 always is one.
+  if (status === 402 || isQuotaSignal(detail, bodyText, status === 429 ? STRICT_QUOTA_PATTERN : QUOTA_PATTERN)) {
     const retryAfterMs = parseRetryAfterMs(headers, bodyText, now);
     return new LlmError("quota_exhausted", message, { ...base, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
   }
@@ -287,7 +300,6 @@ export function classifyHttpError(
       ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     });
   }
-  if (status === 401 || status === 403) return new LlmError("auth_error", message, base);
   if (status === 408 || status === 504 || status === 522 || status === 524) {
     return new LlmError("timeout", message, base);
   }
@@ -310,11 +322,12 @@ export function classifyStreamError(payload: unknown, now: number = Date.now()):
   const base: LlmErrorOptions = code === undefined ? {} : { code };
   const type = (detail.type ?? detail.code ?? "").toLowerCase();
 
-  if (isQuotaSignal(detail, raw)) {
+  const rateLimited = type === "rate_limit_error" || type === "rate_limit_exceeded";
+  if (isQuotaSignal(detail, raw, rateLimited ? STRICT_QUOTA_PATTERN : QUOTA_PATTERN)) {
     const retryAfterMs = parseRetryAfterMs(undefined, raw, now);
     return new LlmError("quota_exhausted", message, { ...base, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
   }
-  if (type === "rate_limit_error" || type === "rate_limit_exceeded" || isConcurrencySignal(detail, raw)) {
+  if (rateLimited || isConcurrencySignal(detail, raw)) {
     const retryAfterMs = parseRetryAfterMs(undefined, raw, now);
     return new LlmError("concurrency_limit", message, {
       ...base,

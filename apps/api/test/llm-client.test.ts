@@ -616,6 +616,36 @@ describe("error classification", () => {
     expect(parseRetryAfterMs(new Headers({ "x-ratelimit-reset-requests": "1m30s" }), "")).toBe(90_000);
   });
 
+  it("classifies a spent plan quota as quota_exhausted, never as a concurrency refusal to wait out", () => {
+    const paid = classifyHttpError(402, '{"error":{"message":"Payment required"}}');
+    expect(paid.category).toBe("quota_exhausted");
+    expect(paid.retryable).toBe(false);
+    const insufficient = classifyHttpError(429, '{"error":{"type":"insufficient_quota","message":"You exceeded your current quota"}}');
+    expect(insufficient.category).toBe("quota_exhausted");
+    const spent = classifyHttpError(429, '{"error":{"message":"Quota exhausted for this plan","reset_in_seconds":3600}}');
+    expect(spent.category).toBe("quota_exhausted");
+    expect(spent.retryAfterMs).toBe(3_600_000);
+    expect(classifyHttpError(400, '{"error":{"message":"5-hour usage limit reached"}}').category).toBe("quota_exhausted");
+    // A 429 with only broad wording is a rate limit to wait out, not a spent plan.
+    expect(classifyHttpError(429, '{"error":{"message":"usage limit reached, slow down"}}').category).toBe("concurrency_limit");
+    expect(classifyHttpError(429, "slow down").category).toBe("concurrency_limit");
+    // Concurrency signals keep winning, whatever else the body says.
+    expect(
+      classifyHttpError(400, '{"error":{"type":"tier_limit_exceeded","message":"Concurrency limit reached for plan Go (10)"}}').category,
+    ).toBe("concurrency_limit");
+    // Credentials stay an auth problem even when the message mentions billing.
+    expect(classifyHttpError(403, '{"error":{"message":"billing is not active"}}').category).toBe("auth_error");
+  });
+
+  it("classifies an in-stream quota error as quota_exhausted, and a stream rate limit as concurrency", () => {
+    expect(classifyStreamError({ error: { type: "insufficient_quota", message: "quota exceeded" } }).category).toBe("quota_exhausted");
+    expect(classifyStreamError({ error: { message: "Out of credits for this plan" } }).category).toBe("quota_exhausted");
+    expect(classifyStreamError({ error: { type: "tier_limit_exceeded", message: "busy" } }).category).toBe("concurrency_limit");
+    expect(classifyStreamError({ error: { type: "rate_limit_error", message: "usage limit, slow down" } }).category).toBe(
+      "concurrency_limit",
+    );
+  });
+
   it("classifies auth, transient, timeout and plain bad requests", () => {
     expect(classifyHttpError(401, '{"error":{"message":"bad key Bearer sk-abcdefghijkl"}}').category).toBe("auth_error");
     expect(classifyHttpError(401, '{"error":{"message":"bad key Bearer sk-abcdefghijkl"}}').message).not.toContain(
