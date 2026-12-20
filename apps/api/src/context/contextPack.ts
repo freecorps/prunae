@@ -210,7 +210,8 @@ export function documentHeadings(lines: readonly string[], path: string): Array<
       }
       if (fence !== null) return;
       if (MD_PREFIX_HEADING.test(line)) out.push([k + 1, k + 1]);
-      else if (underlined(k, MD_UNDERLINE) && !MD_FENCE.test(lines[k - 1] ?? "")) out.push([k, k + 1]);
+      // Under a fence or an ATX title, `---` is a rule, not a setext underline.
+      else if (underlined(k, MD_UNDERLINE) && !MD_FENCE.test(lines[k - 1] ?? "") && !MD_PREFIX_HEADING.test(lines[k - 1] ?? "")) out.push([k, k + 1]);
     });
   }
   return out;
