@@ -435,12 +435,14 @@ describe("buildContextPack", () => {
   });
 
   it("finds section titles in Markdown, setext, AsciiDoc and reStructuredText", () => {
-    const doc = [
-      "# Guide", "", "Intro text.", "", "Setext title", "============", "", "Body.", "", "---", "", "== AsciiDoc section",
-      "", "RST section", "-----------", "", "Plain ~~~ in prose.", "",
+    const md = [
+      "# Guide", "", "Intro text.", "", "Setext title", "============", "", "Body.", "", "---", "",
+      "```ts", "# not a title", "const a = 1;", "```", "", "Prose before a rule", "***", "~~~", "x", "~~~", "",
     ];
-    expect(documentHeadings(doc)).toEqual([[1, 1], [5, 6], [12, 12], [14, 15]]);
-    expect(documentHeadings(["Just text.", "More text."])).toEqual([]);
+    expect(documentHeadings(md, "docs/guide.md")).toEqual([[1, 1], [5, 6]]);
+    expect(documentHeadings(["= Book", "", "== Chapter", "", "Example", "====", "x", "===="], "a.adoc")).toEqual([[1, 1], [3, 3]]);
+    expect(documentHeadings(["Title", "=====", "", "Section", "-------", "", "text", "", "~~~~"], "a.rst")).toEqual([[1, 2], [4, 5]]);
+    expect(documentHeadings(["# Not a title", "Line", "===="], "notes.txt")).toEqual([]);
   });
 
   it("does not repeat a document the PR adds: the diff already holds all of it", async () => {

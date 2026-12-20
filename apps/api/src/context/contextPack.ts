@@ -171,24 +171,46 @@ const INSTRUCTIONS_SECTION_SHARE = 0.4;
 
 /** Prose documents whose edits are shown with the rest of the document (see "Changed documents"). */
 const DOC_FILE = /\.(?:md|mdx|markdown|rst|adoc|txt)$/i;
-/** Markdown ATX (`## Title`) and AsciiDoc (`== Title`) section titles. */
-const DOC_PREFIX_HEADING = /^\s{0,3}(?:#{1,6}|={1,6})\s+\S/;
-/** A setext (Markdown) or reStructuredText title underline: one punctuation character repeated. */
-const DOC_UNDERLINE = /^([=\-~^"'`#*+])\1{2,}\s*$/;
+/** Markdown ATX titles (`## Title`). */
+const MD_PREFIX_HEADING = /^\s{0,3}#{1,6}\s+\S/;
+/** Markdown setext underlines (`===` / `---` under a paragraph line). */
+const MD_UNDERLINE = /^\s{0,3}(?:=+|-{2,})\s*$/;
+/** Markdown code fences: nothing inside one is a title. */
+const MD_FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+/** AsciiDoc titles (`== Title`). Its `====` lines delimit blocks, so underlines are not titles there. */
+const ADOC_PREFIX_HEADING = /^={1,6}\s+\S/;
+/** reStructuredText title underlines: one punctuation character repeated. */
+const RST_UNDERLINE = /^([=\-~^"'`#*+:.])\1{2,}\s*$/;
 
 /**
- * Head lines (1-based) of a document's section titles, as `[title, underline]` ranges: prefixed titles in Markdown
- * and AsciiDoc, underlined titles in Markdown (setext) and reStructuredText. Plain text has none.
+ * Head lines (1-based) of a document's section titles, as `[title, underline]` ranges, by format: Markdown ATX and
+ * setext titles outside code fences, AsciiDoc `=` titles, reStructuredText underlined titles. Plain text has none.
  */
-export function documentHeadings(lines: readonly string[]): Array<[number, number]> {
+export function documentHeadings(lines: readonly string[], path: string): Array<[number, number]> {
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
   const out: Array<[number, number]> = [];
-  lines.forEach((line, k) => {
-    if (DOC_PREFIX_HEADING.test(line)) out.push([k + 1, k + 1]);
-    else if (k > 0 && DOC_UNDERLINE.test(line.trim()) && (lines[k - 1] ?? "").trim() !== "" && !DOC_UNDERLINE.test((lines[k - 1] ?? "").trim())) {
-      // An underline under a non-empty line titles it; a lone rule (`---` after a blank line) does not.
-      out.push([k, k + 1]);
-    }
-  });
+  const underlined = (k: number, rule: RegExp) => {
+    const above = (lines[k - 1] ?? "").trim();
+    // An underline titles the non-empty line above it; a lone rule (after a blank line or another rule) does not.
+    return k > 0 && rule.test(lines[k] ?? "") && above !== "" && !rule.test(above);
+  };
+  if (ext === "adoc") {
+    lines.forEach((line, k) => ADOC_PREFIX_HEADING.test(line) && out.push([k + 1, k + 1]));
+  } else if (ext === "rst") {
+    lines.forEach((_, k) => underlined(k, RST_UNDERLINE) && out.push([k, k + 1]));
+  } else if (ext !== "txt") {
+    let fence: string | null = null;
+    lines.forEach((line, k) => {
+      const marker = MD_FENCE.exec(line)?.[1];
+      if (marker !== undefined && (fence === null || (marker[0] === fence[0] && marker.length >= fence.length))) {
+        fence = fence === null ? marker : null;
+        return;
+      }
+      if (fence !== null) return;
+      if (MD_PREFIX_HEADING.test(line)) out.push([k + 1, k + 1]);
+      else if (underlined(k, MD_UNDERLINE) && !MD_FENCE.test(lines[k - 1] ?? "")) out.push([k, k + 1]);
+    });
+  }
   return out;
 }
 
@@ -554,7 +576,7 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
     const lines = file.lines;
     const end = lines.length;
     if (end === 0 || end > MAX_DOC_LINES) continue;
-    const headings = documentHeadings(lines);
+    const headings = documentHeadings(lines, file.path);
     const heading = `### document \`${file.path}\` (${end} lines; changed lines ${compactLines(file.changed)})`;
     const full: Variant = { heading, lang: documentLang(file.path), fenced: true, excerpt: false, rows: numberedRows(lines, 1, end) };
     const around = (pad: number): Array<[number, number]> => [...headings, ...file.changed.map((l) => [l - pad, l + pad] as [number, number])];
