@@ -89,8 +89,10 @@ export interface VerifyMaterial {
 
 /** A recheck: the earlier round's finding and the line of this round that replaced the one it pointed at. */
 export interface RecheckTarget {
-  /** Head line of the previous round the finding was posted on. */
+  /** Head line of the previous round the finding was posted on (the start of its range). */
   originalLine: number;
+  /** End of the posted range, when the finding covered more than one line. */
+  originalEndLine?: number;
   /** The replacing line at this head. */
   line: number;
   content: string;
@@ -122,6 +124,22 @@ export function replacementLine(file: DiffFile, oldLine: number) {
     if (removed.length !== added.length) return null;
     const replacement = added[removed.indexOf(lines[at]!)];
     return replacement?.newLine && replacement.content.trim() ? { line: replacement.newLine, content: replacement.content } : null;
+  }
+  return null;
+}
+
+/** Longest reported range (in lines) a recheck pairs with a replacement; wider claims stay open. */
+export const RECHECK_MAX_RANGE_LINES = 12;
+
+/**
+ * The first line of the reported range `[line, endLine]` that this diff replaced one for one (as `replacementLine`
+ * pairs it). A finding over a few lines (a paragraph, a short block) is fixed as often by rewriting any of them.
+ */
+export function replacementInRange(file: DiffFile, line: number, endLine = line) {
+  if (endLine < line || endLine - line >= RECHECK_MAX_RANGE_LINES) return null;
+  for (let at = line; at <= endLine; at++) {
+    const replacement = replacementLine(file, at);
+    if (replacement) return replacement;
   }
   return null;
 }
@@ -409,7 +427,7 @@ export function buildRecheckUserMessage(pr: PullRequestFacts, item: VerifyItem &
     header(pr).join("\n"),
     [
       "<reported_finding>",
-      `Posted on: ${d.path}:${r.originalLine} (earlier revision)`,
+      `Posted on: ${d.path}:${r.originalLine}${r.originalEndLine !== undefined && r.originalEndLine > r.originalLine ? `-${r.originalEndLine}` : ""} (earlier revision)`,
       `Severity: ${d.severity} · category: ${d.category}`,
       `Title: ${d.title}`,
       `Failure reported:\n${d.body.trim()}`,
