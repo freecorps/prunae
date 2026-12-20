@@ -14,6 +14,7 @@ export const SKIP_REASONS = [
   "snapshot",
   "generated",
   "vendored",
+  "bulk_data",
   "deleted",
 ] as const;
 export type SkipReason = (typeof SKIP_REASONS)[number];
@@ -95,6 +96,17 @@ export const DEFAULT_FILTER_RULES: readonly Rule[] = [
   },
   { reason: "vendored", patterns: ["vendor", "node_modules"] },
 ];
+
+/** Data formats a model reads line by line at great cost and little benefit once a change is bulk. */
+const DATA_FILE_PATTERNS = ["*.json", "*.jsonl", "*.ndjson", "*.csv", "*.tsv", "*.xml", "*.xsd", "*.wsdl", "*.svg"];
+
+/**
+ * A data file with more changed lines than this is skipped as `bulk_data`: regenerated schema bundles, captured
+ * fixtures and exports. One 1.3 MB schema bundle made a single review cost six times the median; nothing in such a
+ * diff is reviewable line by line. Smaller data changes (a fixture edit, a manifest entry) are still reviewed, and
+ * `include` globs keep any file.
+ */
+export const BULK_DATA_MAX_CHANGED_LINES = 2_000;
 
 /** The path a file is known by in the PR: the new path, or the old one when the PR deletes it. */
 export function diffFilePath(file: DiffFile): string {
@@ -201,6 +213,9 @@ export function classifyDiffFile(file: DiffFile, options: FilterOptions = {}, ch
       const hit = firstMatch(rule.patterns, path);
       if (hit !== undefined) return skip(file, rule.reason, hit);
     }
+    const data = firstMatch(DATA_FILE_PATTERNS, path);
+    const changed = file.additions + file.deletions;
+    if (data !== undefined && changed > BULK_DATA_MAX_CHANGED_LINES) return skip(file, "bulk_data", `${data}, ${changed} changed lines`);
   }
 
   if (options.skipDeleted === true && file.status === "deleted") return skip(file, "deleted");

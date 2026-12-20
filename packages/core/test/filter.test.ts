@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyDiffFile, compileGlob, diffFilePath, filterDiffFiles, matchGlob, parseUnifiedDiff } from "../src/index.ts";
+import { BULK_DATA_MAX_CHANGED_LINES, classifyDiffFile, compileGlob, diffFilePath, filterDiffFiles, matchGlob, parseUnifiedDiff } from "../src/index.ts";
 import type { DiffFile } from "../src/index.ts";
 import { addedLinesFile } from "./helpers.ts";
 
@@ -97,6 +97,19 @@ describe("filterDiffFiles", () => {
     expect(reasonFor("node_modules/react/index.js")).toBe("vendored");
     expect(reasonFor("src/distance.ts")).toBeNull();
     expect(reasonFor("src/minify.js")).toBeNull();
+  });
+
+  it("skips data files only when the change is bulk", () => {
+    const bulk = (path: string, extra = 1) => addedLinesFile(path, 1, BULK_DATA_MAX_CHANGED_LINES + extra);
+    expect(classifyDiffFile(bulk("packages/fiscal/src/schemas.json"))).toMatchObject({ reason: "bulk_data" });
+    expect(classifyDiffFile(bulk("tests/fixtures/oracle/expectations.json"))?.detail).toContain("changed lines");
+    expect(classifyDiffFile(bulk("data/export.csv"))?.reason).toBe("bulk_data");
+    expect(classifyDiffFile(bulk("schemas/nfe.xsd"))?.reason).toBe("bulk_data");
+    expect(classifyDiffFile(bulk("packages/fiscal/src/schemas.json", 0))).toBeNull();
+    expect(classifyDiffFile(bulk("src/big-module.ts"))).toBeNull();
+    expect(reasonFor("package.json")).toBeNull();
+    expect(classifyDiffFile(bulk("packages/fiscal/src/schemas.json"), { include: ["**/schemas.json"] })).toBeNull();
+    expect(classifyDiffFile(bulk("packages/fiscal/src/schemas.json"), { useDefaultRules: false })).toBeNull();
   });
 
   it("skips binary files flagged by the parser or recognised by extension", () => {

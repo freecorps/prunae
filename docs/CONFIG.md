@@ -95,7 +95,7 @@ Costs & Models (or on the repository) only.
 | `generation.samples` | integer 1–3 | `1` | Runs of each concern pass; extra runs see the part's files and hunks in another order, and their drafts are combined before verification. Multiplies generation calls; under `auto` the samples share the pull-request pass budget, so large pull requests drop them first. Cost key. |
 | `generation.intent_pass` | boolean | `true` | One extra pass per part that checks the code against the PR title and description. Only this pass sees the description; it runs only when the PR has one. |
 | `generation.fix_regression_pass` | boolean | `true` | On an incremental round, one extra pass per part that gets the earlier rounds' findings and their replies and asks whether the new commits fixed them fully or broke something else. |
-| `paths.ignore` | list of globs | `[]` | Extra exclusions on top of the built-in lockfile, generated, vendored, minified and binary rules. Adds up across layers. Excluded files are counted in the summary and listed in the trace. |
+| `paths.ignore` | list of globs | `[]` | Extra exclusions on top of the built-in lockfile, generated, vendored, minified and binary rules, and bulk data (a JSON/CSV/XML-like file with more than 2,000 changed lines; list it in `paths.include` to review it anyway). Adds up across layers. Excluded files are counted in the summary and listed in the trace. |
 | `incremental` | boolean | `true` | On a push after a completed review, review only the commits since the last reviewed head. `false` reviews the full PR diff every time. |
 | `instructions` | text, up to 4000 characters | empty | Free text added to the repository instructions (`AGENTS.md`, `REVIEW.md`) of every part and side pass. Adds up across layers. |
 
