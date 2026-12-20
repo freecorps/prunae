@@ -3,7 +3,7 @@ import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
-import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT, hunkExcerpt, replacementLine } from "../src/review/critique.ts";
+import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT, hunkExcerpt, RECHECK_MAX_RANGE_LINES, replacementInRange, replacementLine } from "../src/review/critique.ts";
 import { matchCommentIds, planPublication } from "../src/review/publish.ts";
 import { PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
@@ -894,6 +894,11 @@ describe("critique and publication building blocks", () => {
     expect(replacementLine(file, 2)).toBeNull();
     expect(replacementLine(file, 4)).toEqual({ line: 4, content: "  f" });
     expect(replacementLine(file, 6)).toBeNull();
+    expect(replacementInRange(file, 2, 4)).toEqual({ line: 3, content: "e", originalLine: 3 });
+    expect(replacementInRange(file, 1, 3)).toEqual({ line: 1, content: "b", originalLine: 1 });
+    expect(replacementInRange(file, 5, 6)).toBeNull();
+    expect(replacementInRange(file, 1, 1 + RECHECK_MAX_RANGE_LINES)).toBeNull();
+    expect(replacementInRange(file, 4, 2)).toBeNull();
   });
 
   it("excerpts the diff around a finding, keeping the lines it replaced", () => {

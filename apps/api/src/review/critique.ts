@@ -126,6 +126,22 @@ export function replacementLine(file: DiffFile, oldLine: number) {
   return null;
 }
 
+/** Longest reported range (in lines) a recheck pairs with a replacement; wider claims stay open. */
+export const RECHECK_MAX_RANGE_LINES = 12;
+
+/**
+ * The first line of the reported range `[line, endLine]` that this diff replaced one for one (as `replacementLine`
+ * pairs it). A finding over a few lines (a paragraph, a short block) is fixed as often by rewriting any of them.
+ */
+export function replacementInRange(file: DiffFile, line: number, endLine = line) {
+  if (endLine < line || endLine - line >= RECHECK_MAX_RANGE_LINES) return null;
+  for (let at = line; at <= endLine; at++) {
+    const replacement = replacementLine(file, at);
+    if (replacement) return { ...replacement, originalLine: at };
+  }
+  return null;
+}
+
 /** Whether head line `line` of `path` is an added line of the diff. */
 export function isAddedLine(files: ReadonlyMap<string, DiffFile>, path: string, line: number): boolean {
   const file = files.get(normalizeFindingPath(path));
