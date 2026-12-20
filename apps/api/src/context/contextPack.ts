@@ -177,6 +177,8 @@ const MD_PREFIX_HEADING = /^\s{0,3}#{1,6}\s+\S/;
 const MD_UNDERLINE = /^\s{0,3}(?:=+|-{2,})\s*$/;
 /** Markdown code fences: nothing inside one is a title. */
 const MD_FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+/** A closing fence carries no info string (CommonMark). */
+const MD_FENCE_CLOSE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
 /** AsciiDoc titles (`== Title`). Its `====` lines delimit blocks, so underlines are not titles there. */
 const ADOC_PREFIX_HEADING = /^={1,6}\s+\S/;
 /** reStructuredText title underlines: one punctuation character repeated. */
@@ -201,7 +203,7 @@ export function documentHeadings(lines: readonly string[], path: string): Array<
   } else if (ext !== "txt") {
     let fence: string | null = null;
     lines.forEach((line, k) => {
-      const marker = MD_FENCE.exec(line)?.[1];
+      const marker = (fence === null ? MD_FENCE : MD_FENCE_CLOSE).exec(line)?.[1];
       if (marker !== undefined && (fence === null || (marker[0] === fence[0] && marker.length >= fence.length))) {
         fence = fence === null ? marker : null;
         return;

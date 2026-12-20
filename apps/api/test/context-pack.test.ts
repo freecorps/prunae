@@ -440,6 +440,8 @@ describe("buildContextPack", () => {
       "```ts", "# not a title", "const a = 1;", "```", "", "Prose before a rule", "***", "~~~", "x", "~~~", "",
     ];
     expect(documentHeadings(md, "docs/guide.md")).toEqual([[1, 1], [5, 6]]);
+    // A fence line with an info string does not close an open block.
+    expect(documentHeadings(["```", "```js", "# code", "```", "# Real"], "a.md")).toEqual([[5, 5]]);
     expect(documentHeadings(["= Book", "", "== Chapter", "", "Example", "====", "x", "===="], "a.adoc")).toEqual([[1, 1], [3, 3]]);
     expect(documentHeadings(["Title", "=====", "", "Section", "-------", "", "text", "", "~~~~"], "a.rst")).toEqual([[1, 2], [4, 5]]);
     expect(documentHeadings(["# Not a title", "Line", "===="], "notes.txt")).toEqual([]);
