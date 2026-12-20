@@ -920,6 +920,12 @@ describe("critique and publication building blocks", () => {
     expect(open).toMatchObject({ verdict: { verdict: "request_changes", carried: 2 }, checkRun: { conclusion: "failure" } });
     expect(open.body).toContain("Earlier finding t1");
     expect(open.body).toContain("Earlier finding h1");
+
+    // A draft repeating a summary-only note is posted again as fresh, not dropped as a repeat.
+    const draft = { ...prior("d1", "medium", false, 6), title: "Earlier finding n2", category: "correctness" };
+    const again = planPublication({ ...base, findings: [draft], priorOpen: [prior("n2", "medium", false, 6)] });
+    expect(again.counts).toMatchObject({ posted: 1, repeats: 0, carried: 0 });
+    expect(again.verdict).toMatchObject({ verdict: "comment", total: 1 });
   });
 
   it("plans a clean review as an approval and pairs comment ids per path", () => {
