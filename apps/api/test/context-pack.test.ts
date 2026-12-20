@@ -7,6 +7,7 @@ import {
   CONTEXT_SECTION_KINDS,
   SnapshotCache,
   buildContextPack,
+  documentHeadings,
   instructionDirectories,
   loadInstructionFiles,
   renderContextPack,
@@ -431,6 +432,15 @@ describe("buildContextPack", () => {
       }
     }
     expect(sawChangedOnly).toBe(true);
+  });
+
+  it("finds section titles in Markdown, setext, AsciiDoc and reStructuredText", () => {
+    const doc = [
+      "# Guide", "", "Intro text.", "", "Setext title", "============", "", "Body.", "", "---", "", "== AsciiDoc section",
+      "", "RST section", "-----------", "", "Plain ~~~ in prose.", "",
+    ];
+    expect(documentHeadings(doc)).toEqual([[1, 1], [5, 6], [12, 12], [14, 15]]);
+    expect(documentHeadings(["Just text.", "More text."])).toEqual([]);
   });
 
   it("does not repeat a document the PR adds: the diff already holds all of it", async () => {

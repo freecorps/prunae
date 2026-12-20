@@ -171,7 +171,32 @@ const INSTRUCTIONS_SECTION_SHARE = 0.4;
 
 /** Prose documents whose edits are shown with the rest of the document (see "Changed documents"). */
 const DOC_FILE = /\.(?:md|mdx|markdown|rst|adoc|txt)$/i;
-const DOC_HEADING_LINE = /^\s{0,3}#{1,6}\s/;
+/** Markdown ATX (`## Title`) and AsciiDoc (`== Title`) section titles. */
+const DOC_PREFIX_HEADING = /^\s{0,3}(?:#{1,6}|={1,6})\s+\S/;
+/** A setext (Markdown) or reStructuredText title underline: one punctuation character repeated. */
+const DOC_UNDERLINE = /^([=\-~^"'`#*+])\1{2,}\s*$/;
+
+/**
+ * Head lines (1-based) of a document's section titles, as `[title, underline]` ranges: prefixed titles in Markdown
+ * and AsciiDoc, underlined titles in Markdown (setext) and reStructuredText. Plain text has none.
+ */
+export function documentHeadings(lines: readonly string[]): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  lines.forEach((line, k) => {
+    if (DOC_PREFIX_HEADING.test(line)) out.push([k + 1, k + 1]);
+    else if (k > 0 && DOC_UNDERLINE.test(line.trim()) && (lines[k - 1] ?? "").trim() !== "" && !DOC_UNDERLINE.test((lines[k - 1] ?? "").trim())) {
+      // An underline under a non-empty line titles it; a lone rule (`---` after a blank line) does not.
+      out.push([k, k + 1]);
+    }
+  });
+  return out;
+}
+
+/** Fence language of a document, by extension. */
+function documentLang(path: string): string {
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  return ext === "rst" ? "rst" : ext === "adoc" ? "asciidoc" : ext === "txt" ? "text" : "markdown";
+}
 /** Longer documents are left to lookups: the outline alone would crowd out code context. */
 const MAX_DOC_LINES = 2_000;
 
@@ -529,12 +554,9 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
     const lines = file.lines;
     const end = lines.length;
     if (end === 0 || end > MAX_DOC_LINES) continue;
-    const headings: Array<[number, number]> = [];
-    lines.forEach((line, k) => {
-      if (DOC_HEADING_LINE.test(line)) headings.push([k + 1, k + 1]);
-    });
+    const headings = documentHeadings(lines);
     const heading = `### document \`${file.path}\` (${end} lines; changed lines ${compactLines(file.changed)})`;
-    const full: Variant = { heading, lang: "markdown", fenced: true, excerpt: false, rows: numberedRows(lines, 1, end) };
+    const full: Variant = { heading, lang: documentLang(file.path), fenced: true, excerpt: false, rows: numberedRows(lines, 1, end) };
     const around = (pad: number): Array<[number, number]> => [...headings, ...file.changed.map((l) => [l - pad, l + pad] as [number, number])];
     candidates.push({
       section: "enclosing",
