@@ -205,6 +205,10 @@ export default defineSchema({
       headroomSlots: v.number(),
       costScale: v.number(),
       enabled: v.boolean(),
+      // Endpoint to use while this one's plan quota is spent (same model ids); a chain, never a cycle.
+      fallbackEndpointId: v.optional(v.id("llmEndpoints")),
+      // Set when the provider reported the plan's quota as spent; calls skip to the fallback until then.
+      exhaustedUntil: v.optional(v.number()),
       updatedAt: v.number(),
     }).index("by_name", ["name"]),
 

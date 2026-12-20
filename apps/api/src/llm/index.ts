@@ -6,3 +6,4 @@ export * from "./client.ts";
 export * from "./textToolCalls.ts";
 export * from "./structured.ts";
 export * from "./jsonRepair.ts";
+export * from "./failover.ts";

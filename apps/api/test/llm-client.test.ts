@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildLlmHttpRequest,
   classifyHttpError,
+  classifyStreamError,
   createLlmClient,
   creditMultiplier,
   hasDsmlMarkup,

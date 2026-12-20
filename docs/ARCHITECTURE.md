@@ -243,6 +243,15 @@ Every outbound LLM call enters `components.llmPool` (`@freecorps/ember-workpool`
   - Priority `1`: Background indexing, walkthroughs, rule extraction, backtests.
 - **Refusal handling:** `400 tier_limit_exceeded` or `429` releases the slot immediately, applies adaptive backoff, and
   retries without counting as a schema/format failure.
+- **Spent plan quota and fallback endpoints:** a provider answer that the plan's quota or credits are used up (`402`,
+  `insufficient_quota`, "usage limit", "out of credits"…; the patterns live in `QUOTA_PATTERN` in
+  `apps/api/src/llm/errors.ts`) is a `quota_exhausted` error. It is never waited out like a concurrency refusal. The
+  endpoint is marked `exhaustedUntil` the provider's reset (30 minutes when none is given), and when the endpoint names
+  a **fallback endpoint** (Costs → Endpoints → edit) the same request goes there at once, with the same model id and
+  the fallback's own key. While the mark holds, new reviews and chat calls start on the first usable endpoint of the
+  fallback chain; when it expires they return to the original. The Endpoints table shows the mark, and "Use it now"
+  clears it early. Without a usable fallback the quota error fails the call as before. Disabled endpoints in the chain
+  are skipped.
 - **Reasoning policy:** Mechanical stages (walkthrough, file summary, rule extraction, classification) send
   `reasoning_effort: "none"` (or the provider's non-thinking flag) so tokens are spent on actual bug judgement.
 

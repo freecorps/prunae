@@ -49,6 +49,8 @@ export function endpointFromInput(id: string, input: EndpointInput, now: number,
     headroomSlots: input.headroomSlots,
     costScale: previous?.costScale ?? 1,
     enabled: input.enabled,
+    ...(input.fallbackEndpointId !== undefined ? { fallbackEndpointId: input.fallbackEndpointId } : {}),
+    ...(previous?.exhaustedUntil !== undefined ? { exhaustedUntil: previous.exhaustedUntil } : {}),
     updatedAt: now,
     lanes: laneCapacity(input.maxConcurrency, input.headroomSlots),
   };

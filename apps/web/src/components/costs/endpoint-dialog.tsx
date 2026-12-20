@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { PILL_SPRING } from "@/lib/motion";
 import {
@@ -34,6 +35,7 @@ import {
 import { cn } from "@/lib/utils";
 
 const MAX_CONCURRENCY = 1000;
+const NO_FALLBACK = "none";
 
 interface Draft {
   provider: ProviderId;
@@ -46,6 +48,8 @@ interface Draft {
   maxConcurrency: string;
   headroomSlots: string;
   enabled: boolean;
+  /** Endpoint id, or "" for none. */
+  fallbackEndpointId: string;
 }
 
 type Field = "name" | "baseUrl" | "secretRef" | "maxConcurrency" | "headroomSlots" | "planStartedAt";
@@ -73,6 +77,7 @@ function initialDraft(endpoint: EndpointRow | undefined): Draft {
       maxConcurrency: String(endpoint.maxConcurrency),
       headroomSlots: String(endpoint.headroomSlots),
       enabled: endpoint.enabled,
+      fallbackEndpointId: endpoint.fallbackEndpointId ?? "",
     };
   }
   const plan = OPENDESIGN_PLANS[0];
@@ -86,6 +91,7 @@ function initialDraft(endpoint: EndpointRow | undefined): Draft {
     maxConcurrency: String(plan?.concurrency ?? 10),
     headroomSlots: String(defaultHeadroomSlots(plan?.concurrency ?? 10)),
     enabled: true,
+    fallbackEndpointId: "",
   };
 }
 
@@ -133,6 +139,7 @@ function validateDraft(draft: Draft, editing: boolean, now: number): { errors: E
       maxConcurrency: max,
       headroomSlots: headroom,
       enabled: draft.enabled,
+      ...(draft.fallbackEndpointId !== "" ? { fallbackEndpointId: draft.fallbackEndpointId } : {}),
     },
   };
 }
@@ -142,11 +149,13 @@ export interface EndpointDialogProps {
   onOpenChange: (open: boolean) => void;
   /** The endpoint being edited; absent to add one. */
   endpoint?: EndpointRow;
+  /** Every configured endpoint, for the fallback choice (the edited one is left out). */
+  endpoints?: readonly EndpointRow[];
   onSubmit: (input: EndpointInput) => Promise<MutationOutcome>;
 }
 
 /** Add or edit an LLM endpoint. Mount it with a `key` per endpoint so each opening starts from fresh state. */
-export function EndpointDialog({ open, onOpenChange, endpoint, onSubmit }: EndpointDialogProps) {
+export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], onSubmit }: EndpointDialogProps) {
   const id = useId();
   const editing = endpoint !== undefined;
   const [draft, setDraft] = useState<Draft>(() => initialDraft(endpoint));
@@ -217,6 +226,7 @@ export function EndpointDialog({ open, onOpenChange, endpoint, onSubmit }: Endpo
   const cap = Number(draft.maxConcurrency);
   const headroom = Number(draft.headroomSlots);
   const lanesValid = Number.isInteger(cap) && Number.isInteger(headroom) && headroom >= 0 && headroom < cap;
+  const fallbackChoices = endpoints.filter((e) => e.id !== endpoint?.id);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -416,6 +426,36 @@ export function EndpointDialog({ open, onOpenChange, endpoint, onSubmit }: Endpo
                 "Set a cap and headroom to see how slots split."
               )}
             </p>
+
+            <FormField
+              id={`${id}-fallback`}
+              label="Fallback endpoint"
+              hint="Used while this endpoint's plan quota is spent (same model ids). Prunae switches back when it resets."
+            >
+              <Select
+                value={draft.fallbackEndpointId === "" ? NO_FALLBACK : draft.fallbackEndpointId}
+                onValueChange={(value) => update({ fallbackEndpointId: value === NO_FALLBACK ? "" : value })}
+              >
+                <SelectTrigger
+                  id={`${id}-fallback`}
+                  size="sm"
+                  className="h-9 w-full text-[12.5px]"
+                  aria-label="Fallback endpoint"
+                >
+                  <SelectValue placeholder="None" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_FALLBACK} className="text-[12.5px] text-muted-foreground">
+                    None
+                  </SelectItem>
+                  {fallbackChoices.map((e) => (
+                    <SelectItem key={e.id} value={e.id} className="text-[12.5px]" disabled={!e.enabled}>
+                      {e.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </FormField>
           </div>
 
           <DialogFooter className="border-t border-border px-5 py-3">

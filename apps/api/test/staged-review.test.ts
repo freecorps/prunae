@@ -380,6 +380,8 @@ interface Setup {
   endpoint?: { maxConcurrency?: number; headroomSlots?: number };
   /** Wraps the fake provider (to observe or answer calls the script does not classify). */
   wrapLlm?: (fetch: FetchLike) => FetchLike;
+  /** Also create a `spare-llm` endpoint at `${LLM_HOST}/spare` and make it the review endpoint's fallback. */
+  fallback?: boolean;
 }
 
 async function startReview(setup: Setup) {
@@ -397,10 +399,21 @@ async function startReview(setup: Setup) {
     { githubRepoId: 4242, owner: "acme", name: "app", defaultBranch: "main", enabled: true, autoReview: true },
     setup.shard,
   );
+  const spareId = setup.fallback
+    ? await ok("mutation", "endpoints:create", { name: "spare-llm", provider: "opendesign", baseUrl: `${LLM_HOST}/spare`, secretRef: "", maxConcurrency: 8 }, setup.shard)
+    : undefined;
   const endpointId = await ok(
     "mutation",
     "endpoints:create",
-    { name: "review-llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 8, ...setup.endpoint },
+    {
+      name: "review-llm",
+      provider: "opendesign",
+      baseUrl: LLM_HOST,
+      secretRef: "",
+      maxConcurrency: 8,
+      ...setup.endpoint,
+      ...(spareId !== undefined ? { fallbackEndpointId: spareId } : {}),
+    },
     setup.shard,
   );
   await run(
@@ -820,6 +833,37 @@ describe("staged review workflow", () => {
     expect(llm.calls.map((c) => c.kind)).toEqual(["turn1", "degraded"]);
     const usage = await ok("query", "usage:byReview", { reviewId }, shard);
     expect(Object.fromEntries(usage.stages.map((s: any) => [s.stage, s.calls]))).toEqual({ review_part: 1, review_part_degraded: 1 });
+  });
+
+  it("moves to the fallback endpoint when the review endpoint's plan quota is spent, and marks it spent", async () => {
+    const shard = "org:staged-quota";
+    const urls: string[] = [];
+    const { reviewId, endpointId } = await startReview({
+      shard,
+      diff: INVOICE_DIFF,
+      timeBudgetSeconds: 60,
+      runtime: { budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 2 } },
+      fallback: true,
+      script: (call) => {
+        if (call.kind === "critique") return gradeAll(call);
+        if (call.kind === "turn1") return submit([billingFinding]);
+        throw new Error(`unexpected ${call.kind}`);
+      },
+      wrapLlm: (inner) => async (input, init) => {
+        urls.push(String(input));
+        if (String(input).startsWith(`${LLM_HOST}/spare/`)) return inner(`${LLM_HOST}/chat/completions`, init);
+        return new Response(JSON.stringify({ error: { type: "insufficient_quota", message: "5-hour usage limit reached" } }), {
+          status: 429,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    const { review } = await waitForReview(shard, reviewId);
+    expect(review).toMatchObject({ status: "completed", findingsPosted: 1 });
+    // One refused call on the spent endpoint; everything after it ran on the fallback.
+    expect(urls.filter((u) => !u.startsWith(`${LLM_HOST}/spare/`))).toHaveLength(1);
+    expect(urls.filter((u) => u.startsWith(`${LLM_HOST}/spare/`)).length).toBeGreaterThanOrEqual(2);
+    expect((await ok("query", "endpoints:get", { endpointId }, shard)).exhaustedUntil).toBeGreaterThan(Date.now());
   });
 
   it("fails the review with a setup error when no LLM endpoint is configured", async () => {

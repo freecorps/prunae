@@ -7,13 +7,16 @@
  *   `maxConcurrency - headroomSlots` slots (see `ember/llm.ts`).
  * - `secretRef` names a Worker env secret (e.g. `OPENDESIGN_API_KEY`). It is never a raw key, never names a Prunae /
  *   Ember / GitHub internal secret, and is never returned by public queries: they expose a masked hint only.
+ * - `fallbackEndpointId` names the endpoint to use while this one's plan quota is spent (`exhaustedUntil`, set by
+ *   `markExhausted` when a call reports `quota_exhausted`). The links form a chain, never a cycle.
  */
 import { EmberError, v } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, fromAuth, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { action, fromAuth, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { getPreset, planConcurrency, resolveBaseUrl, type ProviderId } from "../src/llm/presets.ts";
 import { isLlmError } from "../src/llm/errors.ts";
+import { activeEndpoint, createsCycle } from "../src/llm/failover.ts";
 
 export const vProvider = v.union(
   v.literal("opendesign"),
@@ -96,6 +99,10 @@ export interface PublicLlmEndpoint {
   headroomSlots: number;
   costScale: number;
   enabled: boolean;
+  /** Endpoint used while this one's quota is spent. */
+  fallbackEndpointId?: Id<"llmEndpoints">;
+  /** The provider reported the plan's quota as spent; calls go to the fallback until this time. */
+  exhaustedUntil?: number;
   updatedAt: number;
   /** Slots each priority lane may occupy. */
   lanes: { chat: number; review: number; background: number };
@@ -120,6 +127,8 @@ export function toPublicEndpoint(doc: Doc<"llmEndpoints">): PublicLlmEndpoint {
     headroomSlots: doc.headroomSlots,
     costScale: doc.costScale,
     enabled: doc.enabled,
+    ...(doc.fallbackEndpointId !== undefined ? { fallbackEndpointId: doc.fallbackEndpointId } : {}),
+    ...(doc.exhaustedUntil !== undefined ? { exhaustedUntil: doc.exhaustedUntil } : {}),
     updatedAt: doc.updatedAt,
     lanes: laneCapacity(doc),
   };
@@ -180,6 +189,15 @@ function checkCostScale(costScale: number): number {
   return costScale;
 }
 
+/** A fallback must exist, differ from the endpoint, and not lead back to it. */
+function checkFallback(ctx: MutationCtx, self: Id<"llmEndpoints"> | undefined, fallbackId: Id<"llmEndpoints">): Id<"llmEndpoints"> {
+  if (!ctx.db.get(fallbackId)) invalid("fallbackEndpointId must name an existing endpoint");
+  if (self !== undefined && createsCycle(self, fallbackId, ctx.db.query("llmEndpoints").collect())) {
+    invalid("fallbackEndpointId may not point at the endpoint itself or at one that falls back to it");
+  }
+  return fallbackId;
+}
+
 function checkName(ctx: MutationCtx, name: string, self?: Id<"llmEndpoints">): string {
   const trimmed = name.trim();
   if (trimmed === "" || trimmed.length > 80) invalid("name must be 1-80 characters");
@@ -216,6 +234,19 @@ export const getInternal = internalQuery({
   handler: (ctx, { endpointId }) => ctx.db.get(endpointId),
 });
 
+/**
+ * The endpoint a call configured for `endpointId` should use at `now`: it, or while its plan quota is spent the first
+ * usable endpoint of its fallback chain (see `src/llm/failover.ts`). `null` when the endpoint does not exist.
+ */
+export const activeFor = internalQuery({
+  args: { endpointId: v.id("llmEndpoints"), now: v.number() },
+  handler: (ctx, { endpointId, now }) => {
+    const start = ctx.db.get(endpointId);
+    if (!start) return null;
+    return activeEndpoint(start, ctx.db.query("llmEndpoints").collect(), now);
+  },
+});
+
 export const create = mutation({
   shard: { org: fromAuth("org") },
   args: {
@@ -229,10 +260,12 @@ export const create = mutation({
     headroomSlots: v.optional(v.number()),
     costScale: v.optional(v.number()),
     enabled: v.optional(v.boolean()),
+    fallbackEndpointId: v.optional(v.id("llmEndpoints")),
   },
   handler: (ctx, args) => {
     ctx.auth.require();
     const name = checkName(ctx, args.name);
+    const fallbackEndpointId = args.fallbackEndpointId !== undefined ? checkFallback(ctx, undefined, args.fallbackEndpointId) : undefined;
     assertSecretRef(args.secretRef);
     const planId = normalizePlan(args.provider, args.planId);
     const maxConcurrency = checkConcurrency(
@@ -252,6 +285,7 @@ export const create = mutation({
       headroomSlots,
       costScale: checkCostScale(args.costScale ?? 1),
       enabled: args.enabled ?? true,
+      ...(fallbackEndpointId !== undefined ? { fallbackEndpointId } : {}),
       updatedAt: ctx.now,
     });
   },
@@ -276,6 +310,8 @@ export const update = mutation({
     headroomSlots: v.optional(v.number()),
     costScale: v.optional(v.number()),
     enabled: v.optional(v.boolean()),
+    /** `null` clears it. */
+    fallbackEndpointId: v.optional(v.nullable(v.id("llmEndpoints"))),
   },
   handler: (ctx, args) => {
     ctx.auth.require();
@@ -310,6 +346,12 @@ export const update = mutation({
         : doc.baseUrl;
     const planStartedAt =
       args.planStartedAt === null ? undefined : (args.planStartedAt ?? doc.planStartedAt);
+    const fallbackEndpointId =
+      args.fallbackEndpointId === null
+        ? undefined
+        : args.fallbackEndpointId !== undefined
+          ? checkFallback(ctx, doc._id, args.fallbackEndpointId)
+          : doc.fallbackEndpointId;
 
     ctx.db.patch(doc._id, {
       name: args.name !== undefined ? checkName(ctx, args.name, doc._id) : doc.name,
@@ -323,6 +365,7 @@ export const update = mutation({
       headroomSlots,
       costScale: args.costScale !== undefined ? checkCostScale(args.costScale) : doc.costScale,
       ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
+      fallbackEndpointId,
       updatedAt: ctx.now,
     });
     return null;
@@ -343,8 +386,36 @@ export const remove = mutation({
         unlinkedRepositories++;
       }
     }
+    for (const other of ctx.db.query("llmEndpoints").collect()) {
+      if (other.fallbackEndpointId === endpointId) ctx.db.patch(other._id, { fallbackEndpointId: undefined, updatedAt: ctx.now });
+    }
     ctx.db.delete(endpointId);
     return { removed: true, unlinkedRepositories };
+  },
+});
+
+/** Marks an endpoint's plan quota as spent until `until` (never shortens a later mark). */
+export const markExhausted = internalMutation({
+  args: { endpointId: v.id("llmEndpoints"), until: v.number() },
+  handler: (ctx, { endpointId, until }) => {
+    const doc = ctx.db.get(endpointId);
+    if (!doc) return null;
+    if (doc.exhaustedUntil !== undefined && doc.exhaustedUntil >= until) return null;
+    ctx.db.patch(endpointId, { exhaustedUntil: until, updatedAt: ctx.now });
+    return null;
+  },
+});
+
+/** Clears an endpoint's spent-quota mark (the plan was topped up or reset early). */
+export const clearExhausted = mutation({
+  shard: { org: fromAuth("org") },
+  args: { endpointId: v.id("llmEndpoints") },
+  handler: (ctx, { endpointId }) => {
+    ctx.auth.require();
+    const doc = ctx.db.get(endpointId);
+    if (!doc) throw new EmberError("NotFound", "LLM endpoint not found");
+    if (doc.exhaustedUntil !== undefined) ctx.db.patch(endpointId, { exhaustedUntil: undefined, updatedAt: ctx.now });
+    return null;
   },
 });
 

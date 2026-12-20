@@ -110,6 +110,7 @@ function LiveCostsData({ shard, orgKey, children }: { shard: string; orgKey: str
   const create = useMutation(COSTS_REFS.endpointsCreate, { shard });
   const update = useMutation(COSTS_REFS.endpointsUpdate, { shard });
   const remove = useMutation(COSTS_REFS.endpointsRemove, { shard });
+  const clearExhausted = useMutation(COSTS_REFS.endpointsClearExhausted, { shard });
   const saveModelRoles = useMutation(COSTS_REFS.endpointsSetModelRoles, { shard });
   const { reviews } = useReviewsData();
   const [watchers, setWatchers] = useState(0);
@@ -196,6 +197,8 @@ function LiveCostsData({ shard, orgKey, children }: { shard: string; orgKey: str
       setEndpointEnabled: (endpointId, enabled) =>
         outcome(update.safe({ endpointId, enabled }), "The API did not accept the change."),
       removeEndpoint: (endpointId) => outcome(remove.safe({ endpointId }), "The API did not remove the endpoint."),
+      clearExhausted: (endpointId) =>
+        outcome(clearExhausted.safe({ endpointId }), "The API did not accept the change."),
     }),
     [
       endpointsState.status,
@@ -211,6 +214,7 @@ function LiveCostsData({ shard, orgKey, children }: { shard: string; orgKey: str
       create,
       update,
       remove,
+      clearExhausted,
     ],
   );
 
@@ -267,6 +271,7 @@ function UnavailableCostsData({ orgKey, children }: { orgKey: string; children: 
       updateEndpoint: unavailable,
       setEndpointEnabled: unavailable,
       removeEndpoint: unavailable,
+      clearExhausted: unavailable,
     };
   }, [roles, setRole]);
   return <CostsDataContext.Provider value={value}>{children}</CostsDataContext.Provider>;
@@ -319,7 +324,27 @@ function PreviewCostsData({ orgKey, children }: { orgKey: string; children: Reac
         return { ok: true };
       },
       removeEndpoint: async (endpointId) => {
-        setState((s) => ({ ...s, endpoints: s.endpoints.filter((e) => e.id !== endpointId) }));
+        setState((s) => ({
+          ...s,
+          endpoints: s.endpoints
+            .filter((e) => e.id !== endpointId)
+            .map((e) => {
+              if (e.fallbackEndpointId !== endpointId) return e;
+              const { fallbackEndpointId: _gone, ...rest } = e;
+              return rest;
+            }),
+        }));
+        return { ok: true };
+      },
+      clearExhausted: async (endpointId) => {
+        setState((s) => ({
+          ...s,
+          endpoints: s.endpoints.map((e) => {
+            if (e.id !== endpointId) return e;
+            const { exhaustedUntil: _cleared, ...rest } = e;
+            return rest;
+          }),
+        }));
         return { ok: true };
       },
     };

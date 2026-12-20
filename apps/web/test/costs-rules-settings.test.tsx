@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { COST_SETTING_KEYS } from "@freecorps/prunae-core";
 import { describe, expect, it } from "vite-plus/test";
 import { PREVIEW_SESSION } from "../src/lib/session.ts";
@@ -6,11 +6,14 @@ import {
   allowanceGauges,
   formatCredits,
   formatResetIn,
+  toCreateArgs,
+  toUpdateArgs,
   validateBaseUrl,
   validateSecretRef,
   type EndpointRow,
 } from "../src/lib/use-costs-data.ts";
 import { deriveRuleStatus, validatePathGlob } from "../src/lib/use-rules-data.ts";
+import { EndpointsTable } from "../src/components/costs/endpoints-table.tsx";
 import { renderApp, useCleanPage } from "./helpers.tsx";
 
 function openView(view: "costs" | "rules" | "settings") {
@@ -105,6 +108,70 @@ describe("costs & models: endpoint dialog", () => {
     expect(added?.textContent).toContain("18 / 2");
     // A second Plus plan gets its own allowance panel.
     expect(screen.getByRole("region", { name: "OpenDesign Cloud · Plus allowance" })).toBeTruthy();
+  });
+
+  it("offers a fallback endpoint and sends it, or clears it, with the endpoint", async () => {
+    const dialog = await openDialog();
+    expect(within(dialog).getByRole("combobox", { name: "Fallback endpoint" }).textContent).toContain("None");
+    const input = {
+      name: "Go",
+      provider: "opendesign" as const,
+      secretRef: "OPENDESIGN_GO_API_KEY",
+      baseUrl: "https://amr-link.open-design.ai/v1",
+      maxConcurrency: 10,
+      headroomSlots: 1,
+      enabled: true,
+    };
+    expect(toCreateArgs({ ...input, fallbackEndpointId: "ep_pro" })).toMatchObject({ fallbackEndpointId: "ep_pro" });
+    expect(toCreateArgs(input)).not.toHaveProperty("fallbackEndpointId");
+    expect(toUpdateArgs("ep_go", input)).toMatchObject({ fallbackEndpointId: null });
+  });
+
+  it("shows a spent plan quota with its reset time and lets it be cleared", async () => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    const row = (id: string, extra: Partial<EndpointRow> = {}): EndpointRow => ({
+      id,
+      name: id,
+      provider: "opendesign",
+      providerLabel: "OpenDesign Cloud",
+      baseUrl: "https://amr-link.open-design.ai/v1",
+      secretRefHint: "OPEN…_KEY",
+      hasSecretRef: true,
+      maxConcurrency: 10,
+      headroomSlots: 1,
+      costScale: 1,
+      enabled: true,
+      updatedAt: now,
+      lanes: { chat: 10, review: 9, background: 9 },
+      ...extra,
+    });
+    const cleared: string[] = [];
+    render(
+      <EndpointsTable
+        endpoints={[
+          row("pro", { fallbackEndpointId: "go", exhaustedUntil: now + 2 * HOUR }),
+          row("go", { exhaustedUntil: now - MINUTE }),
+        ]}
+        usage={{}}
+        loading={false}
+        emptyLabel="none"
+        now={now}
+        onEdit={() => {}}
+        onToggle={async () => ({ ok: true })}
+        onRemove={async () => ({ ok: true })}
+        onClearExhausted={async (id) => {
+          cleared.push(id);
+          return { ok: true };
+        }}
+      />,
+    );
+    const spent = screen.getAllByTestId("quota-spent");
+    // Only the live mark shows; an expired one is ignored.
+    expect(spent).toHaveLength(1);
+    expect(spent[0]!.textContent).toMatch(/Quota spent until/);
+    expect(screen.getByText(/Falls back to/).textContent).toContain("go");
+    fireEvent.click(within(spent[0]!).getByRole("button", { name: "Use it now" }));
+    await waitFor(() => expect(cleared).toEqual(["pro"]));
   });
 
   it("validates secret references and base URLs the way the API does", () => {
