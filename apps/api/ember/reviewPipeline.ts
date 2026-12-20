@@ -1376,14 +1376,13 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     if (!file || file.status !== "modified") return [];
     const replacement = replacementInRange(file, f.line, f.endLine ?? f.line);
     if (!replacement) return [];
-    // Drafts sit on head lines; the finding was posted on the earlier revision's. Match either place.
-    const start = Math.min(f.line, replacement.line);
-    const end = Math.max(f.endLine ?? f.line, replacement.line);
-    const prior = { id: f._id as string, path: f.path, line: start, ...(end > start ? { endLine: end } : {}), severity: f.severity, category: f.category, confidence: f.confidence, title: f.title };
-    const repeated = drafts.some(d => isRepeatOfPrior({
+    // Drafts sit on head lines; the finding was posted on the earlier revision's. Match either place, each on its own
+    // (their union could span unrelated code when later commits moved lines).
+    const repeatsAt = (line: number, endLine: number) => drafts.some(d => isRepeatOfPrior({
       id: d._id, path: d.path, line: d.line, ...(d.endLine !== undefined ? { endLine: d.endLine } : {}),
       severity: d.severity, category: d.category, confidence: d.confidence, title: d.title,
-    }, prior));
+    }, { id: f._id as string, path: f.path, line, ...(endLine > line ? { endLine } : {}), severity: f.severity, category: f.category, confidence: f.confidence, title: f.title }));
+    const repeated = repeatsAt(f.line, f.endLine ?? f.line) || repeatsAt(replacement.line, replacement.line);
     return repeated ? [] : [{ f, ...replacement }];
   }).slice(0, 3);
   if (!drafts.length && !rechecks.length) return emptyCritique(0);
