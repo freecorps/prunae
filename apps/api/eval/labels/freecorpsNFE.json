@@ -1319,6 +1319,378 @@
           ]
         }
       ]
+    },
+    {
+      "pr": 949,
+      "reviewedSha": "83340fcfa4e12b5f627e68f504d64287984ee258",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/documents/awareness.tsx",
+          "line": 220,
+          "endLine": 222,
+          "description": "Panel hooks are claimed to run after the early return, so hook order would change between renders",
+          "category": "ui-state",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4988741643
+            },
+            {
+              "bot": "mira",
+              "commentId": 4988741646
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 950,
+      "reviewedSha": "ebd86e6606801d926566598ac4ab7ea49ad941eb",
+      "maxDiffKiB": 360,
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "packages/contracts/src/documents.ts",
+          "line": 553,
+          "endLine": 554,
+          "description": "Hand-written NFS-e projection is said to drop length limits that the public schema enforces",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4988818119
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/contracts/src/documents.ts",
+          "line": 526,
+          "endLine": 530,
+          "description": "End-anchored regexes are said to accept a trailing newline that the schema rejects",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4988818124
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/contracts/src/documents.ts",
+          "line": 521,
+          "endLine": 525,
+          "description": "Strict object check is said to accept payloads missing required nullable keys",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4988818125
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/contracts/documents.test.ts",
+          "line": 222,
+          "description": "Projection comparison test is said to lack over-limit strings for schema length bounds",
+          "category": "test-gap",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4988818126
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/contracts/src/documents.ts",
+          "line": 567,
+          "description": "NFS-e key pattern is copied by hand from the schema and can drift from it",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4988818130
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 952,
+      "reviewedSha": "2de55d874119c1f972a7368fd6fae6a32b38cc06",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": ".agents/skills/full-send/SKILL.md",
+          "line": 78,
+          "description": "A later closing rule in the same skill undoes the new keep-open instruction for a bug issue with an alert",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4990380362
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": ".agents/skills/full-send/SKILL.md",
+          "line": 76,
+          "endLine": 78,
+          "description": "Closing comment demands the served SHA even when the merge published nothing",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 6426932475
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 953,
+      "reviewedSha": "b8312f3099c12ee1a65b74329293aeac05cad163",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/operatorSummary.ts",
+          "line": 784,
+          "description": "Custody helper is said to be mutation-only and unsafe to call from an internal query",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4990743598
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/operatorSummary.ts",
+          "line": 775,
+          "description": "Artifact walk is said to spend a needless version read that the operation state already answers",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4990743601
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 954,
+      "reviewedSha": "bca0edf37be6a2a1204860b4c85c7b1afb4eb409",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/console/src/documents/documents-flow.test.tsx",
+          "line": 208,
+          "endLine": 210,
+          "description": "Export and rebuild tests assert on one shared mutation mock, so they cannot tell which mutation ran",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4990887860
+            },
+            {
+              "bot": "prunae",
+              "commentId": 6427587732
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/documents.ts",
+          "line": 291,
+          "endLine": 292,
+          "description": "Summary count trusts the aggregate with no fallback if some writer skips the count queue",
+          "category": "logic",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4990887854
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/documents.ts",
+          "line": 180,
+          "endLine": 186,
+          "description": "Page listing trusts the aggregate with no fallback if some writer skips the count queue",
+          "category": "logic",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4990887858
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 960,
+      "reviewedSha": "9da3f754194cb180f1dd4da388d2671c7846a118",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "scripts/lib/nfe-portal-tls.mjs",
+          "line": 53,
+          "description": "Pinned intermediate added to the process-wide CA list is said to widen trust for every host",
+          "category": "security",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4992862273
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "scripts/lib/nfe-portal-tls.mjs",
+          "line": 53,
+          "endLine": 55,
+          "description": "Portal fetch helper changes the process-wide CA list without documenting that side effect",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4992862283
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "scripts/fiscal/nfe-portal.test.ts",
+          "line": 25,
+          "endLine": 29,
+          "description": "Test checks the pinned certificate chain but not that the portal fetch actually installs it",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4992862287
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 969,
+      "reviewedSha": "ce87d169c8d291ed8e382d56239daf86f6a9a0d0",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "scripts/lib/municipal-coverage.ts",
+          "line": 135,
+          "endLine": 143,
+          "description": "Coverage classifier is said to put a city with its own route into the simples-only class",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4993136634
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "docs/plataforma/ISSUANCE.md",
+          "line": 751,
+          "description": "Exception section is said to cite a different legal norm than the route rule",
+          "category": "docs",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4993136641
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/issuance/nfse-profile-draft.ts",
+          "line": 248,
+          "endLine": 249,
+          "description": "Former-Simples declaration is shown on the profile regardless of the route rule start date",
+          "category": "ui-state",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4993136643
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/console/src/issuance/issuance-form.tsx",
+          "line": 332,
+          "endLine": 336,
+          "description": "Sandbox path is said to submit an unsupported route without a local block",
+          "category": "ui-state",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4993136647
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 972,
+      "reviewedSha": "d6064e44efe73ffb9b6623f31ca119cd243de9dc",
+      "labels": [
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/lib/publicErrors.ts",
+          "line": 237,
+          "description": "Refusal message names one city although the reason guard is generic across targets",
+          "category": "error-handling",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4993607571
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "platform/convex/issuance.test.ts",
+          "line": 445,
+          "description": "Test does not assert that the corrected cancellation reason is the one stored",
+          "category": "test-gap",
+          "reason": "low-value",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4993607586
+            }
+          ]
+        }
+      ]
     }
   ]
 }

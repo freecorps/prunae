@@ -12,6 +12,7 @@ import {
   planConcurrency,
   recoverDsmlToolCalls,
   redactHeaders,
+  refusalBackoffMs,
   resolveReasoningLevel,
   SseParser,
   streamableLength,
@@ -996,5 +997,20 @@ describe("DeepSeek failure shapes", () => {
     expect(stripToolMarkup(quoted)).toBe(quoted);
     expect(stripToolMarkup('Checking.\n<｜DSML｜function_calls>\n<｜DSML｜invoke name="search_files">\n<｜DSML｜parameter name="pattern" string="true">x')).toBe("Checking.");
     expect(stripToolMarkup("Answer first.\n<｜tool▁call▁begin｜>read_file<｜tool▁sep｜>{}<｜tool▁call▁end｜>\nThen more.")).toBe("Answer first.\n\nThen more.");
+  });
+});
+
+describe("refusalBackoffMs", () => {
+  it("waits for the provider's reported reset, with a little jitter", () => {
+    expect(refusalBackoffMs(1, 2_000, () => 0)).toBe(2_000);
+    expect(refusalBackoffMs(3, 2_000, () => 1)).toBe(2_400);
+    expect(refusalBackoffMs(1, 120_000, () => 0)).toBe(30_000);
+    expect(refusalBackoffMs(1, 29_000, () => 1)).toBe(30_000);
+  });
+
+  it("backs off exponentially without a reset, capped at about 8 s", () => {
+    expect([1, 2, 3, 4, 5, 9].map((n) => refusalBackoffMs(n, undefined, () => 0.5))).toEqual([1_000, 2_000, 4_000, 8_000, 8_000, 8_000]);
+    expect(refusalBackoffMs(9, undefined, () => 1)).toBe(8_000);
+    expect(refusalBackoffMs(1, undefined, () => 0)).toBe(500);
   });
 });

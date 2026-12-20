@@ -1268,6 +1268,1212 @@
           ]
         }
       ]
+    },
+    {
+      "pr": 43,
+      "reviewedSha": "3676d9d7d892f3684a44f5ca916c03e7492fcd76",
+      "maxDiffKiB": 200,
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/profile/profile-editor.tsx",
+          "line": 311,
+          "endLine": 335,
+          "description": "Number field keeps its stale typed text after Revert or an external layer change",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312861
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/test/costs-rules-settings.test.tsx",
+          "line": 423,
+          "description": "Test pins a literal count of locked cost badges instead of deriving it from the cost keys",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312947
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/views/repositories-view.tsx",
+          "line": 201,
+          "endLine": 203,
+          "description": "Profile button disabled for disabled repositories prevents opening the read-only profile sheet",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312951
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/profile.ts",
+          "line": 636,
+          "description": "Reviving a stored profile drops the warnings produced by revalidating its values",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312962
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/profile.ts",
+          "line": 435,
+          "description": "Duplicate-key warning for the repo file does not say which path set the value first",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312965
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "docs/CONFIG.md",
+          "line": 47,
+          "description": "Config doc promises a broken review section never affects checks, but a YAML syntax error does",
+          "category": "docs",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4957326935
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/profile/review-profile-forms.tsx",
+          "line": 135,
+          "description": "Revert may put an undefined file-override guard into form state",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4957310170
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/profile/review-profile-forms.tsx",
+          "line": 95,
+          "description": "Dirty check compares the guard against a possibly undefined initial value",
+          "category": "ui-state",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312906
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/src/profile.ts",
+          "line": 609,
+          "endLine": 610,
+          "description": "Review level from the repo file changes presets without being treated as a guarded cost key",
+          "category": "config",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4957310179
+            },
+            {
+              "bot": "mira",
+              "commentId": 4957312871
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/src/profile.ts",
+          "line": 547,
+          "endLine": 548,
+          "description": "Saving the org layer clears a role model or pinned reasoning the layer omits",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312837
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/profile/profile-editor.tsx",
+          "line": 122,
+          "endLine": 125,
+          "description": "Override writes undefined for non-text settings with no inherited value, blocking save",
+          "category": "ui-state",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312849
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/src/grouping.ts",
+          "line": 246,
+          "endLine": 247,
+          "description": "Groups below the inline severity floor still show up in the summary overflow",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312851
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/views/repositories-view.tsx",
+          "line": 32,
+          "endLine": 34,
+          "description": "Dashboard profile resolution ignores the org guard for repo file overrides",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312869
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/lib/use-costs-data.ts",
+          "line": 251,
+          "description": "New auto reasoning value may reach the provider unresolved",
+          "category": "logic",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312879
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/src/profile.ts",
+          "line": 480,
+          "endLine": 482,
+          "description": "A legacy stored budget of exactly 300 seconds is read as inherit",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312900
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/reviews/reviews-data-provider.tsx",
+          "line": 234,
+          "description": "Preview save mirrors a hardcoded 300 second budget instead of the org value",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312918
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/components/reviews/reviews-data-provider.tsx",
+          "line": 71,
+          "description": "Optimistic profile update may be rebuilt from stale legacy columns",
+          "category": "ui-state",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312927
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/src/profile.ts",
+          "line": 735,
+          "description": "Rendered YAML flow sequences of quoted globs may not parse in the config subset",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312932
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/test/profile.test.ts",
+          "line": 263,
+          "description": "Test hardcodes the thorough preset inline limit, which may differ from the descriptor",
+          "category": "test-gap",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312940
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/web/src/views/settings-view.tsx",
+          "line": 40,
+          "endLine": 42,
+          "description": "Removed workspace default may linger in persisted local storage",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957312958
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 44,
+      "reviewedSha": "2d3f4eb4bc9df00a0dcef60e13e2364bdaabf792",
+      "maxDiffKiB": 200,
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/llm/structured.ts",
+          "line": 320,
+          "description": "Repair call that hits the output cap is reported with the original failure code instead of length",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336111
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/review/publish.ts",
+          "line": 385,
+          "description": "Count sort tie-break never returns zero for equal keys",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336174
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/test/review-reliability.test.ts",
+          "line": 353,
+          "endLine": 355,
+          "description": "Outbound guard test swallows client errors, so it passes even when no request succeeds",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336179
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/review/publish.ts",
+          "line": 408,
+          "description": "Side-pass stage name replaces only the first underscore",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336183
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/llm/client.ts",
+          "line": 412,
+          "endLine": 415,
+          "description": "Cap detection reads fixed token field names rather than the preset's configured field",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336137
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/threads/evidence.ts",
+          "line": 519,
+          "endLine": 529,
+          "description": "Malformed payload flag is never set because the loose JSON parser does not throw",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336144
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/llm/client.ts",
+          "line": 497,
+          "endLine": 501,
+          "description": "Keep-alive chunks never mark the first event, so the first-event timeout re-arms forever",
+          "category": "concurrency",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336155
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/review/budget.ts",
+          "line": 159,
+          "endLine": 161,
+          "description": "Repair call deadline can borrow critique time after the parts deadline passed",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336158
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/llm/sse.ts",
+          "line": 336,
+          "endLine": 337,
+          "description": "Tool calls recovered from reasoning stay in the reasoning text and may be recovered twice",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336163
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/review/publish.ts",
+          "line": 329,
+          "endLine": 332,
+          "description": "Incomplete condition is checked twice, in the verdict and in the event downgrade",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957336170
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 45,
+      "reviewedSha": "6e01980e4f0a8f03758f9beaa13b17a206c0bd4d",
+      "maxDiffKiB": 300,
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/lib/run.ts",
+          "line": 276,
+          "endLine": 290,
+          "description": "Judge errors are scored as silent non-matches and cache-only scoring does not fail on a miss",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4957378766
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/lib/run.ts",
+          "line": 9,
+          "description": "Eval shells out to git and gh under apps/api while the repo rules allow no exception for it",
+          "category": "config",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4957378859
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/tsconfig.json",
+          "line": 4,
+          "description": "Eval tsconfig turns off exact optional property types required by the repo",
+          "category": "config",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4957378936
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/lib/llm.ts",
+          "line": 168,
+          "description": "Cache-only miss throws the budget-exhausted error, conflating a replay miss with the spend cap",
+          "category": "error-handling",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4957409065
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/labels/brigade.json",
+          "line": 781,
+          "description": "Brigade label about a fragile test assertion is filed under the docs category",
+          "category": "config",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409556
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/labels/mail.json",
+          "line": 13,
+          "description": "Mail label about an unused dependency is filed under the docs category",
+          "category": "config",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409568
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/lib/score.ts",
+          "line": 238,
+          "endLine": 243,
+          "description": "mustNotPost rate counts the labels of failed replays as clean",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409581
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/quality/backtest.ts",
+          "line": 226,
+          "description": "Arm comparison checks critique reasoning even for single-pipeline arms",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409595
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/test/harness.test.ts",
+          "line": 84,
+          "description": "Test hardcodes a dollar amount tied to the preset price card",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409611
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/labels/ember.json",
+          "line": 26,
+          "description": "Ember labels use the ui-state category for backend defects",
+          "category": "config",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409616
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/lib/run.ts",
+          "line": 257,
+          "endLine": 258,
+          "description": "Scored labels file is double-cast to the full fixture type that it does not match",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409621
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/eval/lib/run.ts",
+          "line": 290,
+          "endLine": 291,
+          "description": "Judge cost total keeps only the calls of the last judge invocation",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409553
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/eval/lib/report.ts",
+          "line": 222,
+          "endLine": 223,
+          "description": "Run comparison drops labels of fixtures that only the second run covered",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409561
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/eval/lib/run.ts",
+          "line": 274,
+          "endLine": 275,
+          "description": "Judge completer inherits the per-fixture call and spend caps",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409578
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/eval/lib/dataset.ts",
+          "line": 97,
+          "description": "Sibling-test package prefix is wrong for root-level and two-segment paths",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409587
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/quality/staged.ts",
+          "line": 86,
+          "description": "Critique reasoning override is not applied to review parts and side passes",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409601
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/eval/test/harness.test.ts",
+          "line": 111,
+          "description": "Test does not show the frozen clock is restored when the run throws",
+          "category": "test-gap",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409606
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/eval/lib/run.ts",
+          "line": 220,
+          "description": "Runtime restore passes null instead of the captured empty runtime",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957409626
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 46,
+      "reviewedSha": "3aab16e844b1dd7cc58ea2b0fbd2da5ac2272af3",
+      "maxDiffKiB": 200,
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/absence.ts",
+          "line": 480,
+          "endLine": 483,
+          "description": "Absence refutation follows imports with no shared read budget, multiplying file reads per finding",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4957646361
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/rejections.ts",
+          "line": 160,
+          "description": "Cross-PR suppression guard uses exact category names, so security variants can be suppressed",
+          "category": "security",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670283
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/test/gates.test.ts",
+          "line": 395,
+          "description": "Stemming test derives its expected tokens with the same mapping it is meant to check",
+          "category": "test-gap",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670313
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/hedging.ts",
+          "line": 93,
+          "endLine": 94,
+          "description": "Question hedges are only detected in the title, not in the finding body",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670386
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/rejections.ts",
+          "line": 92,
+          "endLine": 96,
+          "description": "Plural stemming strips the final s from words like status, class and analysis",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670487
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/hedging.ts",
+          "line": 59,
+          "description": "A condition phrase is treated as a hedge, so a concrete failure clause is not counted",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670505
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "packages/core/src/profile.ts",
+          "line": 729,
+          "description": "Profile line replaces only the first underscore of the rejected-memory mode",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670515
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/src/gates.ts",
+          "line": 95,
+          "endLine": 109,
+          "description": "Turning the quote gate off also skips the unchanged-code check",
+          "category": "config",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4957637891
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/src/quote.ts",
+          "line": 99,
+          "endLine": 101,
+          "description": "Loose matching of the first and last quote lines lets a quote pass that the file does not contain",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4957646353
+            },
+            {
+              "bot": "mira",
+              "commentId": 4957670373
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/gates.ts",
+          "line": 92,
+          "description": "Drafts of a gate round that bailed out are gated again in a later round",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670293
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/gates.ts",
+          "line": 342,
+          "description": "Check run is not refreshed when a thread resolution leaves other findings open",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670335
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/reviews.ts",
+          "line": 567,
+          "description": "Other draft insert paths may not persist the quote field",
+          "category": "logic",
+          "reason": "speculative",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670429
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/src/quote.ts",
+          "line": 175,
+          "endLine": 180,
+          "description": "Pending deletion flag is not cleared on a line without a new-file number",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670439
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "packages/core/src/absence.ts",
+          "line": 485,
+          "endLine": 495,
+          "description": "Unscoped symbol refutation ignores non-exported declarations in other files",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670464
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/test/evidence-gates.test.ts",
+          "line": 464,
+          "endLine": 465,
+          "description": "Thread sync test at the next round does not assert a check-run update",
+          "category": "test-gap",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670480
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/gates.ts",
+          "line": 209,
+          "description": "Missing storage binding throws outside the guarded path and skips the diagnostics archive",
+          "category": "error-handling",
+          "reason": "already-handled",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957670495
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 47,
+      "reviewedSha": "1e92a1b6176cd380973de39ed3fbe85f0ffe25ed",
+      "maxDiffKiB": 240,
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/review/critique.ts",
+          "line": 464,
+          "endLine": 468,
+          "description": "Deciding-line parser reads a path:line:column entry as the wrong path and line",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957682526
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/review/critique.ts",
+          "line": 528,
+          "endLine": 535,
+          "description": "Verdict parser accepts a confirmed verdict that carries no reason",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957682533
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/review/publish.ts",
+          "line": 456,
+          "endLine": 459,
+          "description": "Verifier diagnostic always prints a not-confirmed count, even when it is zero",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957682561
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/test/critique-publish.test.ts",
+          "line": 525,
+          "description": "Test pins an exact verifier call count that a repair call could change",
+          "category": "test-gap",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4957682544
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 48,
+      "reviewedSha": "b21861fc04b547dbb1eb533aeb97cdad519df380",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/chat.ts",
+          "line": 473,
+          "endLine": 749,
+          "description": "Chat role model is sent to the repository fallback endpoint when the role endpoint is missing or disabled",
+          "category": "config",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4958708088
+            },
+            {
+              "bot": "prunae",
+              "commentId": 4958715277
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/chat.ts",
+          "line": 864,
+          "description": "Sleep fallback uses setTimeout, assumed unavailable in the runtime",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4958744883
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/ember/chat.ts",
+          "line": 473,
+          "description": "Org model roles list may be undefined when reading the chat role",
+          "category": "error-handling",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4958744890
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 49,
+      "reviewedSha": "a50278c352f9cab71912b17d646a8598eb7d6921",
+      "maxDiffKiB": 180,
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/review/focus.ts",
+          "line": 145,
+          "endLine": 155,
+          "description": "Samples multiply the per-part passes outside the per-PR pass budget",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4958737038
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/web/src/components/profile/profile-editor.tsx",
+          "line": 318,
+          "endLine": 335,
+          "description": "Choices field keeps stale text after Revert or an external value change",
+          "category": "ui-state",
+          "sources": [
+            {
+              "bot": "prunae",
+              "commentId": 4958744117
+            },
+            {
+              "bot": "mira",
+              "commentId": 4958775072
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/eval/cli.ts",
+          "line": 186,
+          "description": "Part-tokens flag set to zero is silently dropped by a truthiness check",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4958775059
+            }
+          ]
+        },
+        {
+          "kind": "mustFind",
+          "path": "apps/api/ember/reviews.ts",
+          "line": 783,
+          "description": "Finding thread lookup scans every thread once per finding",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4958775116
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/review/runner.ts",
+          "line": 404,
+          "endLine": 416,
+          "description": "Final lookup turn forces the submit tool only on non-thinking calls",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "gitar",
+              "commentId": 4958737180
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/eval/lib/score.ts",
+          "line": 257,
+          "endLine": 259,
+          "description": "Draft mustNotPost rate counts failed replays as clean",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4958775030
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/src/review/focus.ts",
+          "line": 89,
+          "description": "Changed-lines pattern misses pure-addition diff lines",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4958775091
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/eval/lib/run.ts",
+          "line": 271,
+          "description": "Runtime restore passes null instead of the captured empty runtime",
+          "category": "logic",
+          "reason": "intended",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4958775104
+            }
+          ]
+        },
+        {
+          "kind": "mustNotPost",
+          "path": "apps/api/eval/lib/report.ts",
+          "line": 202,
+          "endLine": 203,
+          "description": "Draft suffix is computed for mustNotPost labels where it is unused",
+          "category": "logic",
+          "reason": "misread",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4958775123
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "pr": 50,
+      "reviewedSha": "1ce89129bf37ac74935a46502250d6bdbaf873c1",
+      "labels": [
+        {
+          "kind": "mustFind",
+          "path": "apps/api/src/llm/presets.ts",
+          "line": 194,
+          "description": "Output cap takes the larger of ceiling and request, so requests above the new 32k model limit bypass it",
+          "category": "logic",
+          "sources": [
+            {
+              "bot": "mira",
+              "commentId": 4986915934
+            }
+          ]
+        }
+      ]
     }
   ]
 }
