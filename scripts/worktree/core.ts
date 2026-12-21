@@ -106,7 +106,11 @@ export async function pickSlot(
     if (held.has(slot)) continue;
     if (await portsFree(portsForSlot(slot))) return slot;
   }
-  throw new Error(`no free worktree slot in 1..${MAX_SLOT}: run \`bun run worktree:reap\` to release dead ones`);
+  throw new Error(
+    `no free worktree slot in 1..${MAX_SLOT}: every slot is held by a checkout or its ports are in use. ` +
+      "`bun run worktree:list` shows the holders; remove worktrees you no longer need (`worktree:remove`), and " +
+      "`worktree:reap` releases deleted ones.",
+  );
 }
 
 export interface GitWorktree {

@@ -48,7 +48,7 @@ describe("pickSlot", () => {
   });
 
   it("fails when every slot is taken", async () => {
-    await expect(pickSlot(new Set(), async () => false)).rejects.toThrow(/worktree:reap/);
+    await expect(pickSlot(new Set(), async () => false)).rejects.toThrow(/worktree:list/);
   });
 });
 
