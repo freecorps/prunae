@@ -31,7 +31,8 @@ export default defineConfig({
   },
   server: {
     port: Number(process.env.PORT ?? 5185),
-    strictPort: false,
+    // `bun run dev` sets PORT to this checkout's reserved port: drifting off it would preview another worktree.
+    strictPort: process.env.PORT !== undefined,
     proxy: { "/api": proxyTo(), "/ws": proxyTo(true), "/webhooks": proxyTo(), "/health": proxyTo() },
   },
   preview: { proxy: { "/api": proxyTo(), "/ws": proxyTo(true) } },

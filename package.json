@@ -12,14 +12,23 @@
     "packages/*"
   ],
   "scripts": {
-    "dev:api": "bun run --filter '@freecorps/prunae-api' dev",
-    "dev:web": "bun run --filter '@freecorps/prunae-web' dev",
-    "typecheck": "tsc -b packages/core/tsconfig.json && bun run --filter '@freecorps/prunae-api' typecheck && bun run --filter '@freecorps/prunae-web' typecheck",
+    "dev": "bun scripts/worktree.ts dev",
+    "dev:api": "bun scripts/worktree.ts dev --only api",
+    "dev:web": "bun scripts/worktree.ts dev --only web",
+    "typecheck": "tsc -b packages/core/tsconfig.json && bun run --filter '@freecorps/prunae-api' typecheck && bun run --filter '@freecorps/prunae-web' typecheck && tsc -p scripts/tsconfig.json",
     "lint": "bun run --filter '@freecorps/prunae-web' check",
-    "test": "bun run --filter '@freecorps/prunae-core' test && bun run --filter '@freecorps/prunae-api' test && bun run --filter '@freecorps/prunae-web' test",
+    "test": "bun run --filter '@freecorps/prunae-core' test && bun run --filter '@freecorps/prunae-api' test && bun run --filter '@freecorps/prunae-web' test && vitest run --config scripts/vitest.config.ts",
     "build:web": "bun run --filter '@freecorps/prunae-web' build",
     "eval": "bun apps/api/eval/cli.ts",
-    "check": "bun run typecheck && bun run lint && bun run test && bun run build:web"
+    "check": "bun run typecheck && bun run lint && bun run test && bun run build:web",
+    "worktree:create": "bun scripts/worktree.ts create",
+    "worktree:setup": "bun scripts/worktree.ts setup",
+    "worktree:list": "bun scripts/worktree.ts list",
+    "worktree:remove": "bun scripts/worktree.ts remove",
+    "worktree:doctor": "bun scripts/worktree.ts doctor",
+    "worktree:cleanup": "bun scripts/worktree.ts cleanup",
+    "worktree:reap": "bun scripts/worktree.ts reap",
+    "worktree": "bun scripts/worktree.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

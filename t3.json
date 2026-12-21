@@ -1,0 +1,55 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "defaultThreadEnvMode": "worktree",
+  "scripts": [
+    {
+      "name": "Setup worktree",
+      "command": "bun run worktree:setup",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    {
+      "name": "Dev",
+      "command": "bun run dev",
+      "icon": "play",
+      "previewUrl": "http://localhost:5186",
+      "stopOnSettle": true
+    },
+    {
+      "name": "Worktree doctor",
+      "command": "bun run worktree:doctor",
+      "icon": "debug"
+    },
+    {
+      "name": "Stop worktree",
+      "command": "bun run worktree:cleanup",
+      "icon": "configure"
+    },
+    {
+      "name": "Reap orphans",
+      "command": "bun run worktree:reap",
+      "icon": "debug"
+    },
+    {
+      "name": "Check",
+      "command": "bun run check",
+      "icon": "build"
+    },
+    {
+      "name": "Tests",
+      "command": "bun run test",
+      "icon": "test"
+    },
+    {
+      "name": "Typecheck",
+      "command": "bun run typecheck",
+      "icon": "build"
+    },
+    {
+      "name": "Lint",
+      "command": "bun run lint",
+      "icon": "lint"
+    }
+  ]
+}

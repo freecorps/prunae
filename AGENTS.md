@@ -66,6 +66,13 @@ components freshly using Ember and FreeCorps conventions.
   polishing UI views — animations must feel purposeful, crisp (<250ms UI transitions, compositor-only properties), and
   respect `prefers-reduced-motion`.
 
+## Worktrees
+
+Each checkout runs `ember dev` and Vite on its own ports with its own `apps/api/.ember` state. A worktree not created by
+`bun run worktree:create` (T3 Code, Claude Code, Codex, `git worktree add`) needs `bun run worktree:setup` once, or
+`bun run dev` refuses to start. Use `bun run dev` (or `dev:api` / `dev:web`), never `ember dev` / `vp dev` directly: they
+would take the main checkout's ports. Details in `docs/WORKTREES.md`.
+
 ## Verification commands
 
 Before opening or updating a PR, run from the repository root:

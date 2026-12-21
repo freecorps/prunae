@@ -1,0 +1,3 @@
+# Gitignored files a new worktree copies from the main checkout (`bun run worktree:setup`, and Claude Code's own
+# worktrees). Only files that exist in the main checkout are copied, and a file already in the worktree is kept.
+apps/api/.dev.vars
