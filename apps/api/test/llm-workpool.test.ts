@@ -1,3 +1,4 @@
+import { laneCapacity } from "../ember/endpoints.ts";
 import { SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -255,6 +256,63 @@ describe("llm endpoints", () => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("llmPool priority lanes", () => {
+  it("admits chat on a smaller endpoint while another endpoint is full", async () => {
+    const shard = "org:cross-test";
+    const provider = fakeProvider();
+    const create = (name: string, maxConcurrency: number) => createEndpoint(shard, {
+      name, provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency, headroomSlots: 1,
+    });
+    const review = await create("review", 5);
+    const chat = await create("chat", 2);
+    provider.hold();
+    try {
+      for (let i = 0; i < 4; i++) {
+        await run("llm:schedule", { endpointId: review, stage: "review_part", request: request("r" + i) }, shard);
+      }
+      const item = await run("llm:schedule", { endpointId: chat, stage: "chat", request: request("question") }, shard);
+      expect((await workStatus(shard, item.workId)).state).toBe("running");
+    } finally {
+      provider.open();
+      await waitFor(() => poolStatus(shard), idle);
+    }
+  });
+
+
+  it("recovers review slots gradually without taking chat headroom", () => {
+    const endpoint = { maxConcurrency: 10, headroomSlots: 2, pressure: { slots: 6, at: 1000 } };
+    expect(laneCapacity(endpoint, 30_999)).toEqual({ chat: 10, review: 6, background: 6 });
+    expect(laneCapacity(endpoint, 31_000).review).toBe(7);
+    expect(laneCapacity(endpoint, 61_000).review).toBe(8);
+    expect(laneCapacity(endpoint, 900_000).review).toBe(8);
+    expect(laneCapacity({ ...endpoint, maxConcurrency: 1 }, 1000).review).toBe(1);
+  });
+
+  it("admits only the endpoint capacity and reserves headroom for chat across actions", async () => {
+    const shard = "org:lease-cap";
+    const endpointId = await createEndpoint(shard, {
+      name: "lease", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 2, headroomSlots: 1,
+    });
+    const take = (chat: boolean) => run("llm:acquireLease", { endpointId, chat, ttl: 60_000 }, shard);
+    const first = await take(false);
+    expect(first).toBeTruthy();
+    expect(await take(false)).toBeNull();
+    expect(await take(true)).toBeTruthy();
+    expect(await take(true)).toBeNull();
+    await run("llm:releaseLease", { id: first }, shard);
+    expect(await take(false)).toBeTruthy();
+  });
+
+  it("coalesces concurrent refusals and ignores isolated slow streams", async () => {
+    const shard = "org:burst-pressure";
+    const endpointId = await createEndpoint(shard, {
+      name: "burst", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 10, headroomSlots: 2,
+    });
+    await run("llm:reportPressure", { endpointId, slow: true }, shard);
+    expect((await poolStatus(shard, endpointId)).lanes.review).toBe(8);
+    await Promise.all([false, false, false].map(slow => run("llm:reportPressure", { endpointId, slow }, shard)));
+    expect((await poolStatus(shard, endpointId)).lanes).toEqual({ chat: 10, review: 6, background: 6 });
+  });
+
   it("keeps headroom for chat: review bursts never take the reserved slots, chat jumps the queue", async () => {
     const shard = "org:lanes";
     const provider = fakeProvider();
@@ -348,7 +406,7 @@ describe("llmPool priority lanes", () => {
       provider: "opendesign",
       baseUrl: LLM_HOST,
       secretRef: "",
-      maxConcurrency: 2,
+      maxConcurrency: 5,
       headroomSlots: 1,
     });
 
@@ -359,6 +417,8 @@ describe("llmPool priority lanes", () => {
       (s) => idle(s) && provider.calls.filter((c) => c.tag === "refused").length === 2,
     );
 
+    expect((await poolStatus(shard, endpointId)).lanes).toEqual({ chat: 5, review: 3, background: 3 });
+    expect(status.stats.maxParallelism).toBe(3);
     // The refusal freed its slot as a successful "requeued" attempt; the retry is a fresh item.
     const first = await workStatus(shard, refused.workId);
     expect(first.result.kind).toBe("success");
@@ -400,8 +460,8 @@ describe("llmPool priority lanes", () => {
       provider: "opendesign",
       baseUrl: `${LLM_HOST}/spent`,
       secretRef: "",
-      maxConcurrency: 2,
-      headroomSlots: 1,
+      maxConcurrency: 8,
+      headroomSlots: 2,
       fallbackEndpointId: spare,
     });
 
@@ -412,7 +472,8 @@ describe("llmPool priority lanes", () => {
 
     // While the mark holds, calls for the spent endpoint go straight to the fallback.
     const before = provider.calls.length;
-    await run("llm:schedule", { endpointId: spent, stage: "chat", request: request("again") }, shard);
+    const again = await run("llm:schedule", { endpointId: spent, stage: "chat", request: request("again") }, shard);
+    expect(again.poolCap).toBe(2);
     await waitFor(() => poolStatus(shard), (s) => idle(s) && provider.calls.length > before);
     expect(provider.calls.slice(before).map((c) => c.url.startsWith(`${LLM_HOST}/spare`))).toEqual([true]);
   });
@@ -500,6 +561,16 @@ describe("usage ledger", () => {
     const explicit = 0.003 * 2;
 
     const breakdown = await ok("query", "usage:byReview", { reviewId }, shard);
+    const { reviewId: other } = await ok("mutation", "reviews:enqueue", {
+      repoId, prNumber: 16, prTitle: "Other", prAuthor: "dev", baseSha: "base0002", headSha: "head0002", trigger: "manual",
+    }, shard);
+    await run("usage:record", {
+      reviewId: other, stage: "chat", model: "m", inputTokens: 200, cachedInputTokens: 0, outputTokens: 10,
+      reasoningTokens: 0, estimatedUsd: 1, estimatedPlanCredits: 2, durationMs: 30, createdAt: now - DAY,
+    }, shard);
+    const second = await ok("query", "usage:byReview", { reviewId: other }, shard);
+    const batch = await ok("query", "usage:byReviews", { reviewIds: [other, reviewId, reviewId] }, shard);
+    expect(batch).toEqual([{ reviewId: other, stages: second.stages }, { reviewId, stages: breakdown.stages }]);
     expect(breakdown.totals).toMatchObject({
       calls: 3,
       inputTokens: 3000,

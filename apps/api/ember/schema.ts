@@ -187,6 +187,18 @@ export default defineSchema({
       .index("by_full_name", ["fullName"])
       .index("by_github_repo_id", ["githubRepoId"]),
 
+    llmPoolDemand: defineTable({
+      endpointId: v.id("llmEndpoints"),
+      low: v.number(),
+      chat: v.number(),
+    }),
+
+    llmLeases: defineTable({
+      endpointId: v.id("llmEndpoints"),
+      chat: v.boolean(),
+      expiresAt: v.number(),
+    }).index("by_endpoint", ["endpointId"]),
+
     llmEndpoints: defineTable({
       name: v.string(),
       provider: v.union(
@@ -203,6 +215,7 @@ export default defineSchema({
       planStartedAt: v.optional(v.number()),
       maxConcurrency: v.number(),
       headroomSlots: v.number(),
+      pressure: v.optional(v.object({ slots: v.number(), at: v.number() })),
       costScale: v.number(),
       enabled: v.boolean(),
       // Endpoint to use while this one's plan quota is spent (same model ids); a chain, never a cycle.
@@ -241,6 +254,7 @@ export default defineSchema({
       totalReasoningTokens: v.number(),
       estimatedUsd: v.number(),
       estimatedPlanCredits: v.number(),
+      pulseCounts: v.optional(v.object({ posted: v.number(), accepted: v.number(), rejected: v.number() })),
       startedAt: v.number(),
       completedAt: v.optional(v.number()),
       error: v.optional(v.string()),
@@ -407,6 +421,7 @@ export default defineSchema({
       githubCommentId: v.optional(v.number()),
       /** The comment that triggered an assistant message (for 👀 / 🚀 reactions). */
       triggerCommentId: v.optional(v.number()),
+      triggerMessageId: v.optional(v.id("chatMessages")),
       reasoning: v.optional(v.string()),
       reasoningMs: v.optional(v.number()),
       citations: v.optional(v.array(vChatCitation)),

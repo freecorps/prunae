@@ -139,9 +139,17 @@ with one checklist drawn from the defect families of our labelled review data (`
 - **No PR description in bug passes.** An author's "this is correct" framing lowers how many defects a model finds,
   so concern passes see only the repository, the part, its context pack and diff. The `intent` pass alone gets the
   title and description and reports where the code falls short of them.
-- **Cheap by construction.** Every pass of a part sends the same system prompt and the same leading material (part
-  header, context pack, diff); only the checklist at the end differs, so providers with prefix caching bill the shared
-  part at the cached rate. Calls are non-thinking (DeepSeek's open-ended review turns do not converge with thinking).
+- **Prompt reuse.** Generation passes share the system prompt and, within a sample, the part header, context
+  pack and diff. Pass-specific claims, prior findings and checklists follow that prefix. Direct Anthropic requests
+  mark the system and shared material with ephemeral cache breakpoints. Proxies and other providers keep their
+  existing request shapes. The ledger estimates cache write premiums separately from raw input and cache hits.
+  Within a part and endpoint, matching Anthropic passes let one call begin first. Peers start when it receives
+  its first event or finishes, or after 20% of their deadline (at most three seconds). This wait counts against
+  their deadline. Reuse remains provider-dependent, so measure spend and cache hits together.
+- **Context budget.** The pipeline targets 50% to 100% of the configured pack limit for supplementary references and
+  tests, based on estimated diff tokens, file count and hunk count. Split, oversized and sensitive parts retain the
+  full target. Instructions and enclosing scopes can use the full limit. Pack diagnostics report the target,
+  hard limit and actual usage. Diff coverage and output limits are independent of this target.
 - **Lookups.** A pass may request lookups in up to `generation.lookup_rounds` rounds; the last turn offers
   `submit_review` only (forced when non-thinking).
 - **Samples.** `generation.samples` > 1 re-runs each concern pass with the part's files and hunks reordered
@@ -234,7 +242,16 @@ missing.
 
 ## 3. LLM Workpool & Concurrency Governance
 
-Every outbound LLM call enters `components.llmPool` (`@freecorps/ember-workpool`) keyed by endpoint:
+The org Workpool schedules stages. Each outgoing stream also needs an endpoint-specific slot.
+
+- **Shared pool capacity.** Enqueue and settlement update the chat and review/background counts in
+  `llmPoolDemand` in the same transaction as the work item. When several endpoints have work, the pool
+  sums their demand up to each endpoint's lane limits and the Workpool ceiling of 1,000. Settlement
+  removes the row when the endpoint has no work left.
+- **Transport admission.** A shard mutation reserves an expiring `llmLeases` row for each request, including
+  parallel passes within one stage. The actual endpoint determines the limit even after a mid-stage fallback.
+  A hedge runs only when a second slot is available. Waiting consumes the request deadline. The action releases
+  its slots on completion, and the next admission reclaims expired rows after an interrupted action.
 - **Concurrency cap:** derived from the endpoint's plan (e.g., OpenDesign Go=10, Plus=20, Pro=30, Max=50) or explicit
   override.
 - **Priority lanes:**
@@ -243,6 +260,12 @@ Every outbound LLM call enters `components.llmPool` (`@freecorps/ember-workpool`
   - Priority `1`: Background indexing, walkthroughs, rule extraction, backtests.
 - **Refusal handling:** `400 tier_limit_exceeded` or `429` releases the slot immediately, applies adaptive backoff, and
   retries without counting as a schema/format failure.
+- **Adaptive concurrency.** Each endpoint records the last reduction to its review and background capacity.
+  A concurrency refusal cuts the effective limit to 75% rounded down, with at least one slot. Under load,
+  a hedged call whose first event took at least 15 seconds removes one slot. Signals within 10 seconds of a
+  reduction coalesce. On admission and settlement, one slot returns per 30 elapsed seconds up to the configured
+  ceiling. Chat retains its priority and full ceiling. The organization shares one Workpool across endpoints.
+  `llm:poolStatus` reports the effective lanes for the requested endpoint.
 - **Spent plan quota and fallback endpoints:** a provider answer that the plan's quota or credits are used up (`402`,
   `insufficient_quota`, "usage limit", "out of credits"…; the patterns live in `QUOTA_PATTERN` in
   `apps/api/src/llm/errors.ts`) is a `quota_exhausted` error. It is never waited out like a concurrency refusal. The

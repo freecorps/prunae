@@ -19,7 +19,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, query, type ActionCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo, loadPrunaeConfig } from "./githubAccess";
-import { estimateCallCost, resolveApiKey } from "./llm";
+import { estimateCallCost, governedStream, resolveApiKey } from "./llm";
 import { emitCheckFailed } from "./outboundWebhooks";
 import { queryOsvAdvisories, type Advisory } from "../src/checks/osv.ts";
 import {
@@ -32,7 +32,6 @@ import {
   type CompleteFn,
 } from "../src/checks/runner.ts";
 import type { CheckRunAnnotation } from "../src/github/types.ts";
-import { streamLlm } from "../src/llm/client.ts";
 import { getReviewRuntime } from "../src/review/runtime.ts";
 import { orgKeyOfShard, putJson, redactText, traceBase } from "../src/review/trace.ts";
 
@@ -142,7 +141,7 @@ function completer(ctx: ActionCtx, endpoint: Doc<"llmEndpoints">, reviewId: Id<"
     ...(runtime.now ? { now: runtime.now } : {}),
   };
   return async (request) => {
-    const result = await streamLlm(options, request);
+    const result = await governedStream(ctx, endpoint._id, options, request);
     const model = result.model ?? request.model;
     const cost = estimateCallCost(endpoint, model, result.usage);
     try {

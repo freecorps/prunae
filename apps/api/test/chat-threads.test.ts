@@ -327,6 +327,7 @@ function toolCalls(calls: { name: string; args: unknown }[]): Response {
 }
 
 interface LlmCall {
+  url: string;
   kind: "chat1" | "chat2" | "verify" | "other";
   body: any;
   system: string;
@@ -342,7 +343,7 @@ function fakeLlm(script: (call: LlmCall) => Response) {
     const user = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
     const kind: LlmCall["kind"] =
       system === CHAT_SYSTEM_PROMPT ? (messages.some((m) => m.role === "tool") ? "chat2" : "chat1") : system === VERIFY_SYSTEM_PROMPT ? "verify" : "other";
-    const call = { kind, body, system, user };
+    const call = { kind, body, system, user, url: String(_input) };
     calls.push(call);
     return script(call);
   };
@@ -458,6 +459,24 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("@prunae PR chat", () => {
+  it("answers on the fallback when the current call exhausts its quota", async () => {
+    const org = await setupOrg("Checkco", 8027, 88027, "shop", call =>
+      call.url.includes("/spare/") ? textAnswer("spare answered") : new Response(
+        JSON.stringify({ error: { type: "insufficient_quota", message: "5-hour usage limit reached" } }),
+        { status: 429, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const spare = await ok("mutation", "endpoints:create", {
+      name: "spare", provider: "opendesign", baseUrl: LLM_HOST + "/spare", secretRef: "", maxConcurrency: 2,
+    }, org.shard);
+    await ok("mutation", "endpoints:update", { endpointId: org.endpointId, fallbackEndpointId: spare }, org.shard);
+    const sent = await ok("mutation", "chat:sendMessage", { repoFullName: org.fullName, prNumber: 9, text: "question" }, org.shard);
+    const thread = await waitFor(() => ok("query", "chat:getThread", { threadId: sent.threadId }, org.shard), answered);
+    expect(thread.messages.at(-1).status).toBe("done");
+    expect((await ok("query", "endpoints:get", { endpointId: org.endpointId }, org.shard)).exhaustedUntil).toBeGreaterThan(Date.now());
+  });
+
+
   it("answers a mention with repository lookups on the chat lane, posts the reply and reacts 👀 / 🚀", async () => {
     const org = await setupOrg("Chatco", 7001, 70_001, "shop", (call) => {
       if (call.kind === "chat1") {
@@ -590,6 +609,7 @@ describe("@prunae PR chat", () => {
     expect(sent.threadId).toBeTruthy();
     const thread = await waitFor(() => ok("query", "chat:getThread", { threadId: sent.threadId }, org.shard), answered);
     expect(thread).toMatchObject({ origin: "dashboard", prNumber: 9 });
+    expect(thread.messages[1].triggerMessageId).toBe(thread.messages[0]._id);
     expect(thread.messages.map((m: any) => [m.role, m.status])).toEqual([
       ["user", "done"],
       ["assistant", "done"],

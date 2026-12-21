@@ -1,3 +1,4 @@
+import { contextTarget } from "../src/context/contextPack.ts";
 import { env } from "cloudflare:test";
 import { chunkDiffFiles, estimateTokens, parseUnifiedDiff, type ReviewPart } from "@freecorps/prunae-core";
 import { describe, expect, it } from "vitest";
@@ -166,6 +167,35 @@ function fencesBalanced(text: string): boolean {
 }
 
 describe("SnapshotCache (R2)", () => {
+  it("reuses symbols across renames, isolates languages and invalidates changed content", async () => {
+    const { client } = fakeGitHub();
+    const text = "// filler\n".repeat(4000) + "export function calculate() { return 1; }";
+    const cold = newCache(client);
+    const [symbols, shared] = await Promise.all([cold.getSymbols("a.ts", text), cold.getSymbols("b.ts", text)]);
+    expect(symbols[0]?.name).toBe("calculate");
+    expect(shared).toEqual(symbols);
+    expect(cold.stats()).toMatchObject({ memoryHits: 1, r2Writes: 1 });
+    const warm = newCache(client);
+    expect(await warm.getSymbols("renamed.ts", text)).toEqual(symbols);
+    expect(warm.stats().r2Hits).toBe(1);
+    expect(await warm.getSymbols("a.py", text)).toEqual([]);
+    expect((await warm.getSymbols("a.ts", text.replace("calculate", "changed")))[0]?.name).toBe("changed");
+    await warm.getSymbols("tiny.ts", "const x = 1;");
+    expect(warm.stats()).toMatchObject({ r2Hits: 1, r2Writes: 2, githubFetches: 0 });
+  });
+
+  it("still extracts symbols when derived storage fails", async () => {
+    const { client } = fakeGitHub();
+    const unavailable = async () => { throw new Error("offline"); };
+    const cache = new SnapshotCache({
+      bucket: { get: unavailable, put: unavailable } as unknown as R2Bucket,
+      github: client, owner: OWNER, repo: REPO,
+    });
+    const text = "// filler\n".repeat(4000) + "function offline() {}";
+    expect((await cache.getSymbols("a.ts", text))[0]?.name).toBe("offline");
+    expect(cache.stats().r2WriteErrors).toBe(1);
+  });
+
   it("serves the second read from R2 with zero extra GitHub calls, including cached misses", async () => {
     const sha = "a".repeat(40);
     const first = fakeGitHub();
@@ -253,6 +283,17 @@ describe("instructions", () => {
 });
 
 describe("buildContextPack", () => {
+  it("scales supplementary context by complexity without reducing sensitive or split parts", () => {
+    const original = part();
+    const file = { ...original.files[0]!, path: "src/format.ts", hunks: original.files[0]!.hunks.slice(0, 1) };
+    const small = { ...original, files: [file], estimatedTokens: 100 };
+    expect(contextTarget(small, 16_000)).toBe(8_000);
+    expect(contextTarget({ ...small, estimatedTokens: 4_000 }, 16_000)).toBe(12_000);
+    expect(contextTarget({ ...small, files: [file, file, file, file, file] }, 16_000)).toBe(16_000);
+    expect(contextTarget({ ...small, overBudget: true }, 500)).toBe(500);
+    expect(contextTarget({ ...small, files: [{ ...file, path: "src/auth.ts" }] }, 500)).toBe(500);
+  });
+
   it("assembles instructions, enclosing code, definitions, call sites and untouched tests", async () => {
     const sha = "e".repeat(40);
     const gh = fakeGitHub();
@@ -325,6 +366,25 @@ describe("buildContextPack", () => {
     expect(third.diagnostics.githubFetches).toBe(0);
     expect(third.diagnostics.r2Hits).toBe(0);
     expect(third.diagnostics.memoryHits).toBeGreaterThan(0);
+  });
+
+  it("reduces supplementary context while preserving the instructions and enclosing function", async () => {
+    const path = "src/format.ts";
+    const diff = "diff --git a/src/format.ts b/src/format.ts\n--- a/src/format.ts\n+++ b/src/format.ts\n@@ -2 +2 @@\n-  return 0;\n+  return 1;";
+    const [slice] = chunkDiffFiles(parseUnifiedDiff(diff));
+    const files = {
+      "AGENTS.md": "Keep the output numeric.",
+      [path]: "export function format() {\n  return 1;\n}",
+      "src/format.test.ts": "expect(format()).toBe(1);\n".repeat(300),
+    };
+    const input = { cache: newCache(fakeGitHub(files).client), headSha: "6".repeat(40), part: slice!, maxTokens: 2000 };
+    const full = await buildContextPack(input);
+    const reduced = await buildContextPack({ ...input, adaptiveBudget: true });
+    expect(reduced.diagnostics.targetTokens).toBe(1000);
+    expect(reduced.diagnostics.budgetUsed).toBeLessThan(full.diagnostics.budgetUsed);
+    expect(reduced.sections.slice(0, 2)).toEqual(full.sections.slice(0, 2));
+    expect(renderContextPack(reduced)).toContain("Keep the output numeric.");
+    expect(renderContextPack(reduced)).toContain("return 1;");
   });
 
   it("strictly respects maxTokens at every budget, dropping or excerpting whole blocks only", async () => {

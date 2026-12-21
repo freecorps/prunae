@@ -71,7 +71,7 @@ import { components, internalAction, internalMutation, type ActionCtx } from "./
 import { runPremergeChecks, type PremergeSummary } from "./checks";
 import { laneCapacity } from "./endpoints";
 import { loadPrunaeConfig } from "./githubAccess";
-import { cancelLaneItem, enqueueLaneAction, estimateCallCost, resolveApiKey } from "./llm";
+import { cancelLaneItem, enqueueLaneAction, estimateCallCost, governedStream, resolveApiKey } from "./llm";
 import { pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
 import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
@@ -83,7 +83,7 @@ import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
 import { guardOutbound } from "../src/github/outbound.ts";
-import { streamLlm } from "../src/llm/client.ts";
+import { coordinatePrefixes } from "../src/llm/client.ts";
 import { isLlmError, LlmError } from "../src/llm/errors.ts";
 import { activeEndpoint, exhaustedUntil, nextUsable } from "../src/llm/failover.ts";
 import { openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
@@ -482,13 +482,15 @@ function completer(
     ...(runtime.llmFetch ? { fetch: runtime.llmFetch } : {}),
     ...(runtime.now ? { now: runtime.now } : {}),
   });
-  let current = { endpoint: start, options: optionsFor(start) };
+  let current = { endpoint: start, options: optionsFor(start), coordinate: coordinatePrefixes() };
   const spent = new Set<string>();
   const run = async (request: Parameters<CompleteFn>[0], label: string) => {
     for (;;) {
       const using = current;
       try {
-        return { result: await streamLlm(using.options, request), endpoint: using.endpoint };
+        const result = await using.coordinate(using.options, request, (options, req) =>
+          governedStream(ctx, using.endpoint._id, options, req));
+        return { result, endpoint: using.endpoint };
       } catch (error) {
         if (!isLlmError(error) || error.category !== "quota_exhausted") throw error;
         spent.add(using.endpoint._id);
@@ -503,7 +505,7 @@ function completer(
         const next = nextUsable(start, using.endpoint, known, now());
         if (next === undefined) throw error;
         console.warn(`prunae: endpoint ${using.endpoint.name} quota spent; ${label} and later calls move to ${next.name}`);
-        current = { endpoint: endpoints.find((e) => e._id === next._id) ?? next, options: optionsFor(next) };
+        current = { endpoint: endpoints.find((e) => e._id === next._id) ?? next, options: optionsFor(next), coordinate: coordinatePrefixes() };
       }
     }
   };
@@ -774,6 +776,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
           policySha: review.baseSha,
           part,
           touchedPaths: reviewedPaths,
+          adaptiveBudget: true,
           learnedRules: partRules[i] ?? [],
           repoId: repo._id,
           ...(runtime.contextPackTokens !== undefined ? { maxTokens: runtime.contextPackTokens } : {}),
@@ -1569,7 +1572,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
         now,
       ),
     // The critique holds one review-lane slot; its verifications never run more calls at once than the lane allows.
-    concurrency: laneCapacity(models.critiqueEndpoint).review,
+    concurrency: laneCapacity(models.critiqueEndpoint, now()).review,
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
   });
   outcome.notices.push(...notices);
@@ -2132,7 +2135,14 @@ export const enqueueStage = internalMutation({
     const review = ctx.db.get(reviewId);
     const repo = review ? ctx.db.get(review.repoId) : null;
     if (!review || !repo) return { enqueued: false, reason: "review or repository not found" };
-    const endpoint = pipelineEndpoint(ctx, repo);
+    const roles = ctx.db.query("orgSettings").first()?.modelRoles ?? [];
+    const assigned = (role: string) => {
+      const id = roles.find(r => r.role === role)?.endpointId;
+      const endpoint = id ? ctx.db.get(id) : null;
+      return endpoint?.enabled ? endpoint : null;
+    };
+    const endpoint = (stage.kind === "critique" ? assigned("critique") : null) ??
+      (!repo.endpointId ? assigned("review") : null) ?? pipelineEndpoint(ctx, repo);
     if (!endpoint) return { enqueued: false, reason: "no enabled LLM endpoint" };
     const event = `llm:${laneStageLabel(stage)}`;
     const item = {

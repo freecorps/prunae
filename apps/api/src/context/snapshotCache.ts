@@ -1,3 +1,4 @@
+import { detectLanguage, extractSymbols, SYMBOL_KINDS, type SourceSymbol } from "@freecorps/prunae-core";
 import type { GitHubClient } from "../github/client.ts";
 
 /**
@@ -56,6 +57,18 @@ export interface SnapshotCacheOptions {
   prefix?: string;
 }
 
+// Bump when the extractor or serialized SourceSymbol changes. Avoid R2 round trips for cheap, small inputs.
+const SYMBOL_VERSION = "v1";
+const MIN_SYMBOL_CHARS = 32 * 1024;
+
+function validSymbols(rows: unknown): rows is SourceSymbol[] {
+  return Array.isArray(rows) && rows.every(s =>
+    s && typeof s.name === "string" && SYMBOL_KINDS.includes(s.kind) && typeof s.signature === "string" &&
+    Number.isInteger(s.startLine) && s.startLine > 0 && Number.isInteger(s.endLine) && s.endLine >= s.startLine &&
+    Number.isInteger(s.depth) && s.depth >= 0 && (s.parent === undefined || typeof s.parent === "string"),
+  );
+}
+
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
 function keySegment(value: string): string {
@@ -69,6 +82,7 @@ export class SnapshotCache {
   readonly #github: SnapshotSource;
   readonly #prefix: string;
   readonly #files = new Map<string, Promise<SnapshotFile>>();
+  readonly #symbols = new Map<string, Promise<SourceSymbol[]>>();
   readonly #trees = new Map<string, Promise<SnapshotTree>>();
   readonly #stats: SnapshotCacheStats = { memoryHits: 0, r2Hits: 0, githubFetches: 0, r2Writes: 0, r2WriteErrors: 0 };
 
@@ -184,6 +198,33 @@ export class SnapshotCache {
   async getText(sha: string, path: string): Promise<string | null> {
     const file = await this.getFile(sha, path);
     return file.kind === "text" ? file.text : null;
+  }
+
+  /** Share analysis across commits and renames within the same repository and language. */
+  async getSymbols(path: string, text: string): Promise<SourceSymbol[]> {
+    const language = detectLanguage(path);
+    if (language === "unknown") return [];
+    if (text.length < MIN_SYMBOL_CHARS) return extractSymbols(text, path, language);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+    const key = `${this.#prefix}/${keySegment(this.owner)}/${keySegment(this.repo)}/symbols/${SYMBOL_VERSION}/${language}/${hash}.json`;
+    return this.#memo(this.#symbols, key, async () => {
+      try {
+        const cached = await this.#bucket.get(key);
+        if (cached) {
+          const rows: unknown = await cached.json();
+          if (validSymbols(rows)) {
+            this.#stats.r2Hits++;
+            return rows;
+          }
+        }
+      } catch {
+        // A missing, corrupt or unavailable derived object must never remove evidence.
+      }
+      const rows = extractSymbols(text, path, language);
+      await this.#put(key, JSON.stringify(rows), { kind: "symbols" });
+      return rows;
+    });
   }
 
   /** Reads several files concurrently, preserving input order. */

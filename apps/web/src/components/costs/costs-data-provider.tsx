@@ -1,5 +1,5 @@
 import { useMutation, useQueryState } from "@freecorps/ember-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useSession } from "@/lib/session";
 import {
   COSTS_REFS,
@@ -17,7 +17,6 @@ import {
   type CostsDataValue,
   type EndpointRow,
   type LiveModelRoleDoc,
-  type LiveReviewUsage,
   type ModelRole,
   type MutationOutcome,
   type RoleAssignment,
@@ -25,7 +24,7 @@ import {
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { createPreviewCosts, endpointFromInput, type PreviewCosts } from "./preview-costs";
 
-/** Reviews whose ledger rows feed the live spend breakdown (one `usage:byReview` subscription each). */
+/** Reviews whose ledger rows feed the live spend breakdown. */
 const SPEND_REVIEW_LIMIT = 20;
 
 /**
@@ -33,13 +32,13 @@ const SPEND_REVIEW_LIMIT = 20;
  * has a client, the preview workspace's fixtures otherwise. Mounted with the workspace (inside
  * `ReviewsDataProvider`), so preview edits survive navigating between views.
  */
-export function CostsDataProvider({ children }: { children: ReactNode }) {
+export function CostsDataProvider({ children, active = true }: { children: ReactNode; active?: boolean }) {
   const { session, client, activeOrg } = useSession();
   const orgKey = activeOrg?.id ?? "none";
   if (session?.mode === "live") {
     if (client && activeOrg && !activeOrg.id.startsWith("personal_")) {
       return (
-        <LiveCostsData key={activeOrg.shard} shard={activeOrg.shard} orgKey={orgKey}>
+        <LiveCostsData key={activeOrg.shard} shard={activeOrg.shard} orgKey={orgKey} active={active}>
           {children}
         </LiveCostsData>
       );
@@ -103,18 +102,28 @@ function mergeServerRoles(
   });
 }
 
-function LiveCostsData({ shard, orgKey, children }: { shard: string; orgKey: string; children: ReactNode }) {
-  const endpointsState = useQueryState(COSTS_REFS.endpointsList, {}, { shard });
-  const usageState = useQueryState(COSTS_REFS.usageSummary, {}, { shard });
-  const serverRolesState = useQueryState(COSTS_REFS.endpointsGetModelRoles, {}, { shard });
+function LiveCostsData({
+  shard,
+  orgKey,
+  children,
+  active,
+}: {
+  shard: string;
+  orgKey: string;
+  children: ReactNode;
+  active: boolean;
+}) {
+  const [watchers, setWatchers] = useState(0);
+  const showSpend = active && watchers > 0;
+  const endpointsState = useQueryState(COSTS_REFS.endpointsList, active ? {} : "skip", { shard });
+  const usageState = useQueryState(COSTS_REFS.usageSummary, active ? {} : "skip", { shard });
+  const serverRolesState = useQueryState(COSTS_REFS.endpointsGetModelRoles, active ? {} : "skip", { shard });
   const create = useMutation(COSTS_REFS.endpointsCreate, { shard });
   const update = useMutation(COSTS_REFS.endpointsUpdate, { shard });
   const remove = useMutation(COSTS_REFS.endpointsRemove, { shard });
   const clearExhausted = useMutation(COSTS_REFS.endpointsClearExhausted, { shard });
   const saveModelRoles = useMutation(COSTS_REFS.endpointsSetModelRoles, { shard });
   const { reviews } = useReviewsData();
-  const [watchers, setWatchers] = useState(0);
-  const [reviewUsage, setReviewUsage] = useState<Record<string, LiveReviewUsage>>({});
   const [optimisticRoles, setOptimisticRoles] = useState<RoleAssignment[] | null>(null);
 
   const endpoints = useMemo(
@@ -155,13 +164,13 @@ function LiveCostsData({ shard, orgKey, children }: { shard: string; orgKey: str
   );
 
   const recentReviewIds = useMemo(() => reviews.slice(0, SPEND_REVIEW_LIMIT).map((r) => r.id), [reviews]);
-  const spend = useMemo(
-    () => spendFromReviews(recentReviewIds.flatMap((id) => (reviewUsage[id] ? [reviewUsage[id]] : []))),
-    [recentReviewIds, reviewUsage],
+  const breakdown = useQueryState(
+    COSTS_REFS.usageByReviews,
+    showSpend && recentReviewIds.length > 0 ? { reviewIds: recentReviewIds } : "skip",
+    { shard },
   );
-  const onReviewUsage = useCallback((value: LiveReviewUsage) => {
-    setReviewUsage((prev) => (prev[value.reviewId] === value ? prev : { ...prev, [value.reviewId]: value }));
-  }, []);
+  const stages = breakdown.status === "success" ? breakdown.data : undefined;
+  const spend = useMemo(() => spendFromReviews(stages ?? []), [stages]);
   const watchSpend = useCallback((on: boolean) => setWatchers((n) => Math.max(0, n + (on ? 1 : -1))), []);
 
   const outcome = useCallback(
@@ -177,7 +186,9 @@ function LiveCostsData({ shard, orgKey, children }: { shard: string; orgKey: str
       ? errorMessage(endpointsState.error, "Could not load endpoints.")
       : usageState.status === "error"
         ? errorMessage(usageState.error, "Could not load usage.")
-        : null;
+        : breakdown.status === "error"
+          ? errorMessage(breakdown.error, "Could not load the spend breakdown.")
+          : null;
 
   const value = useMemo<CostsDataValue>(
     () => ({
@@ -218,34 +229,7 @@ function LiveCostsData({ shard, orgKey, children }: { shard: string; orgKey: str
     ],
   );
 
-  return (
-    <>
-      {watchers > 0
-        ? recentReviewIds.map((id) => (
-            <ReviewUsageSubscription key={id} reviewId={id} shard={shard} onValue={onReviewUsage} />
-          ))
-        : null}
-      <CostsDataContext.Provider value={value}>{children}</CostsDataContext.Provider>
-    </>
-  );
-}
-
-/** One live `usage:byReview` subscription. Renders nothing; a failing query just leaves the review out. */
-function ReviewUsageSubscription({
-  reviewId,
-  shard,
-  onValue,
-}: {
-  reviewId: string;
-  shard: string;
-  onValue: (value: LiveReviewUsage) => void;
-}) {
-  const state = useQueryState(COSTS_REFS.usageByReview, { reviewId }, { shard });
-  const data = state.status === "success" ? state.data : undefined;
-  useEffect(() => {
-    if (data) onValue({ ...data, reviewId });
-  }, [data, onValue, reviewId]);
-  return null;
+  return <CostsDataContext.Provider value={value}>{children}</CostsDataContext.Provider>;
 }
 
 /** A live session without a realtime client (server render, tests): honest empty data, never preview fixtures. */

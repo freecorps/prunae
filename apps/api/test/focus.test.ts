@@ -12,7 +12,7 @@ import {
   selectConcernPasses,
   type GenerationSettings,
 } from "../src/review/focus.ts";
-import { PART_SYSTEM_PROMPT, PASS_CHECKLISTS, buildPassUserMessage, lookupFollowUp, renderPriorFindings } from "../src/review/prompts.ts";
+import { PART_SYSTEM_PROMPT, PASS_CHECKLISTS, buildPassUserMessage, passMessage, lookupFollowUp, renderPriorFindings } from "../src/review/prompts.ts";
 
 it("focuses on changed contracts and exits and ignores context and comments", () => {
   expect(focusQuestions(" 1 1  return a;\n   2 +// throw error")).toEqual([]);
@@ -172,6 +172,10 @@ it("keeps the PR description out of bug passes and gives each pass its own check
   // Every pass shares the same prefix (part material), so providers can cache it.
   const shared = state.slice(0, state.indexOf("Focus of this call"));
   expect(logic.startsWith(shared)).toBe(true);
+  for (const kind of ["logic", "state", "intent", "fix_regression"] as const) {
+    const first = passMessage(input, kind);
+    expect(first.content.slice(0, first.cachePrefixChars)).toBe(shared.trimEnd());
+  }
   const intent = buildPassUserMessage(input, "intent");
   expect(intent).toContain("This is safe and fully tested.");
   expect(intent).toContain("Title: Cap drains");

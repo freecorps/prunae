@@ -9,7 +9,21 @@
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const WINDOW_DAYS = 7;
 
+export type PulseCounts = Pick<PulseTotals, "posted" | "accepted" | "rejected">;
+
+export function countFindings(findings: readonly PulseFinding[]): PulseCounts {
+  const counts = { posted: 0, accepted: 0, rejected: 0 };
+  for (const finding of findings) {
+    const outcome = findingOutcome(finding);
+    if (outcome === "draft") continue;
+    counts.posted++;
+    if (outcome !== "open") counts[outcome]++;
+  }
+  return counts;
+}
+
 export interface PulseReview {
+  pulseCounts?: PulseCounts;
   startedAt: number;
   completedAt?: number;
   status: "queued" | "preparing" | "reviewing" | "critiquing" | "publishing" | "completed" | "failed" | "canceled";
@@ -146,6 +160,11 @@ export function buildPulse(input: {
     const bucket = bucketOf(review.startedAt);
     if (!bucket) continue;
     bucket.reviews += 1;
+    if (review.pulseCounts) {
+      bucket.posted += review.pulseCounts.posted;
+      bucket.accepted += review.pulseCounts.accepted;
+      bucket.rejected += review.pulseCounts.rejected;
+    }
     if (review.status === "completed" && review.completedAt !== undefined && review.completedAt >= review.startedAt) {
       bucket.durations.push(review.completedAt - review.startedAt);
     }

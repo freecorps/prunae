@@ -221,31 +221,64 @@ export const byReview = query({
   shard: { org: fromAuth("org") },
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) => {
-    const rows = ctx.db
-      .query("usageLedger")
-      .withIndex("by_review", (q) => q.eq("reviewId", reviewId))
-      .collect();
-    const stages = new Map<string, StageUsage>();
-    const totals = emptyTotals();
-    let durationMs = 0;
-    for (const row of rows) {
-      addToTotals(totals, row);
-      durationMs += row.durationMs;
-      let stage = stages.get(row.stage);
-      if (!stage) {
-        stage = { stage: row.stage, ...emptyTotals(), models: [], durationMs: 0, firstAt: row.createdAt, lastAt: row.createdAt };
-        stages.set(row.stage, stage);
-      }
-      addToTotals(stage, row);
-      stage.durationMs += row.durationMs;
-      stage.firstAt = Math.min(stage.firstAt, row.createdAt);
-      stage.lastAt = Math.max(stage.lastAt, row.createdAt);
-      if (!stage.models.includes(row.model)) stage.models.push(row.model);
-    }
-    return {
-      reviewId,
-      totals: { ...totals, durationMs },
-      stages: [...stages.values()].sort((a, b) => a.firstAt - b.firstAt || a.stage.localeCompare(b.stage)),
-    };
+    const rows = ctx.db.query("usageLedger").withIndex("by_review", q => q.eq("reviewId", reviewId)).collect();
+    return reviewUsage(rows, reviewId);
   },
 });
+
+/** The Costs view follows at most the 20 most recent reviews in one subscription. */
+export const byReviews = query({
+  shard: { org: fromAuth("org") },
+  args: { reviewIds: v.array(v.id("reviews")) },
+  handler: (ctx, { reviewIds }) => {
+    if (reviewIds.length > 20) throw new RangeError("At most 20 reviews per usage query");
+    const ids = [...new Set(reviewIds)];
+    if (!ids.length) return [];
+    // Do not range-scan random review IDs. One bounded time range covers the current dashboard.
+    const groups = new Map<Id<"reviews">, Doc<"usageLedger">[]>();
+    // Ledger entries are inserted after the review. Use the immutable insertion time, since
+    // callers may backdate createdAt. Limit the scan even if the organization was idle for months.
+    const recent = ctx.db.query("reviews").withIndex("by_started").order("desc").take(20)
+      .filter(review => ids.includes(review._id));
+    if (recent.length) {
+      const earliest = Math.min(...recent.map(review => review._creationTime));
+      const scanLimit = 4096;
+      const rows = ctx.db.query("usageLedger")
+        .withIndex("by_creation_time", q => q.gte("_creationTime", earliest))
+        .order("desc").take(scanLimit);
+      const boundary = rows.length === scanLimit ? rows[rows.length - 1]!._creationTime : -Infinity;
+      for (const review of recent) if (review._creationTime > boundary) groups.set(review._id, []);
+      for (const row of rows.reverse()) if (row.reviewId) groups.get(row.reviewId)?.push(row);
+    }
+    return ids.map(reviewId => {
+      // Reviews outside the complete batch and stale selections still have the exact per-review index.
+      const rows = groups.get(reviewId) ?? ctx.db.query("usageLedger").withIndex("by_review", q => q.eq("reviewId", reviewId)).collect();
+      return { reviewId, stages: reviewUsage(rows, reviewId).stages };
+    });
+  },
+});
+
+function reviewUsage(rows: Doc<"usageLedger">[], reviewId: Id<"reviews">) {
+  const stages = new Map<string, StageUsage>();
+  const totals = emptyTotals();
+  let durationMs = 0;
+  for (const row of rows) {
+    addToTotals(totals, row);
+    durationMs += row.durationMs;
+    let stage = stages.get(row.stage);
+    if (!stage) {
+      stage = { stage: row.stage, ...emptyTotals(), models: [], durationMs: 0, firstAt: row.createdAt, lastAt: row.createdAt };
+      stages.set(row.stage, stage);
+    }
+    addToTotals(stage, row);
+    stage.durationMs += row.durationMs;
+    stage.firstAt = Math.min(stage.firstAt, row.createdAt);
+    stage.lastAt = Math.max(stage.lastAt, row.createdAt);
+    if (!stage.models.includes(row.model)) stage.models.push(row.model);
+  }
+  return {
+    reviewId,
+    totals: { ...totals, durationMs },
+    stages: [...stages.values()].sort((a, b) => a.firstAt - b.firstAt || a.stage.localeCompare(b.stage)),
+  };
+}

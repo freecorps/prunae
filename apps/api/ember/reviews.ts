@@ -1,3 +1,5 @@
+import { countFindings } from "../src/overview/pulse.ts";
+import { refreshPulse } from "./overview";
 import { v } from "@freecorps/ember-server";
 import { WorkflowManager } from "@freecorps/ember-workflows";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -192,6 +194,7 @@ function startReview(ctx: MutationCtx, args: NewReview) {
     filesChanged: 0,
     filesReviewed: 0,
     filesSkipped: 0,
+    pulseCounts: { posted: 0, accepted: 0, rejected: 0 },
     findingsPosted: 0,
     totalInputTokens: 0,
     totalCachedTokens: 0,
@@ -850,6 +853,7 @@ export const resolveRechecked = internalMutation({
       ctx.db.patch(id, { status: "resolved", verification: "fixed", resolvedAt: ctx.now });
       closed.add(id);
     }
+    if (closed.size) refreshPulse(ctx, review.priorReviewId);
     // Grouped findings share one comment. Its thread closes only when none of them stays open.
     const stillOpen = new Set(open.filter(f => !closed.has(f._id)).map(f => f.githubCommentId));
     const comments = open.flatMap(f =>
@@ -890,6 +894,7 @@ export const recordCritique = internalMutation({
       });
       if (!r.keep) dismissed += 1;
     }
+    if (dismissed) refreshPulse(ctx, reviewId);
     return { dismissed };
   },
 });
@@ -924,8 +929,10 @@ export const recordPublication = internalMutation({
         ...(u.githubCommentId !== undefined ? { githubCommentId: u.githubCommentId } : {}),
       });
     }
-    const findingsPosted = findingsOf(ctx, reviewId).filter((f) => f.status === "posted").length;
+    const findings = findingsOf(ctx, reviewId);
+    const findingsPosted = findings.filter((f) => f.status === "posted").length;
     ctx.db.patch(reviewId, {
+      pulseCounts: countFindings(findings),
       verdict,
       findingsPosted,
       ...(githubReviewId !== undefined ? { githubReviewId } : {}),

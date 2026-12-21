@@ -5,7 +5,7 @@ import { PREVIEW_SESSION } from "../src/lib/session.ts";
 import { LIVE_SESSION, renderApp, useCleanPage } from "./helpers.tsx";
 
 // Shiki's WASM engine does not load under happy-dom: highlight as plain, escaped HTML so `CodeBlock` still renders.
-vi.mock("shiki", () => ({
+vi.mock("@/lib/highlighter", () => ({
   codeToHtml: async (code: string) =>
     `<pre><code>${code.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code></pre>`,
 }));

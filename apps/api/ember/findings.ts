@@ -10,6 +10,7 @@
  * - proposes a `pending` learned rule (deterministic draft at once, rewritten by a non-thinking `rule_extraction` call
  *   when the repository has a model), audited and waiting for a human in the dashboard.
  */
+import { refreshPulse } from "./overview";
 import { EmberError, v } from "@freecorps/ember-server";
 import { findingFingerprint } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
@@ -88,6 +89,7 @@ export function applyFindingFeedback(
     ...(status !== finding.status ? { status } : {}),
   });
 
+  refreshPulse(ctx, finding.reviewId);
   const result: FeedbackResult = { status, rulesCounted: 0 };
   if (feedback === "helpful") forgetRejection(ctx, finding._id);
   if (feedback !== "dismiss" || wasDismissed) return result;
@@ -224,6 +226,7 @@ export function applyThreadResolution(
 ): Id<"findings">[] {
   const ids = new Set(commentIds);
   const changed: Id<"findings">[] = [];
+  const affected = new Set<Id<"reviews">>();
   const findings = ctx.db
     .query("findings")
     .withIndex("by_repo_pr", (q) => q.eq("repoId", repoId).eq("prNumber", prNumber))
@@ -232,12 +235,15 @@ export function applyThreadResolution(
   for (const f of findings) {
     if (resolved && f.status === "posted") {
       ctx.db.patch(f._id, { status: "resolved", resolvedAt: ctx.now, resolvedVia: "github_thread" });
+      affected.add(f.reviewId);
       changed.push(f._id);
     } else if (!resolved && f.status === "resolved" && f.resolvedVia === "github_thread") {
       ctx.db.patch(f._id, { status: "posted", resolvedAt: undefined, resolvedVia: undefined });
+      affected.add(f.reviewId);
       changed.push(f._id);
     }
   }
+  for (const reviewId of affected) refreshPulse(ctx, reviewId);
   return changed;
 }
 

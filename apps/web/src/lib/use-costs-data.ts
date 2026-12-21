@@ -353,7 +353,7 @@ export const COSTS_REFS = {
   usageSummary: makeFunctionReference<"query", { endpointId?: string; now?: number }, LiveUsageSummary[]>(
     "usage:summaryByEndpoint",
   ),
-  usageByReview: makeFunctionReference<"query", { reviewId: string }, LiveReviewUsage>("usage:byReview"),
+  usageByReviews: makeFunctionReference<"query", { reviewIds: string[] }, LiveReviewUsage[]>("usage:byReviews"),
 } as const;
 
 export function toEndpointRow({ _id, _creationTime: _created, ...doc }: LiveEndpointDoc): EndpointRow {

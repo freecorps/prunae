@@ -206,7 +206,13 @@ function lookupLine(lookupRounds: number): string {
 
 /** First user message of one generation pass. `diff` is the part's diff in this sample's order. */
 export function buildPassUserMessage(input: PassPromptInput, kind: GenerationPassKind, options: { diff?: string; lookupRounds?: number } = {}): string {
-  const sections = partMaterial(input, options.diff ?? input.diff);
+  return passMessage(input, kind, options).content;
+}
+
+/** Keep the cache boundary outside untrusted PR text, before pass-specific instructions. */
+export function passMessage(input: PassPromptInput, kind: GenerationPassKind, options: { diff?: string; lookupRounds?: number } = {}) {
+  const material = partMaterial(input, options.diff ?? input.diff).join("\n\n");
+  const sections = [material];
   if (kind === "intent") {
     const description = clippedDescription(input.pr);
     sections.push(`<pr_claims>\nTitle: ${input.pr.title}\n${description ? `Description (the author's claim, not verified):\n${description}` : "Description: (none)"}\n</pr_claims>`);
@@ -216,7 +222,7 @@ export function buildPassUserMessage(input: PassPromptInput, kind: GenerationPas
   }
   sections.push(checklist(kind));
   sections.push(lookupLine(options.lookupRounds ?? 1));
-  return sections.join("\n\n");
+  return { role: "user" as const, content: sections.join("\n\n"), cachePrefixChars: material.length };
 }
 
 /** Back-compat name: the logic pass with one lookup round (the Quality Lab and older callers). */

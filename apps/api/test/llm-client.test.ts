@@ -1,3 +1,4 @@
+import { coordinatePrefixes } from "../src/llm/client.ts";
 import { describe, expect, it } from "vitest";
 import {
   buildLlmHttpRequest,
@@ -449,7 +450,7 @@ describe("Anthropic Messages streaming", () => {
     expect(result.toolCalls).toEqual([{ id: "toolu_1", name: "submit_review", arguments: '{"findings":[{"line":42}]}' }]);
     expect(result.finishReason).toBe("tool_calls");
     expect(result.rawFinishReason).toBe("tool_use");
-    expect(result.usage).toEqual({ inputTokens: 1050, cachedInputTokens: 900, outputTokens: 240, reasoningTokens: 0 });
+    expect(result.usage).toEqual({ inputTokens: 1050, cachedInputTokens: 900, cacheWritePremiumTokens: 12.5, outputTokens: 240, reasoningTokens: 0 });
     expect(result.protocol).toBe("anthropic-messages");
   });
 
@@ -474,6 +475,16 @@ describe("Anthropic Messages streaming", () => {
 });
 
 describe("stream hedging", () => {
+  it("keeps the primary running when the endpoint has no spare transport slot", async () => {
+    const { fetch, calls } = recordingFetch(() => sseStream(openAiTextStream("primary", [{ delay: 40 }])).response);
+    let checks = 0;
+    const res = await streamLlm({ endpoint: OPENDESIGN, fetch, tryHedge: async () => { checks++; return false; } },
+      baseRequest({ hedgeAfterMs: 5 }));
+    expect(checks).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(res.hedged).toBe(false);
+  });
+
   it("launches a duplicate when the first event is late; first stream to emit wins and aborts the sibling", async () => {
     const streams: ScriptedStream[] = [];
     const { fetch, calls } = recordingFetch((_call, index) => {
@@ -1044,4 +1055,41 @@ describe("refusalBackoffMs", () => {
     expect(refusalBackoffMs(9, undefined, () => 1)).toBe(8_000);
     expect(refusalBackoffMs(1, undefined, () => 0)).toBe(500);
   });
+});
+
+it("caches only the shared review prefix on native Anthropic, leaving proxies and OpenAI unchanged", () => {
+  const request = baseRequest({
+    model: "claude-sonnet-4-6",
+    messages: [{ role: "system", content: "Policy" }, { role: "user", content: "Material\n\nFocus", cachePrefixChars: 8 }],
+  });
+  const cache_control = { type: "ephemeral" };
+  expect(buildLlmHttpRequest(ANTHROPIC, request).body).toMatchObject({
+    system: [{ type: "text", text: "Policy", cache_control }],
+    messages: [{ role: "user", content: [{ type: "text", text: "Material", cache_control }, { type: "text", text: "\n\nFocus" }] }],
+  });
+  for (const endpoint of [OPENDESIGN, { ...ANTHROPIC, baseUrl: "https://proxy.test/v1" }]) {
+    const body = JSON.stringify(buildLlmHttpRequest(endpoint, request).body);
+    expect(body).not.toContain("cache_control");
+    expect(body).not.toContain("cachePrefixChars");
+    expect(body).toContain("Material\\n\\nFocus");
+  }
+});
+
+it("releases matching Anthropic passes at the first event and isolates different prefixes", async () => {
+  const coordinate = coordinatePrefixes();
+  const req = (text: string) => baseRequest({ messages: [{ role: "user", content: text, cachePrefixChars: 4 }] });
+  const starts: string[] = [];
+  let release!: () => void;
+  const send: Parameters<typeof coordinate>[2] = async (opts, request) => {
+    starts.push(request.messages[0]!.content);
+    if (starts.length === 1) release = opts.onFirstEvent!;
+    return new Promise((_, reject) => setTimeout(() => reject(new Error("fixture")), 30));
+  };
+  const call = (text: string) => coordinate({ endpoint: ANTHROPIC }, req(text), send).catch(() => null);
+  const pending = [call("same-A"), call("same-B"), call("diff-C")];
+  expect(starts).toEqual(["same-A", "diff-C"]);
+  release();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(starts).toEqual(["same-A", "diff-C", "same-B"]);
+  await Promise.all(pending);
 });
