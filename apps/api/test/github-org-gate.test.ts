@@ -3,6 +3,7 @@ import {
   evaluateUserAdmission,
   fetchGitHubUserInfoWithOrgs,
   fetchVerifiedGitHubOrgs,
+  githubNoreplyEmail,
   parseCsvList,
   type FetchLike,
 } from "../src/auth/githubOrgGate.ts";
@@ -126,5 +127,42 @@ describe("GitHub org sign-up gate", () => {
         _verifiedGithubOrgs: ["freecorps"],
       },
     });
+  });
+  it("falls back to the GitHub noreply address when the email is private and /user/emails is forbidden", async () => {
+    const calls: string[] = [];
+    const fakeFetch: FetchLike = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      calls.push(url);
+      if (url.endsWith("/user")) {
+        return jsonResponse({ id: 7, login: "PrivateDev", name: null, email: null, avatar_url: "https://img/p.png" });
+      }
+      if (url.endsWith("/user/emails")) {
+        return jsonResponse({ message: "Resource not accessible by integration" }, 403);
+      }
+      if (url.endsWith("/user/orgs?per_page=100")) {
+        return jsonResponse([{ login: "freecorps" }]);
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const info = await fetchGitHubUserInfoWithOrgs("ghu_test", ["freecorps"], fakeFetch, "https://api.github.test");
+    expect(info?.user).toEqual({
+      name: "PrivateDev",
+      email: "7+privatedev@users.noreply.github.com",
+      image: "https://img/p.png",
+      emailVerified: false,
+    });
+    expect(info?.data._verifiedGithubOrgs).toEqual(["freecorps"]);
+
+    const ungated = await fetchGitHubUserInfoWithOrgs("ghu_test", [], fakeFetch, "https://api.github.test");
+    expect(ungated?.user.email).toBe("7+privatedev@users.noreply.github.com");
+    expect(ungated?.data._verifiedGithubOrgs).toEqual([]);
+    expect(calls.filter((u) => u.includes("/user/orgs")).length).toBe(1);
+  });
+
+  it("builds the noreply address only when the profile has both an id and a login", () => {
+    expect(githubNoreplyEmail({ id: 42, login: "Octo" })).toBe("42+octo@users.noreply.github.com");
+    expect(githubNoreplyEmail({ id: 42 })).toBeNull();
+    expect(githubNoreplyEmail({ login: "octo" })).toBeNull();
   });
 });

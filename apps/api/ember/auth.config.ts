@@ -140,18 +140,16 @@ export default defineAuth((env) => {
               clientSecret: githubClientSecret,
               scope: ["read:user", "user:email", "read:org"],
               disableSignUp: disableGithubSignUp,
-              ...(allowedGithubOrgs.length > 0
-                ? {
-                    getUserInfo: async (token: { accessToken?: string }) => {
-                      const accessToken = token.accessToken;
-                      if (!accessToken) return null;
-                      const info = await fetchGitHubUserInfoWithOrgs(accessToken, allowedGithubOrgs);
-                      if (!info) return null;
-                      cacheVerifiedOrgs(accessToken, info.data._verifiedGithubOrgs);
-                      return { user: info.user, data: info.data as never };
-                    },
-                  }
-                : {}),
+              // Always ours, not Better Auth's default: it falls back to the GitHub noreply address when the user's
+              // email is private (the GitHub App has no email permission), and verifies org membership when gated.
+              getUserInfo: async (token: { accessToken?: string }) => {
+                const accessToken = token.accessToken;
+                if (!accessToken) return null;
+                const info = await fetchGitHubUserInfoWithOrgs(accessToken, allowedGithubOrgs);
+                if (!info) return null;
+                if (allowedGithubOrgs.length > 0) cacheVerifiedOrgs(accessToken, info.data._verifiedGithubOrgs);
+                return { user: info.user, data: info.data as never };
+              },
             },
           },
         }
