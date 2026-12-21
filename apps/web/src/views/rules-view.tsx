@@ -8,6 +8,7 @@ import { RuleDialog, type RuleDialogMode } from "@/components/rules/rule-dialog"
 import { RulesTable } from "@/components/rules/rules-table";
 import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { useRulesData, type RuleInput, type RuleRow, type RuleSource, type RuleStatus } from "@/lib/use-rules-data";
 import { PageHeader } from "@/components/common/page-header";
@@ -49,28 +50,34 @@ export function RulesView() {
   const { repositories } = useReviewsData();
   const [status, setStatus] = useState<StatusFilter>("all");
   const [source, setSource] = useState<SourceFilter>("any");
+  const [repository, setRepository] = useState("all");
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [dialog, setDialog] = useState<DialogState>({ open: false, key: 0, mode: "create" });
   const now = useNow(false);
 
-  const bySource = useMemo(
-    () => (source === "any" ? data.rules : data.rules.filter((r) => r.source === source)),
-    [data.rules, source],
+  const filteredRules = useMemo(
+    () =>
+      data.rules.filter(
+        (rule) =>
+          (source === "any" || rule.source === source) &&
+          (repository === "all" || (rule.repoId ?? "global") === repository),
+      ),
+    [data.rules, source, repository],
   );
   const counts = useMemo(() => {
-    const result: Record<StatusFilter, number> = { all: bySource.length, pending: 0, active: 0, disabled: 0 };
-    for (const rule of bySource) result[rule.status] += 1;
+    const result: Record<StatusFilter, number> = { all: filteredRules.length, pending: 0, active: 0, disabled: 0 };
+    for (const rule of filteredRules) result[rule.status] += 1;
     return result;
-  }, [bySource]);
+  }, [filteredRules]);
 
   const pending = useMemo(
-    () => bySource.filter((r) => r.status === "pending").sort((a, b) => b.createdAt - a.createdAt),
-    [bySource],
+    () => filteredRules.filter((r) => r.status === "pending").sort((a, b) => b.createdAt - a.createdAt),
+    [filteredRules],
   );
   const governed = useMemo(
     () =>
-      bySource
+      filteredRules
         .filter((r) => r.status !== "pending" && (status === "all" || r.status === status))
         .sort(
           (a, b) =>
@@ -78,7 +85,7 @@ export function RulesView() {
             b.hitCount - a.hitCount ||
             b.updatedAt - a.updatedAt,
         ),
-    [bySource, status],
+    [filteredRules, status],
   );
 
   const showPending = status === "all" || status === "pending";
@@ -181,6 +188,24 @@ export function RulesView() {
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
+        <Select value={repository} onValueChange={setRepository}>
+          <SelectTrigger
+            size="sm"
+            aria-label="Filter rules by repository"
+            className="max-w-full px-2.5 text-[12.5px] data-[size=sm]:h-7 sm:max-w-60"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All repositories</SelectItem>
+            <SelectItem value="global">Global rules only</SelectItem>
+            {repositories.map((repo) => (
+              <SelectItem key={repo.id} value={repo.id} className="font-mono text-[12px]">
+                {repo.fullName}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <SegmentedControl
           label="Filter rules by status"
           layoutId="rules-status-filter"
@@ -250,6 +275,9 @@ export function RulesView() {
         mode={dialog.mode}
         {...(dialog.rule ? { rule: dialog.rule } : {})}
         repositories={repositories}
+        {...(dialog.mode === "create" && repository !== "all" && repository !== "global"
+          ? { defaultRepoId: repository }
+          : {})}
         onSubmit={submitDialog}
       />
     </div>

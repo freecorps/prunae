@@ -49,19 +49,20 @@ export interface RuleDialogProps {
   mode: RuleDialogMode;
   /** The rule being edited or approved. */
   rule?: RuleRow;
+  defaultRepoId?: string;
   repositories: readonly RepositoryRow[];
   /** Resolves to the outcome; the dialog toasts failures and closes on success (the caller toasts success). */
   onSubmit: (input: RuleInput) => Promise<RuleOutcome>;
 }
 
 /** Create, edit or approve-with-edits a learned rule. Mount with a `key` per opening for fresh state. */
-export function RuleDialog({ open, onOpenChange, mode, rule, repositories, onSubmit }: RuleDialogProps) {
+export function RuleDialog({ open, onOpenChange, mode, rule, defaultRepoId, repositories, onSubmit }: RuleDialogProps) {
   const id = useId();
   const copy = COPY[mode];
   const [text, setText] = useState(rule?.rule ?? "");
   const [pathGlob, setPathGlob] = useState(rule?.pathGlob ?? "");
   const [rationale, setRationale] = useState(rule?.rationale ?? "");
-  const [repoId, setRepoId] = useState(rule?.repoId ?? ALL_REPOS);
+  const [repoId, setRepoId] = useState(rule?.repoId ?? defaultRepoId ?? ALL_REPOS);
   const [errors, setErrors] = useState<RuleErrors>({});
   const [saving, setSaving] = useState(false);
 
