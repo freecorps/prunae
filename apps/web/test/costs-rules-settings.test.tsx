@@ -316,6 +316,26 @@ describe("learned rules governance", () => {
   const rulesTable = () => screen.getByRole("table", { name: "Rules" });
   const ruleRows = () => within(rulesTable()).getAllByRole("row").slice(1);
 
+  it("separates repository and global rules and scopes new rules to the selected repository", async () => {
+    openView("rules");
+    const filter = await screen.findByRole("combobox", { name: "Filter rules by repository" });
+    const select = async (name: string) => {
+      fireEvent.click(filter);
+      fireEvent.click(await screen.findByRole("option", { name }));
+    };
+    await select("Global rules only");
+    expect(statusFilter("All").textContent).toContain("5");
+    expect(rulesTable().textContent).toContain("Raw API keys");
+
+    await select("freecorps/prunae");
+    expect(statusFilter("Pending proposals").textContent).toContain("1");
+    expect(ruleRows()).toHaveLength(1);
+    expect(rulesTable().textContent).toContain("packages/core");
+    fireEvent.click(screen.getByRole("button", { name: "New rule" }));
+    const dialog = screen.getByRole("dialog", { name: "New rule" });
+    expect(within(dialog).getByRole("combobox", { name: "Repository" }).textContent).toContain("freecorps/prunae");
+  });
+
   it("approves a pending proposal into the active rules with a toast", async () => {
     openView("rules");
     await screen.findByRole("heading", { level: 1, name: "Rules" });

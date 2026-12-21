@@ -132,6 +132,7 @@ function UnavailableRulesData({ children }: { children: ReactNode }) {
  * ----------------------------------------------------------------------------------------------------------------- */
 
 function PreviewRulesData({ children }: { children: ReactNode }) {
+  const { repositories } = useReviewsData();
   const [rules, setRules] = useState<RuleRow[]>(() => createPreviewRules(Date.now()));
 
   const value = useMemo<RulesDataValue>(() => {
@@ -152,9 +153,11 @@ function PreviewRulesData({ children }: { children: ReactNode }) {
       },
       create: async (input) => {
         const now = Date.now();
+        const repo = repositories.find((r) => r.id === input.repoId);
         const rule = applyRuleInput(
           {
             id: `rule_${now.toString(36)}`,
+            ...(repo ? { repoId: repo.id, repoFullName: repo.fullName } : {}),
             rule: "",
             source: "manual",
             status: "active",
@@ -177,7 +180,7 @@ function PreviewRulesData({ children }: { children: ReactNode }) {
         return { ok: true };
       },
     };
-  }, [rules]);
+  }, [repositories, rules]);
 
   return <RulesDataContext.Provider value={value}>{children}</RulesDataContext.Provider>;
 }
