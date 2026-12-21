@@ -22,12 +22,13 @@ function excerpt(thread: ChatThread): string {
 export interface ThreadListProps {
   threads: readonly ChatThread[];
   activeId: string | null;
+  emptyLabel: string;
   onSelect: (thread: ChatThread) => void;
   now: number;
 }
 
 /** Conversations, most recently active first. ↑/↓ move between them instantly. */
-export function ThreadList({ threads, activeId, onSelect, now }: ThreadListProps) {
+export function ThreadList({ threads, activeId, emptyLabel, onSelect, now }: ThreadListProps) {
   const listRef = useRef<HTMLUListElement>(null);
 
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
@@ -43,8 +44,11 @@ export function ThreadList({ threads, activeId, onSelect, now }: ThreadListProps
   };
 
   if (threads.length === 0) {
-    return <p className="px-3 py-6 text-center text-[12px] text-muted-foreground">No conversations yet.</p>;
+    return <p className="px-3 py-6 text-center text-[12px] text-muted-foreground">{emptyLabel}</p>;
   }
+
+  // One tab stop: the active thread or, while a search hides it, the first one.
+  const tabStopId = threads.some((t) => t.id === activeId) ? activeId : threads[0]?.id;
 
   return (
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- roving focus for the thread list
@@ -63,7 +67,7 @@ export function ThreadList({ threads, activeId, onSelect, now }: ThreadListProps
               type="button"
               data-thread={thread.id}
               aria-current={active ? "true" : undefined}
-              tabIndex={active || (activeId === null && thread === threads[0]) ? 0 : -1}
+              tabIndex={thread.id === tabStopId ? 0 : -1}
               onClick={() => onSelect(thread)}
               className={cn(
                 "pressable flex w-full flex-col gap-0.5 rounded-md px-2.5 py-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/50",

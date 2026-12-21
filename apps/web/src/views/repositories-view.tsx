@@ -13,7 +13,9 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useSession } from "@/lib/session";
 import { useReviewsData } from "@/lib/use-reviews-data";
+import { useListSearch } from "@/lib/list-search";
 import { cn } from "@/lib/utils";
+import { ListSearch } from "@/components/common/list-search";
 import { PageHeader } from "@/components/common/page-header";
 import { RepoProfileSheet } from "@/components/profile/review-profile-forms";
 
@@ -92,6 +94,8 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
     [repositories],
   );
 
+  const search = useListSearch(sorted, (repo) => repo.fullName);
+
   const autoCount = repositories.filter((r) => r.enabled && r.autoReview).length;
 
   const toggle = async (repo: RepositoryRow, next: boolean) => {
@@ -132,6 +136,15 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
           : {})}
       />
 
+      {search.searchable ? (
+        <ListSearch
+          label="Search repositories"
+          value={search.query}
+          onChange={search.setQuery}
+          className="w-full sm:max-w-72"
+        />
+      ) : null}
+
       <div className="overflow-hidden rounded-xl border border-border bg-card">
         <Table className="text-[13px]">
           <TableHeader>
@@ -162,8 +175,14 @@ export function RepositoriesView({ onOpenReviews }: RepositoriesViewProps) {
                     : "No repositories in this workspace."}
                 </TableCell>
               </TableRow>
+            ) : search.visible.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
+                  No repositories match this search.
+                </TableCell>
+              </TableRow>
             ) : (
-              sorted.map((repo) => {
+              search.visible.map((repo) => {
                 const latest = latestByRepo.get(repo.id);
                 const auto = repo.autoReview;
                 const profile = dashboardProfile(orgProfile?.values, repo);

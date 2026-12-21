@@ -11,12 +11,26 @@ import {
   type SettingField,
   type SettingKey,
 } from "@freecorps/prunae-core/profile";
-import { Lock, RotateCcw } from "lucide-react";
+import { ChevronDown, Lock, RotateCcw } from "lucide-react";
 import { useId, useState } from "react";
 import { Tag } from "@/components/reviews/review-badges";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SELECT_TRIGGER_CLASS,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -299,16 +313,7 @@ function SettingControl({
   }
 }
 
-const choicesText = (value: unknown): string =>
-  Array.isArray(value) ? value.join(", ") : typeof value === "string" ? value : "";
-const normalizedChoices = (text: string): string =>
-  text
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .join(",");
-
-/** `auto` or a comma-separated pick from the options; the server validates and normalizes it. */
+/** `auto`, or a pick of the options in their own order. Clearing the last pick goes back to `auto`. */
 function ChoicesControl({
   id,
   label,
@@ -324,30 +329,47 @@ function ChoicesControl({
   disabled: boolean;
   onChange: (value: unknown) => void;
 }) {
-  const [text, setText] = useState(choicesText(value));
-  // Resync when the layer changes from outside (Revert, a pushed save, a level switch) without rewriting what is being
-  // typed: the typed text is kept while it names the same choices as the new value.
-  const [synced, setSynced] = useState(value);
-  if (value !== synced) {
-    setSynced(value);
-    const next = choicesText(value);
-    if (normalizedChoices(text) !== normalizedChoices(next)) setText(next);
-  }
+  const picked = Array.isArray(value) ? options.filter((option) => value.includes(option)) : [];
+  const toggle = (option: string, on: boolean) => {
+    const next = options.filter((o) => (o === option ? on : picked.includes(o)));
+    onChange(next.length > 0 ? next : "auto");
+  };
+  const item = "font-mono text-[12px]";
   return (
-    <Input
-      id={id}
-      aria-label={label}
-      value={text}
-      placeholder={`auto or ${options.slice(0, 2).join(", ")}`}
-      title={`auto, or any of: ${options.join(", ")}`}
-      spellCheck={false}
-      disabled={disabled}
-      className="h-7 w-48 font-mono text-[12px]"
-      onChange={(event) => {
-        setText(event.target.value);
-        onChange(event.target.value);
-      }}
-    />
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        id={id}
+        aria-label={`${label}: ${picked.join(", ") || "auto"}`}
+        disabled={disabled}
+        data-size="sm"
+        className={cn(SELECT_TRIGGER_CLASS, "h-7 w-48 font-mono text-[12px] data-[size=sm]:h-7")}
+      >
+        <span className="min-w-0 truncate">{picked.join(", ") || "auto"}</span>
+        <ChevronDown className="size-4 opacity-50" aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        <DropdownMenuCheckboxItem
+          className={item}
+          checked={picked.length === 0}
+          onSelect={(event) => event.preventDefault()}
+          onCheckedChange={() => onChange("auto")}
+        >
+          auto
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuSeparator />
+        {options.map((option) => (
+          <DropdownMenuCheckboxItem
+            key={option}
+            className={item}
+            checked={picked.includes(option)}
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={(on) => toggle(option, on)}
+          >
+            {option}
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

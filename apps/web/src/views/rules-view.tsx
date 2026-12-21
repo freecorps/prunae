@@ -2,15 +2,17 @@ import { Inbox, Plus } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { SearchableSelect } from "@/components/common/searchable-select";
 import { SegmentedControl } from "@/components/common/segmented-control";
 import { ProposalCard } from "@/components/rules/proposal-card";
 import { RuleDialog, type RuleDialogMode } from "@/components/rules/rule-dialog";
 import { RulesTable } from "@/components/rules/rules-table";
 import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useListSearch } from "@/lib/list-search";
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { useRulesData, type RuleInput, type RuleRow, type RuleSource, type RuleStatus } from "@/lib/use-rules-data";
+import { ListSearch } from "@/components/common/list-search";
 import { PageHeader } from "@/components/common/page-header";
 
 type StatusFilter = "all" | RuleStatus;
@@ -56,9 +58,11 @@ export function RulesView() {
   const [dialog, setDialog] = useState<DialogState>({ open: false, key: 0, mode: "create" });
   const now = useNow(false);
 
+  const search = useListSearch(data.rules, (rule) => `${rule.rule} ${rule.rationale ?? ""} ${rule.pathGlob ?? ""}`);
+  const foundRules = search.visible;
   const sourceRules = useMemo(
-    () => (source === "any" ? data.rules : data.rules.filter((rule) => rule.source === source)),
-    [data.rules, source],
+    () => (source === "any" ? foundRules : foundRules.filter((rule) => rule.source === source)),
+    [foundRules, source],
   );
   const repositoryCounts = useMemo(() => {
     const totals = new Map<string, number>();
@@ -198,31 +202,43 @@ export function RulesView() {
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
-        <Select value={repository} onValueChange={setRepository}>
-          <SelectTrigger
-            size="sm"
-            aria-label="Filter rules by repository"
-            className="max-w-full px-2.5 text-[12.5px] data-[size=sm]:h-7 sm:max-w-60"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {[
-              { id: "all", fullName: "All repositories" },
-              { id: "global", fullName: "Global rules only" },
-              ...repositories,
-            ].map(({ id, fullName }) => (
-              <SelectItem key={id} value={id} textValue={fullName} className="*:last:min-w-0 *:last:flex-1">
+        {search.searchable ? (
+          <ListSearch
+            label="Search rules"
+            value={search.query}
+            onChange={search.setQuery}
+            className="h-7 w-full sm:w-52"
+          />
+        ) : null}
+        <SearchableSelect
+          value={repository}
+          onValueChange={setRepository}
+          options={[
+            { id: "all", fullName: "All repositories" },
+            { id: "global", fullName: "Global rules only" },
+            ...repositories,
+          ].map(({ id, fullName }) => ({
+            value: id,
+            label: fullName,
+            className: "text-[12.5px]",
+            content: (
+              <>
                 <span className={id === "all" || id === "global" ? "truncate" : "truncate font-mono text-[12px]"}>
                   {fullName}
                 </span>
                 <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
                   {repositoryCounts.get(id) ?? 0}
                 </span>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+              </>
+            ),
+          }))}
+          searchLabel="Search repositories…"
+          emptyText="No repositories match."
+          size="sm"
+          className="max-w-full px-2.5 text-[12.5px] data-[size=sm]:h-7 sm:max-w-60"
+          contentClassName="w-80"
+          aria-label="Filter rules by repository"
+        />
         <SegmentedControl
           label="Filter rules by status"
           layoutId="rules-status-filter"
@@ -249,7 +265,9 @@ export function RulesView() {
           {pending.length === 0 ? (
             <div className="flex items-center gap-2 rounded-xl border border-dashed border-border px-4 py-5 text-[12.5px] text-muted-foreground">
               <Inbox className="size-3.5" aria-hidden="true" />
-              No proposals waiting. Feedback on findings and peer recall propose new rules here.
+              {search.searching
+                ? "No proposals match this search."
+                : "No proposals waiting. Feedback on findings and peer recall propose new rules here."}
             </div>
           ) : (
             <ul className="m-0 flex list-none flex-col gap-2 p-0">

@@ -2,9 +2,10 @@ import { makeFunctionReference } from "@freecorps/ember-client";
 import { Brain, Check, Cog, ListFilter, LoaderCircle, Pencil, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
+import { SearchableSelect } from "@/components/common/searchable-select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useSession } from "@/lib/session";
 import {
@@ -19,7 +20,6 @@ import {
 import { cn } from "@/lib/utils";
 
 const NO_ENDPOINT = "__none__";
-const CUSTOM_MODEL = "__custom__";
 const HEAD = "h-9 text-[11px] font-medium tracking-wide uppercase";
 
 const LIST_MODELS_REF = makeFunctionReference<
@@ -275,34 +275,37 @@ function RoleRow({
         <p className="mt-0.5 pl-5.5 text-[11.5px] text-muted-foreground">{meta.description}</p>
       </TableCell>
       <TableCell>
-        <Select
+        <SearchableSelect
           value={assignment.endpointId ?? NO_ENDPOINT}
           onValueChange={(value) => {
             onChange(assignment.role, { endpointId: value === NO_ENDPOINT ? null : value });
             const target = endpoints.find((e) => e.id === value);
             toast.success(`${meta.label} routed to ${target?.name ?? "no endpoint"}`);
           }}
-        >
-          <SelectTrigger size="sm" className="h-8 w-48 text-[12.5px]" aria-label={`${meta.label} endpoint`}>
-            <SelectValue placeholder="No endpoint" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NO_ENDPOINT} className="text-[12.5px] text-muted-foreground">
-              No endpoint
-            </SelectItem>
-            {endpoints.map((e) => (
-              <SelectItem key={e.id} value={e.id} className="text-[12.5px]" disabled={!e.enabled}>
-                {e.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          options={[
+            { value: NO_ENDPOINT, label: "No endpoint", className: "text-[12.5px] text-muted-foreground" },
+            ...endpoints.map((e) => ({
+              value: e.id,
+              label: e.name,
+              disabled: !e.enabled,
+              className: "text-[12.5px]",
+            })),
+          ]}
+          searchLabel="Search endpoints…"
+          emptyText="No endpoints match."
+          placeholder="No endpoint"
+          size="sm"
+          className="h-8 w-48 text-[12.5px]"
+          aria-label={`${meta.label} endpoint`}
+        />
       </TableCell>
       <TableCell>
         <div className="flex items-center gap-1.5">
           {customMode || options.length === 0 ? (
             <>
               <Input
+                // oxlint-disable-next-line jsx-a11y/no-autofocus -- the user just asked to type the id
+                autoFocus={customMode}
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 onBlur={commitModel}
@@ -336,35 +339,30 @@ function RoleRow({
             </>
           ) : (
             <>
-              <Select
+              <SearchableSelect
                 value={assignment.model}
                 onValueChange={(value) => {
-                  if (value === CUSTOM_MODEL) {
-                    setCustomMode(true);
-                    return;
-                  }
                   onChange(assignment.role, { model: value });
                   toast.success(`${meta.label} now runs on ${value}`);
                 }}
-              >
-                <SelectTrigger size="sm" className="h-8 w-56 font-mono text-[12px]" aria-label={`${meta.label} model`}>
-                  <SelectValue placeholder="Select model" />
-                </SelectTrigger>
-                <SelectContent>
-                  {options.map((id) => (
-                    <SelectItem key={id} value={id} className="font-mono text-[12px]">
-                      {id}
-                    </SelectItem>
-                  ))}
-                  <SelectSeparator />
-                  <SelectItem value={CUSTOM_MODEL} className="text-[12px] text-muted-foreground">
-                    <span className="inline-flex items-center gap-1.5">
+                options={options.map((id) => ({ value: id, label: id, className: "font-mono text-[12px]" }))}
+                searchLabel="Search models…"
+                emptyText="No models match."
+                placeholder="Select model"
+                action={{
+                  content: (
+                    <>
                       <Pencil className="size-3" aria-hidden="true" />
                       Custom model ID…
-                    </span>
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                    </>
+                  ),
+                  onSelect: () => setCustomMode(true),
+                }}
+                size="sm"
+                className="h-8 w-56 font-mono text-[12px]"
+                contentClassName="w-80"
+                aria-label={`${meta.label} model`}
+              />
               {canRefresh ? (
                 <Button
                   type="button"

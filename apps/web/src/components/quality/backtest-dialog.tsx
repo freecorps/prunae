@@ -1,6 +1,8 @@
 import { LoaderCircle } from "lucide-react";
 import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
 import { toast } from "sonner";
+import { ListSearch } from "@/components/common/list-search";
+import { SearchableSelect } from "@/components/common/searchable-select";
 import { SegmentedControl } from "@/components/common/segmented-control";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useListSearch } from "@/lib/list-search";
 import {
   BACKTEST_MODELS,
   formatBytes,
@@ -63,6 +65,10 @@ export function BacktestDialog({ open, onOpenChange, initialA, initialB, fixture
   const totalBytes = chosen.reduce((sum, f) => sum + f.sizeBytes, 0);
   const labelled = chosen.reduce((sum, f) => sum + f.groundTruth, 0);
   const allSelected = chosen.length === fixtures.length && fixtures.length > 0;
+
+  // "Select all" acts on what the search shows; the rest of the selection is kept.
+  const search = useListSearch(fixtures, (f) => `${f.repoFullName}#${f.prNumber} ${f.title}`);
+  const visibleSelected = search.visible.length > 0 && search.visible.every((f) => selected.has(f.r2Key));
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -154,19 +160,36 @@ export function BacktestDialog({ open, onOpenChange, initialA, initialB, fixture
                 className="ml-auto rounded text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 onClick={() => {
                   setError(null);
-                  setSelected(allSelected ? new Set() : new Set(fixtures.map((f) => f.r2Key)));
+                  setSelected((prev) => {
+                    const next = new Set(prev);
+                    for (const f of search.visible) {
+                      if (visibleSelected) next.delete(f.r2Key);
+                      else next.add(f.r2Key);
+                    }
+                    return next;
+                  });
                 }}
               >
-                {allSelected ? "Select none" : "Select all"}
+                {visibleSelected ? "Select none" : "Select all"}
               </button>
             </div>
+            {search.searchable ? (
+              <ListSearch
+                label="Search fixtures"
+                value={search.query}
+                onChange={search.setQuery}
+                className="mx-5 mb-2"
+              />
+            ) : null}
             {fixtures.length === 0 ? (
               <p className="px-5 pb-4 text-[12.5px] text-muted-foreground">
                 No fixtures archived yet: the run replays the org&apos;s default set.
               </p>
+            ) : search.visible.length === 0 ? (
+              <p className="px-5 pb-4 text-[12.5px] text-muted-foreground">No fixtures match this search.</p>
             ) : (
               <ul className="m-0 max-h-52 list-none overflow-y-auto px-3 pb-3">
-                {fixtures.map((fixture) => {
+                {search.visible.map((fixture) => {
                   const checked = selected.has(fixture.r2Key);
                   return (
                     <li key={fixture.r2Key}>
@@ -262,18 +285,15 @@ function ArmFields({
         <Label htmlFor={`${idPrefix}-model`} className="text-[12px] text-muted-foreground">
           Model
         </Label>
-        <Select value={config.model} onValueChange={(model) => onChange({ ...config, model })}>
-          <SelectTrigger id={`${idPrefix}-model`} className="h-8 w-full font-mono text-[12px]">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {models.map((model) => (
-              <SelectItem key={model} value={model} className="font-mono text-[12px]">
-                {model}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <SearchableSelect
+          id={`${idPrefix}-model`}
+          value={config.model}
+          onValueChange={(model) => onChange({ ...config, model })}
+          options={models.map((model) => ({ value: model, label: model, className: "font-mono text-[12px]" }))}
+          searchLabel="Search models…"
+          emptyText="No models match."
+          className="h-8 w-full font-mono text-[12px]"
+        />
       </div>
       <div className="flex flex-col gap-1.5">
         <span className="text-[12px] text-muted-foreground">Reasoning</span>
