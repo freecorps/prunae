@@ -1,4 +1,5 @@
 import { Search } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 
 export interface ListSearchProps {
@@ -11,6 +12,22 @@ export interface ListSearchProps {
 
 /** The search field above a list; pair it with `useListSearch`. */
 export function ListSearch({ value, onChange, label, className }: ListSearchProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Escape clears a search before it closes the dialog or sheet around it. Radix listens on the document in the capture
+  // phase, so stopping the event from the input would be too late: only a window capture listener runs first.
+  useEffect(() => {
+    if (value === "") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.target !== inputRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onChange("");
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [value, onChange]);
+
   return (
     <label
       className={cn(
@@ -20,6 +37,7 @@ export function ListSearch({ value, onChange, label, className }: ListSearchProp
     >
       <Search className="size-3.5 shrink-0" aria-hidden="true" />
       <input
+        ref={inputRef}
         type="search"
         aria-label={label}
         placeholder={label}
@@ -29,7 +47,6 @@ export function ListSearch({ value, onChange, label, className }: ListSearchProp
         onKeyDown={(event) => {
           // Enter must not submit a surrounding form.
           if (event.key === "Enter") event.preventDefault();
-          if (event.key === "Escape") onChange("");
         }}
         className="h-full min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground md:text-[12.5px]"
       />

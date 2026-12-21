@@ -294,7 +294,11 @@ describe("quality lab view", () => {
     expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
     fireEvent.click(within(dialog).getByRole("button", { name: "Select all" }));
     expect(within(dialog).getByTestId("fixture-summary").textContent).toMatch(/^1\/8 PRs/);
-    fireEvent.change(fixtureSearch, { target: { value: "" } });
+    // Escape clears the search and leaves the dialog open.
+    fireEvent.keyDown(fixtureSearch, { key: "Escape" });
+    expect((fixtureSearch as HTMLInputElement).value).toBe("");
+    expect(screen.getByRole("dialog", { name: "New paired backtest" })).toBe(dialog);
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(8);
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /prunae#131/ }));
     expect(within(dialog).getByTestId("fixture-summary").textContent).toMatch(/^2\/8 PRs · 7 labelled issues/);
 
