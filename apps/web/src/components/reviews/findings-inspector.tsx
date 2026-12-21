@@ -25,7 +25,10 @@ export interface FindingsInspectorProps {
 
 /** Findings grouped by severity, one issue per row (its other locations folded under "Also at"). */
 export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps) {
-  const sections = groupFindings(detail.findings);
+  const sections = groupFindings(detail.findings.filter((f) => f.status !== "dismissed"));
+  const dismissed = groupFindings(detail.findings.filter((f) => f.status === "dismissed")).flatMap(
+    (section) => section.groups,
+  );
   const dropped = detail.findings.filter((f) => f.critiqueGrade === "dismissed").length;
   const [given, setGiven] = useState<Record<string, FindingFeedback>>({});
 
@@ -48,7 +51,7 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
     }
   };
 
-  if (sections.length === 0) {
+  if (sections.length === 0 && !dismissed.length && !dropped) {
     return (
       <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-[12.5px] text-muted-foreground">
         {isRunning(detail.review.status)
@@ -81,6 +84,26 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
           </ul>
         </section>
       ))}
+      {dismissed.length > 0 ? (
+        <section aria-label="Dismissed findings">
+          <h3 className="mb-3 text-base font-semibold">
+            Dismissed findings{" "}
+            <span className="ml-1 rounded bg-muted px-1.5 font-mono text-xs">{dismissed.length}</span>
+          </h3>
+          <ul className="divide-y overflow-hidden rounded-lg border bg-muted/20">
+            {dismissed.map((group) => (
+              <li key={group.primary.id}>
+                <FindingItem
+                  group={group}
+                  detail={detail}
+                  given={given[group.primary.id]}
+                  onFeedback={(feedback) => void send(group.primary, feedback)}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {dropped > 0 ? (
         <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
           {dropped} {dropped === 1 ? "draft" : "drafts"} dropped by the verifier
@@ -105,29 +128,34 @@ function FindingItem({
   const dismissed = finding.status === "dismissed" || given === "dismiss";
 
   return (
-    <Collapsible className={cn("group/finding", dismissed && "opacity-60")}>
+    <Collapsible className="group/finding">
       <CollapsibleTrigger
         aria-label={`${finding.title} — ${findingLocation(finding)}`}
-        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left outline-none transition-colors duration-100 hover:bg-accent/50 focus-visible:bg-accent/60"
+        className="grid w-full grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 gap-y-2 px-3 py-4 @2xl:grid-cols-[auto_minmax(0,1fr)_auto] text-left outline-none transition-colors duration-100 hover:bg-accent/50 focus-visible:bg-accent/60"
       >
         <ChevronRight
           aria-hidden="true"
           className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-[var(--ease-out-strong)] group-data-[state=open]/finding:rotate-90 motion-reduce:transition-none"
         />
         <span className="min-w-0 flex-1">
-          <span
-            className={cn("block text-[13px] leading-snug", dismissed && "line-through decoration-muted-foreground/60")}
-          >
+          <span className="block text-sm leading-snug font-medium wrap-anywhere">
             <InlineCode text={finding.title} />
           </span>
-          <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
+          <span className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
             <span className="truncate">{findingLocation(finding)}</span>
             {also.length > 0 ? <span>+{also.length} more</span> : null}
             <span>{finding.category}</span>
           </span>
         </span>
-        <span className="flex shrink-0 items-center gap-1.5">
-          {dismissed ? <span className="text-[11px] text-muted-foreground">Dismissed</span> : null}
+        <span className="col-start-2 flex flex-wrap items-center gap-1.5 @2xl:col-start-3">
+          {finding.status === "dismissed" ? (
+            <span className="inline-flex items-center gap-1 text-xs">
+              <SeverityMark severity={finding.severity} />
+              {SEVERITY_LABEL[finding.severity]}
+            </span>
+          ) : dismissed ? (
+            <span className="text-[11px] text-muted-foreground">Dismissed</span>
+          ) : null}
           {finding.critiqueGrade ? <GradeBadge grade={finding.critiqueGrade} /> : null}
         </span>
       </CollapsibleTrigger>

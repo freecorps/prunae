@@ -1,5 +1,5 @@
 import NumberFlow from "@number-flow/react";
-import { ArrowLeft, ExternalLink } from "lucide-react";
+import { ArrowLeft, ExternalLink, Files, Timer, Coins, MessageSquare, GitPullRequest } from "lucide-react";
 import type { ReactNode, Ref } from "react";
 import { SegmentedControl } from "@/components/common/segmented-control";
 import { Button } from "@/components/ui/button";
@@ -14,11 +14,12 @@ import {
   isRunning,
   pipelineNeedsAttention,
   reviewDurationMs,
+  reviewStateLabel,
   shortSha,
   TRIGGER_LABEL,
 } from "./format";
 import { PipelineTimeline } from "./pipeline-timeline";
-import { CoverageMeter, ReviewStateBadge } from "./review-badges";
+import { ReviewStatusGlyph } from "./review-badges";
 import type { FindingFeedback, ReviewDetail } from "./types";
 import type { DetailTab } from "./format";
 import { useNow } from "./use-now";
@@ -34,7 +35,7 @@ export interface ReviewDetailPanelProps {
 }
 
 /**
- * The selected review: a sticky header (title, state, inline totals, tabs) over Findings · Pipeline · Diagnostics.
+ * The selected review: a scrollable summary and sticky tabs over Findings · Pipeline · Diagnostics.
  * Swapping reviews is instant (it follows j/k), only live state inside it moves.
  */
 export function ReviewDetailPanel({ detail, tab, onTabChange, onFeedback, onBack, ref }: ReviewDetailPanelProps) {
@@ -71,7 +72,7 @@ export function ReviewDetailPanel({ detail, tab, onTabChange, onFeedback, onBack
       ref={ref}
       tabIndex={-1}
       aria-label="Review detail"
-      className="h-full overflow-y-auto outline-none focus-visible:shadow-[inset_2px_0_0_var(--ember)]"
+      className="@container h-full overflow-y-auto dark:bg-[#101113] outline-none focus-visible:shadow-[inset_2px_0_0_var(--ember)]"
     >
       <DetailBody detail={detail} tab={tab} onTabChange={onTabChange} onFeedback={onFeedback} onBack={onBack} />
     </section>
@@ -94,42 +95,38 @@ function DetailBody({
   const { review } = detail;
   const running = isRunning(review.status);
   const now = useNow(running);
-  const findingCount = groupFindings(detail.findings).reduce((sum, section) => sum + section.groups.length, 0);
-  const dismissed = detail.findings.filter((f) => f.status === "dismissed").length;
+  const findingCount = groupFindings(detail.findings.filter((f) => f.status !== "dismissed")).reduce(
+    (sum, section) => sum + section.groups.length,
+    0,
+  );
+  const approved = review.status === "completed" && review.verdict === "approve";
   const attention = pipelineNeedsAttention(detail);
 
   return (
     <>
-      <header className="sticky top-0 z-10 border-b border-border bg-background/92 px-4 pt-4 backdrop-blur-md supports-[backdrop-filter]:bg-background/80 sm:px-6">
-        <div className="flex items-start gap-3">
+      <header className="px-4 pt-4 @2xl:px-10 @2xl:pt-7">
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           {onBack ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              aria-label="Back to reviews"
-              className="pressable -ml-2 size-7 p-0"
-              onClick={onBack}
-            >
-              <ArrowLeft className="size-4" aria-hidden="true" />
+            <Button size="sm" variant="ghost" aria-label="Back to reviews" className="-ml-2 h-10" onClick={onBack}>
+              <ArrowLeft aria-hidden="true" />
+              Reviews
             </Button>
           ) : null}
-          <h2 className="min-w-0 flex-1 text-[15px] leading-snug font-semibold tracking-tight text-pretty">
-            <span className="mr-1.5 font-mono font-normal text-muted-foreground tabular-nums">#{review.prNumber}</span>
-            {review.prTitle}
-          </h2>
-          <Button asChild size="sm" variant="outline" className="pressable h-7 shrink-0 gap-1.5 px-2 text-[12px]">
+          <div className={cn("flex min-w-0 items-center gap-2", onBack && "order-last w-full")}>
+            <GitPullRequest className="size-4 shrink-0" aria-hidden="true" />
+            <span className="wrap-anywhere">{review.repoFullName}</span>
+            <span className="font-mono text-xs">#{review.prNumber}</span>
+          </div>
+          <Button asChild size="sm" variant="outline" className="pressable ml-auto shrink-0">
             <a href={githubPullUrl(review)} target="_blank" rel="noreferrer" aria-label="Open pull request on GitHub">
-              <span className="hidden sm:inline">GitHub</span>
-              <ExternalLink className="size-3.5" aria-hidden="true" />
+              GitHub <ExternalLink className="size-3.5" aria-hidden="true" />
             </a>
           </Button>
         </div>
-
-        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
-          <ReviewStateBadge review={review} />
-          <span className="font-mono text-[11.5px] text-foreground/80">{review.repoFullName}</span>
-          <Dot />
+        <h2 className="mt-4 text-[22px] leading-tight font-semibold tracking-tight text-pretty wrap-anywhere @2xl:text-[28px]">
+          {review.prTitle}
+        </h2>
+        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground wrap-anywhere">
           <span>{review.prAuthor}</span>
           <Dot />
           <span>{TRIGGER_LABEL[review.trigger]}</span>
@@ -139,35 +136,47 @@ function DetailBody({
           <span>{formatAgo(review.startedAt, now)}</span>
         </div>
 
-        <dl className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[12px]">
-          <Metric label="Coverage">
-            <CoverageMeter reviewed={review.filesReviewed} changed={review.filesChanged} live={running} />
+        <div
+          className={cn(
+            "my-5 flex items-center gap-3 rounded-xl border bg-muted/30 p-4",
+            approved && "border-success/25 bg-success/10",
+            running && "border-ember/25 bg-ember-soft",
+            review.status === "failed" && "border-destructive/30 bg-destructive/5",
+          )}
+        >
+          <ReviewStatusGlyph review={review} srLabel={false} className="size-6" />
+          <div>
+            <p className={cn("text-base font-semibold", approved && "text-success")}>{reviewStateLabel(review)}</p>
+            <p className="text-[13px] text-muted-foreground">
+              {review.filesReviewed} of {review.filesChanged} files reviewed.
+              {approved ? " No changes requested." : null}
+            </p>
+          </div>
+        </div>
+        <dl className="mb-5 grid grid-cols-2 gap-y-4 @2xl:grid-cols-4">
+          <Metric icon={<Files />} label="Files reviewed">
+            {review.filesReviewed}/{review.filesChanged}
           </Metric>
-          <Metric label="Findings">
-            <span className="font-mono tabular-nums">{review.findingsPosted}</span>
-            <span className="text-muted-foreground">posted</span>
-            {dismissed > 0 ? (
-              <span className="text-muted-foreground">
-                · <span className="font-mono tabular-nums">{dismissed}</span> dismissed
-              </span>
-            ) : null}
+          <Metric icon={<MessageSquare />} label="Comments posted">
+            {review.findingsPosted}
           </Metric>
-          <Metric label="Duration">
-            <span className="font-mono tabular-nums">{formatDuration(reviewDurationMs(review, now))}</span>
+          <Metric icon={<Timer />} label="Duration">
+            {formatDuration(reviewDurationMs(review, now))}
           </Metric>
-          <Metric label="Cost">
+          <Metric icon={<Coins />} label="Cost">
             <LiveUsd value={review.estimatedUsd} />
             <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
               {review.estimatedPlanCredits.toFixed(3)} cr
             </span>
           </Metric>
         </dl>
-
+      </header>
+      <div className="sticky top-0 z-10 overflow-x-auto border-b bg-background px-4 @2xl:px-10 dark:bg-[#101113]">
         <SegmentedControl
           label="Review sections"
           layoutId="review-detail-tab"
           variant="underline"
-          className="mt-3 border-b-0"
+          className="min-w-max gap-3 border-b-0 @lg:gap-6"
           value={tab}
           onChange={onTabChange}
           options={[
@@ -195,9 +204,9 @@ function DetailBody({
             { id: "diagnostics", label: "Diagnostics", name: "Diagnostics" },
           ]}
         />
-      </header>
+      </div>
 
-      <div className="@container px-4 py-5 sm:px-6">
+      <div className="px-4 py-5 @2xl:px-10">
         {review.error ? (
           <p
             role="alert"
@@ -230,11 +239,16 @@ function LiveUsd({ value }: { value: number }) {
   return <NumberFlow value={value} format={USD_FORMAT} className="font-mono tabular-nums" />;
 }
 
-function Metric({ label, children }: { label: string; children: ReactNode }) {
+function Metric({ icon, label, children }: { icon: ReactNode; label: string; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-1.5">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="flex items-center gap-1.5">{children}</dd>
+    <div className="min-w-0 even:border-l even:pl-3 @2xl:not-first:border-l @2xl:not-first:pl-5">
+      <dt className="flex items-center gap-1.5 text-xs text-muted-foreground [&_svg]:size-4">
+        {icon}
+        {label}
+      </dt>
+      <dd className="mt-1 flex flex-wrap items-center gap-x-2 font-mono text-base tabular-nums wrap-anywhere">
+        {children}
+      </dd>
     </div>
   );
 }

@@ -1,11 +1,12 @@
-import { X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Search, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDefaultLayout, type LayoutStorage } from "react-resizable-panels";
 import { SegmentedControl } from "@/components/common/segmented-control";
 import { ShellToolbar } from "@/components/layout/shell-toolbar";
 import {
   defaultDetailTab,
   matchesFilter,
+  isRunning,
   REVIEW_FILTERS,
   type DetailTab,
   type ReviewFilter,
@@ -28,7 +29,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
-const DESKTOP_QUERY = "(min-width: 768px)";
+const DESKTOP_QUERY = "(min-width: 960px)";
 
 function useIsDesktop(): boolean {
   const [desktop, setDesktop] = useState(() =>
@@ -72,6 +73,8 @@ const splitStorage: LayoutStorage = {
 export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsViewProps) {
   const data = useReviewsData();
   const desktop = useIsDesktop();
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState<ReviewFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // The tab someone picked sticks while they move through reviews; until then each review opens on its default.
@@ -84,17 +87,34 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
     () => (repoFilter ? data.reviews.filter((r) => r.repoFullName === repoFilter) : data.reviews),
     [data.reviews, repoFilter],
   );
+  const matches = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return inRepo.filter((r) =>
+      [r.prTitle, r.repoFullName, r.prAuthor, `#${r.prNumber}`].some((field) => field.toLowerCase().includes(term)),
+    );
+  }, [inRepo, query]);
   const counts = useMemo(() => {
     const result = {} as Record<ReviewFilter, number>;
-    for (const f of REVIEW_FILTERS) result[f.id] = inRepo.filter((r) => matchesFilter(r, f.id)).length;
+    for (const f of REVIEW_FILTERS) result[f.id] = matches.filter((r) => matchesFilter(r, f.id)).length;
     return result;
-  }, [inRepo]);
-  const visible = useMemo(() => inRepo.filter((r) => matchesFilter(r, filter)), [inRepo, filter]);
+  }, [matches]);
+  const visible = useMemo(
+    () =>
+      matches
+        .filter((r) => matchesFilter(r, filter))
+        .sort((a, b) => Number(isRunning(b.status)) - Number(isRunning(a.status))),
+    [matches, filter],
+  );
 
   // The selection follows the filter: a review that falls out of the list hands selection to the first visible one.
   const activeId = visible.some((r) => r.id === selectedId) ? selectedId : (visible[0]?.id ?? null);
   const detail = useReviewDetail(activeId);
   const tab = chosenTab ?? defaultDetailTab(activeId ? detail : null);
+
+  // Keep the summary in view when keyboard navigation changes the review, without moving focus.
+  useLayoutEffect(() => {
+    if (detailRef.current) detailRef.current.scrollTop = 0;
+  }, [activeId]);
 
   // Deep links (`#/reviews?review=<id>`, from ⌘K or a shared URL): each link is applied once, when its review is in
   // the snapshot; it selects the review and widens the filters if they would hide it.
@@ -109,6 +129,7 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
     const review = id ? state.reviews.find((r) => r.id === id) : undefined;
     if (!id || !review) return;
     pendingLink.current = null;
+    setQuery("");
     setSelectedId(id);
     if (state.repoFilter && review.repoFullName !== state.repoFilter) state.onRepoFilterChange?.(null);
     if (!matchesFilter(review, state.filter)) setFilter("all");
@@ -159,7 +180,10 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
       // ↑/↓ and Enter belong to the list only when focus is on it (or nowhere): elsewhere they scroll or press.
       const onList = !target || target === document.body || Boolean(listRef.current?.contains(target));
 
-      if (event.key === "j" || (event.key === "ArrowDown" && onList)) {
+      if (event.key === "/" && !inDetail) {
+        event.preventDefault();
+        searchRef.current?.focus();
+      } else if (event.key === "j" || (event.key === "ArrowDown" && onList)) {
         event.preventDefault();
         move(1);
       } else if (event.key === "k" || (event.key === "ArrowUp" && onList)) {
@@ -187,7 +211,31 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
       : "No reviews match this filter.";
 
   const list = (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col bg-muted/25 dark:bg-[#151619]">
+      <label className="mx-3 mt-4 mb-2 flex shrink-0 items-center gap-2 rounded-lg border bg-background px-3 text-muted-foreground focus-within:ring-2 focus-within:ring-ring/50">
+        <Search className="size-4" aria-hidden="true" />
+        <input
+          type="search"
+          ref={searchRef}
+          aria-label="Search reviews"
+          placeholder="Search reviews"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setQuery("");
+              event.currentTarget.blur();
+            }
+          }}
+          className="h-10 min-w-0 flex-1 text-base text-foreground outline-none placeholder:text-muted-foreground md:text-sm"
+        />
+        {desktop && !query ? (
+          <kbd aria-hidden="true" className="rounded border px-1 text-xs">
+            /
+          </kbd>
+        ) : null}
+      </label>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <ReviewList
           ref={listRef}
@@ -252,7 +300,7 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
         <>
           <div className="min-h-0 flex-1">{list}</div>
           <Drawer open={mobileDetailOpen && activeId !== null} onOpenChange={setMobileDetailOpen}>
-            <DrawerContent className="h-[92svh] data-[vaul-drawer-direction=bottom]:max-h-[92svh]">
+            <DrawerContent className="h-dvh pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=bottom]:max-h-dvh data-[vaul-drawer-direction=bottom]:rounded-none">
               <DrawerTitle className="sr-only">Review detail</DrawerTitle>
               <DrawerDescription className="sr-only">
                 Findings, pipeline and diagnostics of the review
