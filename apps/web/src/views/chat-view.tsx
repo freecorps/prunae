@@ -15,6 +15,7 @@ import { Composer } from "@/components/chat/composer";
 import { PrSelector } from "@/components/chat/pr-selector";
 import { ThreadList } from "@/components/chat/thread-list";
 import { useMediaQuery } from "@/components/chat/use-media-query";
+import { ListSearch } from "@/components/common/list-search";
 import { ShellToolbar } from "@/components/layout/shell-toolbar";
 import { githubPullUrl } from "@/components/reviews/format";
 import { ReviewStatusGlyph } from "@/components/reviews/review-badges";
@@ -22,6 +23,7 @@ import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { useListSearch } from "@/lib/list-search";
 import { cn } from "@/lib/utils";
 import { isStreaming, targetKey, useChatData, type ChatTarget, type ChatThread } from "@/lib/use-chat-data";
 import { useReviewsData } from "@/lib/use-reviews-data";
@@ -104,15 +106,26 @@ function ChatPlayground() {
     composerRef.current?.focus();
   };
 
+  const search = useListSearch(data.threads, (t) => `${t.repoFullName}#${t.prNumber} ${t.prTitle}`);
+
   const threadsColumn = (inSheet: boolean) => (
     <div className="flex h-full min-h-0 flex-col">
       <div className={cn("flex h-10 shrink-0 items-center gap-2 px-4", inSheet && "pr-12")}>
         <h2 className="text-[12px] font-medium text-muted-foreground">Conversations</h2>
         <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">{data.threads.length}</span>
       </div>
+      {search.searchable ? (
+        <ListSearch
+          label="Search conversations"
+          value={search.query}
+          onChange={search.setQuery}
+          className="mx-2 mb-1 shrink-0"
+        />
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <ThreadList
-          threads={data.threads}
+          threads={search.visible}
+          emptyLabel={search.searching ? "No conversations match this search." : "No conversations yet."}
           activeId={thread?.id ?? null}
           onSelect={(t) => {
             select(targetKey(t));

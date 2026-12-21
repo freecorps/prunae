@@ -288,7 +288,13 @@ describe("quality lab view", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Select none" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Start backtest" }));
     expect(within(dialog).getByRole("alert").textContent).toBe("Pick at least one fixture to replay.");
-    fireEvent.click(within(dialog).getByRole("checkbox", { name: /ember#318/ }));
+    // "Select all" / "Select none" act on what the search shows and keep the rest of the selection.
+    const fixtureSearch = within(dialog).getByRole("searchbox", { name: "Search fixtures" });
+    fireEvent.change(fixtureSearch, { target: { value: "ember#318" } });
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Select all" }));
+    expect(within(dialog).getByTestId("fixture-summary").textContent).toMatch(/^1\/8 PRs/);
+    fireEvent.change(fixtureSearch, { target: { value: "" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /prunae#131/ }));
     expect(within(dialog).getByTestId("fixture-summary").textContent).toMatch(/^2\/8 PRs · 7 labelled issues/);
 

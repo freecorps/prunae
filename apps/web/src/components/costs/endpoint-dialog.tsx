@@ -2,6 +2,7 @@ import { CalendarDays, KeyRound, LoaderCircle } from "lucide-react";
 import { motion } from "motion/react";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
+import { SearchableSelect } from "@/components/common/searchable-select";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -15,7 +16,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { PILL_SPRING } from "@/lib/motion";
 import {
@@ -436,29 +436,26 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
                   : "Used while this endpoint's plan quota is spent (same model ids). Prunae switches back when it resets."
               }
             >
-              <Select
+              <SearchableSelect
+                id={`${id}-fallback`}
                 value={draft.fallbackEndpointId === "" ? NO_FALLBACK : draft.fallbackEndpointId}
                 onValueChange={(value) => update({ fallbackEndpointId: value === NO_FALLBACK ? "" : value })}
-              >
-                <SelectTrigger
-                  id={`${id}-fallback`}
-                  size="sm"
-                  className="h-9 w-full text-[12.5px]"
-                  aria-label="Fallback endpoint"
-                >
-                  <SelectValue placeholder="None" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NO_FALLBACK} className="text-[12.5px] text-muted-foreground">
-                    None
-                  </SelectItem>
-                  {fallbackChoices.map((e) => (
-                    <SelectItem key={e.id} value={e.id} className="text-[12.5px]" disabled={!e.enabled}>
-                      {e.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={[
+                  { value: NO_FALLBACK, label: "None", className: "text-[12.5px] text-muted-foreground" },
+                  ...fallbackChoices.map((e) => ({
+                    value: e.id,
+                    label: e.name,
+                    disabled: !e.enabled,
+                    className: "text-[12.5px]",
+                  })),
+                ]}
+                searchLabel="Search endpoints…"
+                emptyText="No endpoints match."
+                placeholder="None"
+                size="sm"
+                className="h-9 w-full text-[12.5px]"
+                aria-label="Fallback endpoint"
+              />
             </FormField>
           </div>
 

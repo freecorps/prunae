@@ -1,6 +1,7 @@
 import { LoaderCircle } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
+import { SearchableSelect } from "@/components/common/searchable-select";
 import type { RepositoryRow } from "@/components/reviews/types";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,7 +14,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
   RULE_MAX_LENGTH,
@@ -139,21 +139,22 @@ export function RuleDialog({ open, onOpenChange, mode, rule, defaultRepoId, repo
                   <Label htmlFor={`${id}-repo`} className="text-[12px] text-muted-foreground">
                     Repository
                   </Label>
-                  <Select value={repoId} onValueChange={setRepoId}>
-                    <SelectTrigger id={`${id}-repo`} className="h-9 w-full text-[12.5px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={ALL_REPOS} className="text-[12.5px]">
-                        All repositories
-                      </SelectItem>
-                      {repositories.map((repo) => (
-                        <SelectItem key={repo.id} value={repo.id} className="font-mono text-[12px]">
-                          {repo.fullName}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchableSelect
+                    id={`${id}-repo`}
+                    value={repoId}
+                    onValueChange={setRepoId}
+                    options={[
+                      { value: ALL_REPOS, label: "All repositories", className: "text-[12.5px]" },
+                      ...repositories.map((repo) => ({
+                        value: repo.id,
+                        label: repo.fullName,
+                        className: "font-mono text-[12px]",
+                      })),
+                    ]}
+                    searchLabel="Search repositories…"
+                    emptyText="No repositories match."
+                    className="h-9 w-full text-[12.5px]"
+                  />
                 </div>
               ) : null}
             </div>

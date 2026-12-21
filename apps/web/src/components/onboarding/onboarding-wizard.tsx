@@ -11,11 +11,13 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useId, useMemo, useState, type ReactNode } from "react";
+import { ListSearch } from "@/components/common/list-search";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { AuthMode } from "@/lib/session";
+import { useListSearch } from "@/lib/list-search";
 import { EASE_IN_OUT, EASE_OUT, PILL_SPRING } from "@/lib/motion";
 import { validateSecretRef } from "@/lib/use-costs-data";
 import { cn } from "@/lib/utils";
@@ -257,7 +259,9 @@ export function OnboardingWizard({
         repos={repos}
         enabled={enabled}
         onToggle={(id, value) => setEnabled((prev) => ({ ...prev, [id]: value }))}
-        onToggleAll={(value) => setEnabled(Object.fromEntries(repos.map((r) => [r.id, value])))}
+        onToggleAll={(ids, value) =>
+          setEnabled((prev) => ({ ...prev, ...Object.fromEntries(ids.map((repoId) => [repoId, value])) }))
+        }
       />
     );
 
@@ -802,9 +806,11 @@ function ReposStep({
   repos: readonly OnboardingRepo[];
   enabled: Record<string, boolean>;
   onToggle: (id: string, value: boolean) => void;
-  onToggleAll: (value: boolean) => void;
+  onToggleAll: (ids: readonly string[], value: boolean) => void;
 }) {
-  const allOn = repos.length > 0 && repos.every((r) => enabled[r.id]);
+  // "Enable all" acts on what the search shows.
+  const search = useListSearch(repos, (r) => `${r.fullName} ${r.language}`);
+  const allOn = search.visible.length > 0 && search.visible.every((r) => enabled[r.id]);
   return (
     <div>
       <StepHeading
@@ -826,14 +832,27 @@ function ReposStep({
             </span>
             <button
               type="button"
-              onClick={() => onToggleAll(!allOn)}
+              onClick={() =>
+                onToggleAll(
+                  search.visible.map((r) => r.id),
+                  !allOn,
+                )
+              }
               className="text-[12px] text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:text-foreground"
             >
               {allOn ? "Disable all" : "Enable all"}
             </button>
           </div>
-          <ul className="divide-y divide-border">
-            {repos.map((repo) => {
+          {search.searchable ? (
+            <ListSearch label="Search repositories" value={search.query} onChange={search.setQuery} className="m-2" />
+          ) : null}
+          {search.visible.length === 0 ? (
+            <p className="px-3 py-6 text-center text-[12.5px] text-muted-foreground">
+              No repositories match this search.
+            </p>
+          ) : null}
+          <ul className="max-h-80 divide-y divide-border overflow-y-auto">
+            {search.visible.map((repo) => {
               const switchId = `repo-${repo.id}`;
               return (
                 <li key={repo.id} className="flex items-center gap-3 px-3 py-2.5">
