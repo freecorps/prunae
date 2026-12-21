@@ -211,7 +211,8 @@ describe("navigation: quality lab and chat", () => {
 
     fireEvent.keyDown(window, { key: "g" });
     fireEvent.keyDown(window, { key: "a" });
-    expect(await screen.findByRole("heading", { level: 1, name: "Ask @prunae" })).toBeTruthy();
+    // A cold test run also transforms the lazy Markdown dependencies on first navigation.
+    expect(await screen.findByRole("heading", { level: 1, name: "Ask @prunae" }, { timeout: 3000 })).toBeTruthy();
     expect(window.location.hash).toBe("#/chat");
   });
 
