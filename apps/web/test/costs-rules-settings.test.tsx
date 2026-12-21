@@ -323,11 +323,11 @@ describe("learned rules governance", () => {
       fireEvent.click(filter);
       fireEvent.click(await screen.findByRole("option", { name }));
     };
-    await select("Global rules only");
+    await select("Global rules only 5");
     expect(statusFilter("All").textContent).toContain("5");
     expect(rulesTable().textContent).toContain("Raw API keys");
 
-    await select("freecorps/prunae");
+    await select("freecorps/prunae 2");
     expect(statusFilter("Pending proposals").textContent).toContain("1");
     expect(ruleRows()).toHaveLength(1);
     expect(rulesTable().textContent).toContain("packages/core");
