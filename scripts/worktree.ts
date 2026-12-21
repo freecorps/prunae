@@ -4,7 +4,7 @@
  *
  *   bun scripts/worktree.ts <create|setup|dev|list|remove|doctor|cleanup|reap> [options]
  */
-import { spawn, spawnSync, type ChildProcess, type SpawnSyncOptions } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncOptions } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -86,7 +86,26 @@ function recordOf(pid: number | undefined): ProcessRecord | undefined {
 
 const alive = (p: ProcessRecord | undefined): p is ProcessRecord => p !== undefined && startTime(p.pid) === p.started;
 
-const devAlive = (d: DevRecord | undefined): boolean => !!d && [d.runner, d.api, d.web].some(alive);
+/** Whether any process is left in the group `pgid`, from one `ps` listing. */
+function groupHasMembers(pgid: number): boolean {
+  const r = spawnSync("ps", ["-A", "-o", "pgid="], { encoding: "utf8" });
+  return r.status === 0 && r.stdout.split("\n").some((line) => Number(line.trim()) === pgid);
+}
+
+/**
+ * A detached service leads its own process group, and the group outlives its leader: `ember dev`'s workerd keeps
+ * running if the `bun` leader dies. So the group counts while it has members, unless the leader pid now belongs to a
+ * different process (a pid is never reused while a group with that id still has members, so a running leader with
+ * another start time means our group is gone).
+ */
+function groupAlive(p: ProcessRecord | undefined): p is ProcessRecord {
+  if (p === undefined || !groupHasMembers(p.pid)) return false;
+  const leader = startTime(p.pid);
+  return leader === null || p.started === "" || leader === p.started;
+}
+
+const devAlive = (d: DevRecord | undefined): boolean =>
+  !!d && (alive(d.runner) || groupAlive(d.api) || groupAlive(d.web));
 
 function signal(pid: number, sig: NodeJS.Signals, group: boolean): void {
   try {
@@ -107,11 +126,13 @@ async function stopRecorded(dev: DevRecord): Promise<number> {
     { p: dev.api, group: true },
     { p: dev.web, group: true },
     { p: dev.runner, group: false },
-  ].filter((t): t is { p: ProcessRecord; group: boolean } => alive(t.p) && t.p.pid !== process.pid);
-  for (const t of targets) signal(t.p.pid, "SIGTERM", t.group);
-  for (let waited = 0; waited < 5000 && targets.some((t) => alive(t.p)); waited += 100) await sleep(100);
-  for (const t of targets) if (alive(t.p)) signal(t.p.pid, "SIGKILL", t.group);
-  return targets.length;
+  ].filter((t): t is { p: ProcessRecord; group: boolean } => t.p !== undefined && t.p.pid !== process.pid);
+  const live = (t: { p: ProcessRecord; group: boolean }) => (t.group ? groupAlive(t.p) : alive(t.p));
+  const running = targets.filter(live);
+  for (const t of running) signal(t.p.pid, "SIGTERM", t.group);
+  for (let waited = 0; waited < 5000 && running.some(live); waited += 100) await sleep(100);
+  for (const t of running) if (live(t)) signal(t.p.pid, "SIGKILL", t.group);
+  return running.length;
 }
 
 // ── ports ────────────────────────────────────────────────────────────────────
@@ -294,40 +315,7 @@ async function dev(only: Service | undefined): Promise<void> {
   }
 
   const env = { ...process.env, FORCE_COLOR: process.env.FORCE_COLOR ?? "1" };
-  const children = new Map<Service, ChildProcess>();
-  const start = (s: Service, args: string[], cwd: string, extra: NodeJS.ProcessEnv = {}) => {
-    const child = spawn("bun", args, {
-      cwd,
-      env: { ...env, ...extra },
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    pipePrefixed(child.stdout, process.stdout, `[${s}] `);
-    pipePrefixed(child.stderr, process.stderr, `[${s}] `);
-    children.set(s, child);
-  };
-  if (services.includes("api")) start("api", ["run", "dev", "--port", String(ports.api)], join(ctx.root, "apps/api"));
-  if (services.includes("web")) {
-    start("web", ["run", "dev"], join(ctx.root, "apps/web"), {
-      PORT: String(ports.web),
-      PRUNAE_API_URL: `http://127.0.0.1:${ports.api}`,
-    });
-  }
-
   const record: DevRecord = { runner: recordOf(process.pid) ?? { pid: process.pid, started: "" } };
-  const api = recordOf(children.get("api")?.pid);
-  const web = recordOf(children.get("web")?.pid);
-  if (api) record.api = api;
-  if (web) record.web = web;
-  await withRegistry(ctx, (reg) => {
-    reg.worktrees[ctx.root] = { slot: reg.worktrees[ctx.root]?.slot ?? MAIN_SLOT, dev: record };
-  });
-
-  console.log(
-    `${ctx.isMain ? "main checkout" : `worktree ${ctx.root}`}\n` +
-      (services.includes("web") ? `  web  http://localhost:${ports.web}\n` : "") +
-      `  api  http://127.0.0.1:${ports.api}${services.includes("api") ? "" : " (not started here)"}`,
-  );
 
   let stopping = false;
   const shutdown = async (code: number) => {
@@ -340,14 +328,45 @@ async function dev(only: Service | undefined): Promise<void> {
     });
     process.exit(code);
   };
-  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, () => void shutdown(0));
-  for (const [s, child] of children) {
+  const start = (s: Service, args: string[], cwd: string, extra: NodeJS.ProcessEnv = {}) => {
+    const child = spawn("bun", args, {
+      cwd,
+      env: { ...env, ...extra },
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    pipePrefixed(child.stdout, process.stdout, `[${s}] `);
+    pipePrefixed(child.stderr, process.stderr, `[${s}] `);
+    if (child.pid !== undefined) {
+      // Recorded even when the leader already died: its group (workerd) may not have, and stopRecorded reaches it.
+      record[s] = recordOf(child.pid) ?? { pid: child.pid, started: "" };
+    }
+    // Attached before any await, so an exit during the registry write below is never missed.
     child.on("exit", (code, sig) => {
       if (stopping) return;
       console.error(`[${s}] exited (${code ?? sig}); stopping the rest.`);
       void shutdown(code ?? 1);
     });
+  };
+  if (services.includes("api")) start("api", ["run", "dev", "--port", String(ports.api)], join(ctx.root, "apps/api"));
+  if (services.includes("web")) {
+    start("web", ["run", "dev"], join(ctx.root, "apps/web"), {
+      PORT: String(ports.web),
+      PRUNAE_API_URL: `http://127.0.0.1:${ports.api}`,
+    });
   }
+
+  await withRegistry(ctx, (reg) => {
+    reg.worktrees[ctx.root] = { slot: reg.worktrees[ctx.root]?.slot ?? MAIN_SLOT, dev: record };
+  });
+
+  console.log(
+    `${ctx.isMain ? "main checkout" : `worktree ${ctx.root}`}\n` +
+      (services.includes("web") ? `  web  http://localhost:${ports.web}\n` : "") +
+      `  api  http://127.0.0.1:${ports.api}${services.includes("api") ? "" : " (not started here)"}`,
+  );
+
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, () => void shutdown(0));
 }
 
 async function cleanup(): Promise<void> {
