@@ -436,6 +436,25 @@ describe("diagnostics, summary coherence and incremental scope", () => {
     })).toEqual([reason]);
   });
 
+  it("recovers missing version 1 ungraded IDs from batches and retries only with complete evidence", () => {
+    const base = {
+      trace: { diagnostics: { findingsDrafted: 2, parts: { degraded: 0, failed: 0 } } },
+      publish: { verdict: { verdict: "comment" } },
+    };
+    const batch = { status: "graded", findingIds: ["a", "b"], ungradedIds: ["b"] };
+    const retry = { status: "graded", findingIds: ["b"], retryOf: 0, ungradedIds: [] };
+    const legacy = { version: 1, outcome: { batches: [batch, retry] } };
+    expect(priorRoundGaps({ ...base, critique: legacy })).toEqual([]);
+    expect(priorRoundGaps({ ...base, critique: { outcome: { batches: [{ ...batch, ungradedIds: [] }] } } })).toEqual([]);
+    expect(priorRoundGaps({ ...base, critique: { outcome: { batches: [batch] } } })).toEqual(["1 draft(s) withheld without a grade"]);
+    const unavailable = ["its critique record is unavailable"];
+    expect(priorRoundGaps({ ...base, critique: { ...legacy, version: 2 } })).toEqual(unavailable);
+    expect(priorRoundGaps({ ...base, critique: { ...legacy, decisions: [{ deferred: true }] } })).toEqual(unavailable);
+    expect(priorRoundGaps({ ...base, critique: { outcome: { batches: [] } } })).toEqual(unavailable);
+    expect(priorRoundGaps({ ...base, critique: { outcome: { batches: [{ status: "graded", findingIds: ["a", "b"] }] } } })).toEqual(unavailable);
+    expect(priorRoundGaps({ ...base, critique: { outcome: { batches: [{ ...batch, findingIds: ["a"], ungradedIds: [] }] } } })).toEqual(unavailable);
+  });
+
   it("treats a previous round as incomplete when it was partial, degraded, or left drafts ungraded", () => {
     const complete = {
       trace: { diagnostics: { parts: { degraded: 0, failed: 0 } } },

@@ -38,6 +38,13 @@ export function neutralSummary(text: string): string {
 // Previous round
 // ---------------------------------------------------------------------------------------------------------------
 
+interface PriorBatch {
+  status?: string;
+  findingIds?: string[];
+  retryOf?: number;
+  ungradedIds?: string[];
+}
+
 /** What the archived traces of a previous round say about its completeness. */
 export interface PriorRoundRecord {
   /** `trace.json` (null when missing). */
@@ -46,9 +53,37 @@ export interface PriorRoundRecord {
    * `critique.json` (null when the round had nothing to grade). Version 1 (batch critique) records `batches`; version 2
    * (per-finding verifier) records only `ungradedIds`: the drafts no verifier call answered.
    */
-  critique: { outcome?: { batches?: { status?: string; findingIds?: string[]; retryOf?: number }[]; ungradedIds?: string[] } } | null;
+  critique: {
+    version?: number;
+    decisions?: { deferred?: boolean }[];
+    outcome?: { batches?: PriorBatch[]; ungradedIds?: string[] };
+  } | null;
   /** `publish.json` (null when missing). */
   publish: { verdict?: { verdict?: string } } | null;
+}
+
+/** A v1 batch could be marked graded even when only some drafts received grades. */
+function legacyUngradedIds(record: PriorRoundRecord): string[] | null {
+  const { critique } = record;
+  const batches = critique?.outcome?.batches;
+  if (!critique || (critique.version !== undefined && critique.version !== 1) || !Array.isArray(batches) || !batches.length) return null;
+  // A deferred decision could override a grade after batching.
+  if (critique.decisions !== undefined && (!Array.isArray(critique.decisions) || critique.decisions.some((d) => !d || d.deferred))) return null;
+  const drafts = new Set<string>();
+  const graded = new Set<string>();
+  for (const batch of batches) {
+    if (!Array.isArray(batch?.findingIds) || !batch.findingIds.length) return null;
+    const missing = batch.ungradedIds;
+    if (batch.status === "graded" && (!Array.isArray(missing) || missing.some((id) => !batch.findingIds?.includes(id)))) return null;
+    for (const id of batch.findingIds) {
+      if (typeof id !== "string" || !id) return null;
+      if (batch.retryOf === undefined) drafts.add(id);
+      if (batch.status === "graded" && !missing?.includes(id)) graded.add(id);
+    }
+  }
+  const expected = record.trace?.diagnostics?.findingsDrafted;
+  if (!drafts.size || (expected !== undefined && drafts.size !== expected)) return null;
+  return [...drafts].filter((id) => !graded.has(id));
 }
 
 /**
@@ -70,8 +105,9 @@ export function priorRoundGaps(record: PriorRoundRecord): string[] {
     if (parts.failed) gaps.push(`${parts.failed} failed part(s)`);
   }
   const outcome = record.critique?.outcome;
-  if (outcome && Array.isArray(outcome.ungradedIds)) {
-    const ungraded = new Set(outcome.ungradedIds);
+  const ids = outcome?.ungradedIds === undefined ? legacyUngradedIds(record) : outcome.ungradedIds;
+  if (outcome && Array.isArray(ids)) {
+    const ungraded = new Set(ids);
     // A batch whose drafts were all graded by single-finding retries left nothing unverified.
     const failed = (outcome.batches ?? []).filter(
       (b) => b.retryOf === undefined && b.status !== "graded" && (b.findingIds ?? []).some((id) => ungraded.has(id)),
