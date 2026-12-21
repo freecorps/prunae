@@ -107,7 +107,7 @@ Inside a checkout:
 ```sh
 bun run dev                  # ember dev + Vite (output prefixed [api] / [web])
 bun run dev:api              # only ember dev, on this checkout's API port
-bun run dev:web              # only Vite, proxying to this checkout's API port
+bun run dev:web              # only Vite, proxying to this checkout's API port (may run beside dev:api)
 bun run worktree:doctor      # ports, isolation, generated files
 bun run worktree:cleanup     # stop this checkout's dev processes
 ```
@@ -115,7 +115,8 @@ bun run worktree:cleanup     # stop this checkout's dev processes
 ### Stopping
 
 `dev` starts `ember dev` and Vite in their own process groups and records their pids (with start times, so a reused pid
-is never signalled) in the registry. Ctrl-C, SIGTERM or SIGHUP stops both groups, workerd included; if either exits, the
+is never signalled) in the registry, one session per invocation: `dev:api` and `dev:web` in two terminals are two
+sessions, and only a service that is already up is refused. Ctrl-C, SIGTERM or SIGHUP stops both groups, workerd included; if either exits, the
 other is stopped too. `cleanup` does the same from another terminal. A worktree deleted while its dev was running (T3 or
 Claude Code removing it, `rm -rf`) leaves an orphan that `list` flags and `reap` stops.
 
