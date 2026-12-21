@@ -142,6 +142,14 @@ export async function fetchVerifiedGitHubOrgs(
   return [...orgs];
 }
 
+/** GitHub's per-account noreply address (`<id>+<login>@users.noreply.github.com`), or null without a login. */
+export function githubNoreplyEmail(profile: Record<string, unknown>): string | null {
+  const login = typeof profile.login === "string" ? profile.login.trim() : "";
+  const id = typeof profile.id === "number" || typeof profile.id === "string" ? String(profile.id).trim() : "";
+  if (!login || !id) return null;
+  return `${id}+${login}@users.noreply.github.com`.toLowerCase();
+}
+
 export interface GitHubOAuthUserInfo {
   user: {
     name: string;
@@ -157,7 +165,8 @@ export interface GitHubOAuthUserInfo {
 }
 
 /**
- * Fetches GitHub user profile, primary verified email, and verified organization memberships for Better Auth's
+ * Fetches GitHub user profile, primary verified email (falling back to the account's noreply address), and verified
+ * organization memberships (only when `allowedOrgs` is non-empty) for Better Auth's
  * `socialProviders.github.getUserInfo`. Attaches `_verifiedGithubOrgs` onto `data` so `user.validateUserInfo` can
  * enforce `SIGNUP_ALLOWED_GITHUB_ORGS` with zero extra round-trips.
  */
@@ -182,7 +191,9 @@ export async function fetchGitHubUserInfoWithOrgs(
     fetchImpl(`${base}/user/emails`, { headers })
       .then(async (res) => (res.ok ? ((await res.json()) as unknown) : null))
       .catch(() => null),
-    fetchVerifiedGitHubOrgs(accessToken, allowedOrgs, fetchImpl, apiBaseUrl),
+    allowedOrgs.length > 0
+      ? fetchVerifiedGitHubOrgs(accessToken, allowedOrgs, fetchImpl, apiBaseUrl)
+      : Promise.resolve<string[]>([]),
   ]);
 
   if (Array.isArray(emailsResult)) {
@@ -198,6 +209,13 @@ export async function fetchGitHubUserInfoWithOrgs(
     emailVerified = matched?.verified === true;
   }
 
+  // The `prunae` GitHub App does not request the "Email addresses" permission, so `/user/emails` answers 403 and a
+  // user whose GitHub email is private has none on `/user`. Fall back to their GitHub noreply address (unique to the
+  // account, never verified here) instead of failing the whole sign-in with `unable_to_get_user_info`.
+  if (!email) {
+    email = githubNoreplyEmail(profile) ?? "";
+    emailVerified = false;
+  }
   if (!email) return null;
 
   const name =
