@@ -28,6 +28,7 @@
 | `docs/PLAN.md` | Product specification & roadmap |
 | `docs/ARCHITECTURE.md` | Technical contracts: sharding, R2 blob layout, staged workflow DAG, workpool lanes |
 | `docs/CONFIG.md` | Review configuration: levels, org/repository/`.prunae.yaml` precedence, every key, the cost guard |
+| `docs/WORKTREES.md` | Parallel checkouts: per-worktree ports and Ember state, T3 Code / Codex actions |
 
 ## Quick Start
 
@@ -36,9 +37,14 @@ Requires **Node >= 24** and **Bun**.
 ```sh
 bun install
 bun run check        # codegen, typecheck, lint, unit + real workerd/R2 tests, web build
-bun run dev:api      # local Ember Worker (Miniflare) + live codegen
-bun run dev:web      # Vite+ dashboard with same-origin proxy to apps/api
+bun run dev          # local Ember Worker (Miniflare) + Vite+ dashboard with same-origin proxy to it
+bun run dev:api      # only the Ember Worker
+bun run dev:web      # only the dashboard
 ```
+
+Every git worktree gets its own ports and Ember dev state: `bun run worktree:create <name>`, or
+`bun run worktree:setup` inside a worktree made by T3 Code, Claude Code, Codex or `git worktree add`. See
+[docs/WORKTREES.md](docs/WORKTREES.md).
 
 ## Live & GitHub App
 

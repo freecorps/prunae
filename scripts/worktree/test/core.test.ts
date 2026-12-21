@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  findWorktree,
+  MAX_SLOT,
+  parseArgs,
+  parseIncludeList,
+  parseRegistry,
+  parseWorktreeList,
+  pickSlot,
+  portsForSlot,
+  worktreeDirName,
+} from "../core.ts";
+
+describe("portsForSlot", () => {
+  it("keeps the main checkout on the project's historical ports", () => {
+    expect(portsForSlot(0)).toEqual({ web: 5185, api: 8787 });
+  });
+
+  it("gives every worktree slot its own pair, clear of ember's dashboard port", () => {
+    expect(portsForSlot(1)).toEqual({ web: 5186, api: 8801 });
+    expect(portsForSlot(MAX_SLOT)).toEqual({ web: 5384, api: 8999 });
+    const seen = new Set<number>();
+    for (let slot = 0; slot <= MAX_SLOT; slot += 1) {
+      const { web, api } = portsForSlot(slot);
+      expect(seen.has(web) || seen.has(api)).toBe(false);
+      expect(api).not.toBe(8788);
+      seen.add(web).add(api);
+    }
+  });
+
+  it("rejects slots outside the range", () => {
+    expect(() => portsForSlot(-1)).toThrow(RangeError);
+    expect(() => portsForSlot(MAX_SLOT + 1)).toThrow(RangeError);
+    expect(() => portsForSlot(1.5)).toThrow(RangeError);
+  });
+});
+
+describe("pickSlot", () => {
+  it("takes the lowest slot nobody holds and whose ports are free", async () => {
+    const busy = new Set([portsForSlot(2).web]);
+    const slot = await pickSlot(new Set([1]), async (p) => !busy.has(p.web) && !busy.has(p.api));
+    expect(slot).toBe(3);
+  });
+
+  it("never hands out the main checkout's slot", async () => {
+    expect(await pickSlot(new Set(), async () => true)).toBe(1);
+  });
+
+  it("fails when every slot is taken", async () => {
+    await expect(pickSlot(new Set(), async () => false)).rejects.toThrow(/worktree:reap/);
+  });
+});
+
+describe("parseRegistry", () => {
+  it("returns an empty registry for missing or corrupt files", () => {
+    expect(parseRegistry(null).worktrees).toEqual({});
+    expect(parseRegistry("{not json").worktrees).toEqual({});
+    expect(parseRegistry("[]").worktrees).toEqual({});
+  });
+
+  it("keeps valid entries and drops malformed ones", () => {
+    const reg = parseRegistry(
+      JSON.stringify({
+        version: 1,
+        worktrees: {
+          "/a": {
+            slot: 1,
+            dev: { runner: { pid: 10, started: "x" }, api: { pid: 11, started: "y" }, web: { pid: "no" } },
+          },
+          "/b": { slot: 999 },
+          "/c": { slot: "1" },
+          "/d": { slot: 2, dev: { api: { pid: 1, started: "z" } } },
+        },
+      }),
+    );
+    expect(reg.worktrees).toEqual({
+      "/a": { slot: 1, dev: { runner: { pid: 10, started: "x" }, api: { pid: 11, started: "y" } } },
+      "/d": { slot: 2 },
+    });
+  });
+});
+
+describe("parseWorktreeList", () => {
+  const porcelain = [
+    "worktree /repo",
+    "HEAD aaaaaaaa",
+    "branch refs/heads/main",
+    "",
+    "worktree /wt/feat-x",
+    "HEAD bbbbbbbb",
+    "branch refs/heads/feat/x",
+    "",
+    "worktree /wt/detached",
+    "HEAD cccccccc",
+    "detached",
+    "prunable gitdir file points to non-existent location",
+    "",
+  ].join("\n");
+
+  it("reads paths, branches and detached or missing worktrees", () => {
+    expect(parseWorktreeList(porcelain)).toEqual([
+      { path: "/repo", head: "aaaaaaaa", branch: "main", bare: false, prunable: false },
+      { path: "/wt/feat-x", head: "bbbbbbbb", branch: "feat/x", bare: false, prunable: false },
+      { path: "/wt/detached", head: "cccccccc", branch: null, bare: false, prunable: true },
+    ]);
+  });
+
+  it("finds a worktree by path, branch or directory name", () => {
+    const list = parseWorktreeList(porcelain);
+    const id = (p: string) => p;
+    expect(findWorktree(list, "/wt/feat-x", id)?.branch).toBe("feat/x");
+    expect(findWorktree(list, "feat/x", id)?.path).toBe("/wt/feat-x");
+    expect(findWorktree(list, "feat-x", id)?.path).toBe("/wt/feat-x");
+    expect(findWorktree(list, "nope", id)).toBeNull();
+  });
+
+  it("refuses an ambiguous name", () => {
+    const list = parseWorktreeList("worktree /a/x\nbranch refs/heads/y\n\nworktree /b/y\nbranch refs/heads/z\n");
+    expect(() => findWorktree(list, "y", (p) => p)).toThrow(/matches 2 worktrees/);
+  });
+});
+
+describe("worktreeDirName", () => {
+  it("flattens branch separators", () => {
+    expect(worktreeDirName("feat/review-cache")).toBe("feat-review-cache");
+  });
+
+  it("rejects names that could escape or are not valid branches", () => {
+    for (const bad of ["../x", "a/../b", "-x", "a b", "x/", "x.lock", ""]) {
+      expect(() => worktreeDirName(bad)).toThrow(/invalid worktree name/);
+    }
+  });
+});
+
+describe("parseIncludeList", () => {
+  it("keeps relative entries and drops comments, absolute paths and parent segments", () => {
+    const text = "# comment\napps/api/.dev.vars\n\n/etc/passwd\nC:\\x\n../secret\na/../../b\n  .env  \r\n";
+    expect(parseIncludeList(text)).toEqual(["apps/api/.dev.vars", ".env"]);
+  });
+});
+
+describe("parseArgs", () => {
+  it("supports --flag, --key value and --key=value", () => {
+    const { positional, flags } = parseArgs(
+      ["name", "--from", "main", "--force", "x", "--into=../wt", "--no-setup"],
+      new Set(["force", "no-setup"]),
+    );
+    expect(positional).toEqual(["name", "x"]);
+    expect(flags).toEqual(
+      new Map<string, string | true>([
+        ["from", "main"],
+        ["force", true],
+        ["into", "../wt"],
+        ["no-setup", true],
+      ]),
+    );
+  });
+});
