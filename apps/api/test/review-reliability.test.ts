@@ -419,6 +419,23 @@ describe("diagnostics, summary coherence and incremental scope", () => {
     );
   });
 
+  it.each([
+    ["missing verdict", { publish: {} }, "its verdict is unavailable"],
+    ["unknown verdict", { publish: { verdict: { verdict: "unknown" } } }, "its verdict is unavailable"],
+    ["empty counters", { trace: { diagnostics: { parts: {} } } }, "its part diagnostics are unavailable"],
+    ["missing failed count", { trace: { diagnostics: { parts: { degraded: 0 } } } }, "its part diagnostics are unavailable"],
+    ["missing degraded count", { trace: { diagnostics: { parts: { failed: 0 } } } }, "its part diagnostics are unavailable"],
+    ["missing ungraded IDs", { critique: { outcome: {} } }, "its critique record is unavailable"],
+    ["missing draft count and critique", { trace: { diagnostics: { parts: { degraded: 0, failed: 0 } } }, critique: null }, "its critique record is unavailable"],
+  ] as const)("rejects an incomplete incremental baseline with %s", (_, patch, reason) => {
+    expect(priorRoundGaps({
+      trace: { diagnostics: { findingsDrafted: 1, parts: { degraded: 0, failed: 0 } } },
+      critique: { outcome: { ungradedIds: [] } },
+      publish: { verdict: { verdict: "approve" } },
+      ...patch,
+    })).toEqual([reason]);
+  });
+
   it("treats a previous round as incomplete when it was partial, degraded, or left drafts ungraded", () => {
     const complete = {
       trace: { diagnostics: { parts: { degraded: 0, failed: 0 } } },

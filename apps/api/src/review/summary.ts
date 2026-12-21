@@ -6,6 +6,7 @@
  * A sentence that asserts a defect is dropped, because every defect Prunae stands behind is posted as a finding
  * (inline or in the summary list) and nothing else may describe one.
  */
+import { VERDICTS } from "@freecorps/prunae-core";
 import type { PartOutcome, SidePassOutcome } from "./runner.ts";
 import type { StageFallbacks } from "./trace.ts";
 
@@ -58,22 +59,27 @@ export interface PriorRoundRecord {
 export function priorRoundGaps(record: PriorRoundRecord): string[] {
   const gaps: string[] = [];
   if (!record.trace || !record.publish) return ["its trace is unavailable"];
-  if (record.publish.verdict?.verdict === "partial") gaps.push("partial verdict");
+  const verdict = record.publish.verdict?.verdict;
+  if (!VERDICTS.some((value) => value === verdict)) gaps.push("its verdict is unavailable");
+  else if (verdict === "partial") gaps.push("partial verdict");
   const parts = record.trace.diagnostics?.parts;
-  if (!parts) gaps.push("its part diagnostics are unavailable");
-  if ((parts?.degraded ?? 0) > 0) gaps.push(`${parts?.degraded} degraded part(s)`);
-  if ((parts?.failed ?? 0) > 0) gaps.push(`${parts?.failed} failed part(s)`);
+  if (!parts || ![parts.degraded, parts.failed].every((n) => n !== undefined && Number.isSafeInteger(n) && n >= 0)) {
+    gaps.push("its part diagnostics are unavailable");
+  } else {
+    if (parts.degraded) gaps.push(`${parts.degraded} degraded part(s)`);
+    if (parts.failed) gaps.push(`${parts.failed} failed part(s)`);
+  }
   const outcome = record.critique?.outcome;
-  if (outcome) {
-    const ungraded = new Set(outcome.ungradedIds ?? []);
+  if (outcome && Array.isArray(outcome.ungradedIds)) {
+    const ungraded = new Set(outcome.ungradedIds);
     // A batch whose drafts were all graded by single-finding retries left nothing unverified.
     const failed = (outcome.batches ?? []).filter(
       (b) => b.retryOf === undefined && b.status !== "graded" && (b.findingIds ?? []).some((id) => ungraded.has(id)),
     ).length;
     if (failed > 0) gaps.push(`${failed} critique batch(es) without grades`);
     if (ungraded.size > 0) gaps.push(`${ungraded.size} draft(s) withheld without a grade`);
-  } else if ((record.trace.diagnostics?.findingsDrafted ?? 0) > 0) {
-    // Drafts were graded but the critique record never reached R2: nothing proves they were all verified.
+  } else if (record.critique || record.trace.diagnostics?.findingsDrafted !== 0) {
+    // Only a round with explicitly zero drafts can omit the critique record.
     gaps.push("its critique record is unavailable");
   }
   return gaps;
