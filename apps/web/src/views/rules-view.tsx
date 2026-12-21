@@ -56,14 +56,24 @@ export function RulesView() {
   const [dialog, setDialog] = useState<DialogState>({ open: false, key: 0, mode: "create" });
   const now = useNow(false);
 
+  const sourceRules = useMemo(
+    () => (source === "any" ? data.rules : data.rules.filter((rule) => rule.source === source)),
+    [data.rules, source],
+  );
+  const repositoryCounts = useMemo(() => {
+    const totals = new Map<string, number>();
+    let total = 0;
+    for (const rule of sourceRules) {
+      if (status !== "all" && rule.status !== status) continue;
+      const id = rule.repoId ?? "global";
+      totals.set(id, (totals.get(id) ?? 0) + 1);
+      total++;
+    }
+    return totals.set("all", total);
+  }, [sourceRules, status]);
   const filteredRules = useMemo(
-    () =>
-      data.rules.filter(
-        (rule) =>
-          (source === "any" || rule.source === source) &&
-          (repository === "all" || (rule.repoId ?? "global") === repository),
-      ),
-    [data.rules, source, repository],
+    () => (repository === "all" ? sourceRules : sourceRules.filter((rule) => (rule.repoId ?? "global") === repository)),
+    [sourceRules, repository],
   );
   const counts = useMemo(() => {
     const result: Record<StatusFilter, number> = { all: filteredRules.length, pending: 0, active: 0, disabled: 0 };
@@ -197,11 +207,18 @@ export function RulesView() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All repositories</SelectItem>
-            <SelectItem value="global">Global rules only</SelectItem>
-            {repositories.map((repo) => (
-              <SelectItem key={repo.id} value={repo.id} className="font-mono text-[12px]">
-                {repo.fullName}
+            {[
+              { id: "all", fullName: "All repositories" },
+              { id: "global", fullName: "Global rules only" },
+              ...repositories,
+            ].map(({ id, fullName }) => (
+              <SelectItem key={id} value={id} textValue={fullName} className="*:last:min-w-0 *:last:flex-1">
+                <span className={id === "all" || id === "global" ? "truncate" : "truncate font-mono text-[12px]"}>
+                  {fullName}
+                </span>
+                <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                  {repositoryCounts.get(id) ?? 0}
+                </span>
               </SelectItem>
             ))}
           </SelectContent>
