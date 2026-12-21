@@ -65,6 +65,39 @@ describe("reviews view", () => {
     expect(row(312).textContent).toContain("Failed");
   });
 
+  it("searches the grouped list and clears the query with Escape", async () => {
+    openView("reviews");
+    await screen.findByRole("list", { name: "Reviews" });
+    expect(rows().slice(0, 2)).toEqual([row(142), row(44)]);
+    fireEvent.keyDown(document.body, { key: "/" });
+    const input = screen.getByRole("searchbox", { name: "Search reviews" });
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: "#139" } });
+    expect(rows()).toHaveLength(1);
+    expect(detailTitle()).toContain("the review pipeline");
+    expect(detail().textContent).toContain("No changes requested.");
+    fireEvent.change(input, { target: { value: "LIN-PARK" } });
+    expect(row(142)).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(rows()).toHaveLength(7);
+  });
+
+  it("opens the detail on small screens and returns to the list", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      matchMedia(query === "(min-width: 960px)" ? "(min-width: 9999px)" : query),
+    );
+    openView("reviews");
+    await screen.findByRole("list", { name: "Reviews" });
+    expect(screen.queryByRole("region", { name: "Review detail" })).toBeNull();
+    fireEvent.click(row(139));
+    const back = await screen.findByRole("button", { name: "Back to reviews" });
+    expect(detailTitle()).toContain("the review pipeline");
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(back);
+    expect(dialog.getAttribute("data-state")).toBe("closed");
+  });
+
   it("filters by live status and verdict", async () => {
     openView("reviews");
     await screen.findByRole("list", { name: "Reviews" });
@@ -105,7 +138,9 @@ describe("reviews view", () => {
     expect(detailTitle()).toContain("stream part progress");
     expect(row(142).getAttribute("aria-current")).toBe("true");
 
+    detail().scrollTop = 400;
     fireEvent.click(row(318));
+    expect(detail().scrollTop).toBe(0);
     expect(detailTitle()).toContain("resume step after DO eviction");
     expect(row(318).getAttribute("aria-current")).toBe("true");
 
@@ -197,7 +232,10 @@ describe("reviews view", () => {
 
     fireEvent.click(within(critical).getByRole("button", { name: "Dismiss" }));
     expect(await screen.findByText("Finding dismissed")).toBeTruthy();
-    await waitFor(() => expect(critical.textContent).toContain("Dismissed"));
+    const dismissed = await within(detail()).findByRole("region", { name: "Dismissed findings" });
+    expect(dismissed.textContent).toContain("Journal cursor");
+    expect(within(dismissed).getAllByRole("button")).toHaveLength(1);
+    expect(within(detail()).queryByRole("region", { name: "Critical findings" })).toBeNull();
   });
 
   it("shows diagnostics as a tab: skipped files, stage notices, tokens and the trace key", async () => {

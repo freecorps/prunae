@@ -7,7 +7,7 @@ import {
   isRunning,
   repoShortName,
   reviewDurationMs,
-  STATUS_LABEL,
+  reviewStateLabel,
   TRIGGER_LABEL,
 } from "./format";
 import { ReviewStatusGlyph } from "./review-badges";
@@ -26,11 +26,11 @@ export interface ReviewListProps {
 /**
  * Master list: two lines per review. A status glyph carries the state (no bordered badges), the title gets the
  * whole first line, and the second line is plain meta text. Selection changes are frequent (j/k, ↑/↓), so they are
- * instant: no row motion, only a static highlight and an ember rule on the selected row.
+ * instant: no row motion, a neutral selection, with ember reserved for hover.
  */
 export function ReviewList({ reviews, selectedId, onSelect, loading = false, emptyLabel, ref }: ReviewListProps) {
-  const anyRunning = reviews.some((r) => isRunning(r.status));
-  const now = useNow(anyRunning);
+  const runningCount = reviews.filter((r) => isRunning(r.status)).length;
+  const now = useNow(runningCount > 0);
 
   // A canceled run of a PR that has a newer run is noise: keep it listed, but quiet.
   const superseded = useMemo(() => {
@@ -62,12 +62,18 @@ export function ReviewList({ reviews, selectedId, onSelect, loading = false, emp
   }
 
   return (
-    <ul ref={ref} aria-label="Reviews" className="divide-y divide-border">
-      {reviews.map((review) => (
+    <ul ref={ref} aria-label="Reviews" className="px-3 pb-3">
+      {reviews.map((review, index) => (
         <li key={review.id}>
+          {index === 0 || index === runningCount ? (
+            <h3 className="px-2.5 pt-3 pb-1.5 text-xs font-medium text-muted-foreground">
+              {index < runningCount ? `In progress (${runningCount})` : "Recent"}
+            </h3>
+          ) : null}
           <ReviewListRow
             review={review}
             now={now}
+            mobile={selectedId === null}
             selected={review.id === selectedId}
             quiet={superseded.has(review.id)}
             onSelect={() => onSelect(review.id)}
@@ -82,18 +88,19 @@ function ReviewListRow({
   review,
   now,
   selected,
+  mobile,
   quiet,
   onSelect,
 }: {
   review: ReviewRow;
   now: number;
   selected: boolean;
+  mobile: boolean;
   quiet: boolean;
   onSelect: () => void;
 }) {
   const running = isRunning(review.status);
   const failed = review.status === "failed";
-  const coverage = review.filesChanged > 0 ? Math.min(1, review.filesReviewed / review.filesChanged) : 0;
 
   return (
     // Roving tab stop: only the selected row is in the tab order; j/k and ↑/↓ move the selection.
@@ -102,33 +109,33 @@ function ReviewListRow({
       id={`review-option-${review.id}`}
       aria-current={selected ? "true" : undefined}
       aria-label={`#${review.prNumber} ${review.prTitle} · ${review.repoFullName}`}
+      aria-describedby={`review-meta-${review.id}`}
       data-review-id={review.id}
-      tabIndex={selected ? 0 : -1}
+      tabIndex={selected || mobile ? 0 : -1}
       onClick={onSelect}
       className={cn(
-        "relative grid w-full cursor-default grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-left outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset",
-        selected ? "bg-accent" : "hover:bg-accent/50",
+        "grid w-full cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1 rounded-lg px-2.5 py-3 text-left outline-none hover:bg-ember-soft dark:hover:bg-[#30251f] focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset",
+        selected && "bg-accent dark:bg-[#222327]",
         quiet && !selected && "opacity-55",
       )}
     >
-      {selected ? <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5 bg-ember" /> : null}
-      <ReviewStatusGlyph review={review} />
-      <span className="min-w-0 truncate text-[13px] leading-5 font-medium">
-        <span className="mr-1.5 font-mono text-[12px] font-normal text-muted-foreground tabular-nums">
-          #{review.prNumber}
-        </span>
+      <ReviewStatusGlyph review={review} className="mt-0.5 size-4" />
+      <span
+        className={cn("min-w-0 text-sm leading-5 font-medium wrap-anywhere", selected ? "line-clamp-2" : "truncate")}
+      >
         {review.prTitle}
       </span>
       <span
         className={cn("font-mono text-[11px] tabular-nums", running ? "text-ember" : "text-muted-foreground")}
         title={new Date(review.startedAt).toLocaleString()}
       >
-        {running ? "live" : formatAgeShort(review.startedAt, now)}
+        {running ? `${review.filesReviewed}/${review.filesChanged}` : formatAgeShort(review.startedAt, now)}
       </span>
 
       <span
+        id={`review-meta-${review.id}`}
         className={cn(
-          "col-span-2 col-start-2 flex min-w-0 items-center gap-1.5 text-[11.5px] leading-4 whitespace-nowrap",
+          "col-span-2 col-start-2 flex min-w-0 items-center gap-1.5 text-xs leading-4 whitespace-nowrap",
           failed ? "text-destructive" : "text-muted-foreground",
         )}
       >
@@ -138,43 +145,20 @@ function ReviewListRow({
           </span>
         ) : (
           <>
-            <span className="truncate">{repoShortName(review.repoFullName)}</span>
+            <span className="truncate">
+              {repoShortName(review.repoFullName)} #{review.prNumber}
+            </span>
             <Sep />
             <span className="truncate">{review.prAuthor}</span>
-            <Sep />
             {running ? (
-              <>
-                <span className="text-ember">{STATUS_LABEL[review.status]}</span>
-                <Sep />
-                <span
-                  aria-hidden="true"
-                  className="relative h-[3px] w-8 shrink-0 overflow-hidden rounded-full bg-muted"
-                >
-                  <span
-                    className="absolute inset-0 origin-left rounded-full bg-ember transition-transform duration-300 ease-[var(--ease-out-strong)] motion-reduce:transition-none"
-                    style={{ transform: `scaleX(${coverage})` }}
-                  />
-                </span>
-                <span className="font-mono text-[11px] tabular-nums">
-                  {review.filesReviewed}/{review.filesChanged}
-                  <span className="sr-only"> files reviewed</span>
-                </span>
-              </>
+              <span className="sr-only">
+                live {reviewStateLabel(review)} {review.filesReviewed}/{review.filesChanged} files reviewed
+              </span>
             ) : (
-              <>
-                <span>{review.status === "canceled" ? "canceled" : TRIGGER_LABEL[review.trigger]}</span>
-                <Sep />
-                <span className="font-mono text-[11px] tabular-nums">
-                  {formatDuration(reviewDurationMs(review, now))}
-                </span>
-                <Sep />
-                <span
-                  className="font-mono text-[11px] tabular-nums"
-                  title={`${review.estimatedPlanCredits.toFixed(3)} plan credits`}
-                >
-                  {formatUsd(review.estimatedUsd)}
-                </span>
-              </>
+              <span className="sr-only">
+                {reviewStateLabel(review)} {TRIGGER_LABEL[review.trigger]}{" "}
+                {formatDuration(reviewDurationMs(review, now))} {formatUsd(review.estimatedUsd)}
+              </span>
             )}
           </>
         )}
