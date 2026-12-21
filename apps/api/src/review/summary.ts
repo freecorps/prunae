@@ -6,6 +6,7 @@
  * A sentence that asserts a defect is dropped, because every defect Prunae stands behind is posted as a finding
  * (inline or in the summary list) and nothing else may describe one.
  */
+import { VERDICTS } from "@freecorps/prunae-core";
 import type { PartOutcome, SidePassOutcome } from "./runner.ts";
 import type { StageFallbacks } from "./trace.ts";
 
@@ -37,6 +38,13 @@ export function neutralSummary(text: string): string {
 // Previous round
 // ---------------------------------------------------------------------------------------------------------------
 
+interface PriorBatch {
+  status?: string;
+  findingIds?: string[];
+  retryOf?: number;
+  ungradedIds?: string[];
+}
+
 /** What the archived traces of a previous round say about its completeness. */
 export interface PriorRoundRecord {
   /** `trace.json` (null when missing). */
@@ -45,9 +53,37 @@ export interface PriorRoundRecord {
    * `critique.json` (null when the round had nothing to grade). Version 1 (batch critique) records `batches`; version 2
    * (per-finding verifier) records only `ungradedIds`: the drafts no verifier call answered.
    */
-  critique: { outcome?: { batches?: { status?: string; findingIds?: string[]; retryOf?: number }[]; ungradedIds?: string[] } } | null;
+  critique: {
+    version?: number;
+    decisions?: { deferred?: boolean }[];
+    outcome?: { batches?: PriorBatch[]; ungradedIds?: string[] };
+  } | null;
   /** `publish.json` (null when missing). */
   publish: { verdict?: { verdict?: string } } | null;
+}
+
+/** A v1 batch could be marked graded even when only some drafts received grades. */
+function legacyUngradedIds(record: PriorRoundRecord): string[] | null {
+  const { critique } = record;
+  const batches = critique?.outcome?.batches;
+  if (!critique || (critique.version !== undefined && critique.version !== 1) || !Array.isArray(batches) || !batches.length) return null;
+  // A deferred decision could override a grade after batching.
+  if (critique.decisions !== undefined && (!Array.isArray(critique.decisions) || critique.decisions.some((d) => !d || d.deferred))) return null;
+  const drafts = new Set<string>();
+  const graded = new Set<string>();
+  for (const batch of batches) {
+    if (!Array.isArray(batch?.findingIds) || !batch.findingIds.length) return null;
+    const missing = batch.ungradedIds;
+    if (batch.status === "graded" && (!Array.isArray(missing) || missing.some((id) => !batch.findingIds?.includes(id)))) return null;
+    for (const id of batch.findingIds) {
+      if (typeof id !== "string" || !id) return null;
+      if (batch.retryOf === undefined) drafts.add(id);
+      if (batch.status === "graded" && !missing?.includes(id)) graded.add(id);
+    }
+  }
+  const expected = record.trace?.diagnostics?.findingsDrafted;
+  if (!drafts.size || (expected !== undefined && drafts.size !== expected)) return null;
+  return [...drafts].filter((id) => !graded.has(id));
 }
 
 /**
@@ -58,22 +94,28 @@ export interface PriorRoundRecord {
 export function priorRoundGaps(record: PriorRoundRecord): string[] {
   const gaps: string[] = [];
   if (!record.trace || !record.publish) return ["its trace is unavailable"];
-  if (record.publish.verdict?.verdict === "partial") gaps.push("partial verdict");
+  const verdict = record.publish.verdict?.verdict;
+  if (!VERDICTS.some((value) => value === verdict)) gaps.push("its verdict is unavailable");
+  else if (verdict === "partial") gaps.push("partial verdict");
   const parts = record.trace.diagnostics?.parts;
-  if (!parts) gaps.push("its part diagnostics are unavailable");
-  if ((parts?.degraded ?? 0) > 0) gaps.push(`${parts?.degraded} degraded part(s)`);
-  if ((parts?.failed ?? 0) > 0) gaps.push(`${parts?.failed} failed part(s)`);
+  if (!parts || ![parts.degraded, parts.failed].every((n) => n !== undefined && Number.isSafeInteger(n) && n >= 0)) {
+    gaps.push("its part diagnostics are unavailable");
+  } else {
+    if (parts.degraded) gaps.push(`${parts.degraded} degraded part(s)`);
+    if (parts.failed) gaps.push(`${parts.failed} failed part(s)`);
+  }
   const outcome = record.critique?.outcome;
-  if (outcome) {
-    const ungraded = new Set(outcome.ungradedIds ?? []);
+  const ids = outcome?.ungradedIds === undefined ? legacyUngradedIds(record) : outcome.ungradedIds;
+  if (outcome && Array.isArray(ids)) {
+    const ungraded = new Set(ids);
     // A batch whose drafts were all graded by single-finding retries left nothing unverified.
     const failed = (outcome.batches ?? []).filter(
       (b) => b.retryOf === undefined && b.status !== "graded" && (b.findingIds ?? []).some((id) => ungraded.has(id)),
     ).length;
     if (failed > 0) gaps.push(`${failed} critique batch(es) without grades`);
     if (ungraded.size > 0) gaps.push(`${ungraded.size} draft(s) withheld without a grade`);
-  } else if ((record.trace.diagnostics?.findingsDrafted ?? 0) > 0) {
-    // Drafts were graded but the critique record never reached R2: nothing proves they were all verified.
+  } else if (record.critique || record.trace.diagnostics?.findingsDrafted !== 0) {
+    // Only a round with explicitly zero drafts can omit the critique record.
     gaps.push("its critique record is unavailable");
   }
   return gaps;
