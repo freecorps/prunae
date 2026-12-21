@@ -66,16 +66,26 @@ describe("parseRegistry", () => {
         worktrees: {
           "/a": {
             slot: 1,
-            dev: { runner: { pid: 10, started: "x" }, api: { pid: 11, started: "y" }, web: { pid: "no" } },
+            sessions: [
+              { runner: { pid: 10, started: "x" }, api: { pid: 11, started: "y" }, web: { pid: "no" } },
+              { runner: { pid: 20, started: "w" }, web: { pid: 21, started: "v" } },
+              { api: { pid: 30, started: "u" } },
+            ],
           },
           "/b": { slot: 999 },
           "/c": { slot: "1" },
-          "/d": { slot: 2, dev: { api: { pid: 1, started: "z" } } },
+          "/d": { slot: 2, sessions: "nope" },
         },
       }),
     );
     expect(reg.worktrees).toEqual({
-      "/a": { slot: 1, dev: { runner: { pid: 10, started: "x" }, api: { pid: 11, started: "y" } } },
+      "/a": {
+        slot: 1,
+        sessions: [
+          { runner: { pid: 10, started: "x" }, api: { pid: 11, started: "y" } },
+          { runner: { pid: 20, started: "w" }, web: { pid: 21, started: "v" } },
+        ],
+      },
       "/d": { slot: 2 },
     });
   });

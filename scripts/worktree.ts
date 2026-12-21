@@ -34,6 +34,7 @@ import {
   type Ports,
   type ProcessRecord,
   type Registry,
+  type RegistryEntry,
 } from "./worktree/core.ts";
 
 class WorktreeError extends Error {}
@@ -104,8 +105,16 @@ function groupAlive(p: ProcessRecord | undefined): p is ProcessRecord {
   return leader === null || p.started === "" || leader === p.started;
 }
 
-const devAlive = (d: DevRecord | undefined): boolean =>
+const sessionAlive = (d: DevRecord | undefined): boolean =>
   !!d && (alive(d.runner) || groupAlive(d.api) || groupAlive(d.web));
+
+const devAlive = (entry: RegistryEntry | undefined): boolean => (entry?.sessions ?? []).some(sessionAlive);
+
+async function stopSessions(entry: RegistryEntry | undefined): Promise<number> {
+  let stopped = 0;
+  for (const session of entry?.sessions ?? []) stopped += await stopRecorded(session);
+  return stopped;
+}
 
 function signal(pid: number, sig: NodeJS.Signals, group: boolean): void {
   try {
@@ -218,7 +227,7 @@ function heldSlots(reg: Registry, except: string): Set<number> {
   const held = new Set<number>();
   for (const [path, entry] of Object.entries(reg.worktrees)) {
     if (path === except) continue;
-    if (existsSync(path) || devAlive(entry.dev)) held.add(entry.slot);
+    if (existsSync(path) || devAlive(entry)) held.add(entry.slot);
   }
   return held;
 }
@@ -235,7 +244,7 @@ async function reserve(ctx: Context): Promise<Ports> {
     if (existing && existing.slot !== MAIN_SLOT) return portsForSlot(existing.slot);
     // A dead checkout's slot is reused only once its entry is gone: drop those first.
     for (const [path, entry] of Object.entries(reg.worktrees)) {
-      if (!existsSync(path) && !devAlive(entry.dev)) delete reg.worktrees[path];
+      if (!existsSync(path) && !devAlive(entry)) delete reg.worktrees[path];
     }
     const slot = await pickSlot(heldSlots(reg, ctx.root), portsFree);
     reg.worktrees[ctx.root] = { slot };
@@ -299,11 +308,16 @@ async function dev(only: Service | undefined): Promise<void> {
   const ports = portsOf(ctx) ?? fail("This worktree has no reserved ports: run `bun run worktree:setup` first.");
   const services: Service[] = only ? [only] : ["api", "web"];
 
-  const running = readRegistry(ctx).worktrees[ctx.root]?.dev;
-  if (devAlive(running)) {
-    fail(
-      `Dev is already running for this checkout (pid ${running?.runner.pid}): \`bun run worktree:cleanup\` stops it.`,
-    );
+  // `dev:api` and `dev:web` may run side by side; only a service that is already up is refused.
+  for (const session of readRegistry(ctx).worktrees[ctx.root]?.sessions ?? []) {
+    for (const s of services) {
+      if (groupAlive(session[s])) {
+        fail(
+          `${s} is already running for this checkout (dev pid ${session.runner.pid}): ` +
+            "`bun run worktree:cleanup` stops it.",
+        );
+      }
+    }
   }
   for (const s of services) {
     if (!(await portFree(ports[s]))) {
@@ -324,7 +338,7 @@ async function dev(only: Service | undefined): Promise<void> {
     await stopRecorded({ ...record, runner: { pid: process.pid, started: "" } });
     await withRegistry(ctx, (reg) => {
       const entry = reg.worktrees[ctx.root];
-      if (entry?.dev?.runner.pid === process.pid) delete entry.dev;
+      if (entry?.sessions) entry.sessions = entry.sessions.filter((d) => d.runner.pid !== process.pid);
     });
     process.exit(code);
   };
@@ -357,7 +371,9 @@ async function dev(only: Service | undefined): Promise<void> {
   }
 
   await withRegistry(ctx, (reg) => {
-    reg.worktrees[ctx.root] = { slot: reg.worktrees[ctx.root]?.slot ?? MAIN_SLOT, dev: record };
+    const entry = reg.worktrees[ctx.root];
+    const sessions = (entry?.sessions ?? []).filter(sessionAlive);
+    reg.worktrees[ctx.root] = { slot: entry?.slot ?? MAIN_SLOT, sessions: [...sessions, record] };
   });
 
   console.log(
@@ -371,11 +387,10 @@ async function dev(only: Service | undefined): Promise<void> {
 
 async function cleanup(): Promise<void> {
   const ctx = context();
-  const dev = readRegistry(ctx).worktrees[ctx.root]?.dev;
-  const stopped = dev ? await stopRecorded(dev) : 0;
+  const stopped = await stopSessions(readRegistry(ctx).worktrees[ctx.root]);
   await withRegistry(ctx, (reg) => {
     const entry = reg.worktrees[ctx.root];
-    if (entry) delete entry.dev;
+    if (entry) delete entry.sessions;
   });
   const ports = portsOf(ctx);
   console.log(stopped ? `Stopped ${stopped} dev process(es).` : "No dev processes were running for this checkout.");
@@ -404,7 +419,7 @@ function list(): void {
       w.branch ?? `(detached ${w.head?.slice(0, 7) ?? "?"})`,
       ports ? String(ports.web) : "—",
       ports ? String(ports.api) : "—",
-      devAlive(entry?.dev) ? "running" : ports ? "stopped" : "not set up",
+      devAlive(entry) ? "running" : ports ? "stopped" : "not set up",
     ]);
   }
   for (const [path, entry] of Object.entries(reg.worktrees)) {
@@ -415,7 +430,7 @@ function list(): void {
       "—",
       String(ports.web),
       String(ports.api),
-      devAlive(entry.dev) ? "ORPHAN running" : "orphan",
+      devAlive(entry) ? "ORPHAN running" : "orphan",
     ]);
   }
   const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)));
@@ -443,7 +458,7 @@ async function reap(): Promise<void> {
   let reaped = 0;
   for (const [path, entry] of Object.entries(reg.worktrees)) {
     if (live.has(path)) continue;
-    const stopped = entry.dev ? await stopRecorded(entry.dev) : 0;
+    const stopped = await stopSessions(entry);
     console.log(`Released ${path} (slot ${entry.slot})${stopped ? `, stopped ${stopped} process(es)` : ""}.`);
     reaped += 1;
   }
@@ -467,7 +482,7 @@ async function remove(query: string | undefined, opts: { force: boolean; deleteB
     if (dirty) fail(`${target.path} has uncommitted changes:\n${dirty}\nCommit them, or pass --force to discard them.`);
   }
   const entry = readRegistry(ctx).worktrees[real];
-  if (entry?.dev) await stopRecorded(entry.dev);
+  await stopSessions(entry);
   git(["worktree", "remove", ...(opts.force ? ["--force"] : []), target.path], ctx.root);
   await withRegistry(ctx, (reg) => {
     delete reg.worktrees[real];
@@ -522,8 +537,8 @@ async function doctor(): Promise<void> {
   const ctx = context();
   const reg = readRegistry(ctx);
   const ports = portsOf(ctx, reg);
-  const dev = reg.worktrees[ctx.root]?.dev;
-  const running = devAlive(dev);
+  const sessions = (reg.worktrees[ctx.root]?.sessions ?? []).filter(sessionAlive);
+  const running = sessions.length > 0;
   let failed = false;
   const check = (ok: boolean, label: string, hint = "") => {
     if (!ok) failed = true;
@@ -564,7 +579,7 @@ async function doctor(): Promise<void> {
       );
     }
   }
-  note(running ? `dev running (pid ${dev?.runner.pid})` : "dev not running");
+  note(running ? `dev running (pid ${sessions.map((d) => d.runner.pid).join(", ")})` : "dev not running");
   const orphans = Object.keys(reg.worktrees).filter((p) => !existsSync(p));
   if (orphans.length)
     note(

@@ -32,6 +32,7 @@ export interface ProcessRecord {
   started: string;
 }
 
+/** One `bun run dev` invocation: its runner, and the services it started (`dev:api` and `dev:web` are two sessions). */
 export interface DevRecord {
   runner: ProcessRecord;
   api?: ProcessRecord;
@@ -40,7 +41,7 @@ export interface DevRecord {
 
 export interface RegistryEntry {
   slot: number;
-  dev?: DevRecord;
+  sessions?: DevRecord[];
 }
 
 /** Shared by every checkout of the clone, in the common `.git` directory (never committed). Keyed by real path. */
@@ -76,17 +77,18 @@ export function parseRegistry(text: string | null): Registry {
     const slot = value.slot;
     if (typeof slot !== "number" || !Number.isInteger(slot) || slot < MAIN_SLOT || slot > MAX_SLOT) continue;
     const entry: RegistryEntry = { slot };
-    if (isRecord(value.dev)) {
-      const runner = parseProcess(value.dev.runner);
-      if (runner) {
-        const dev: DevRecord = { runner };
-        const api = parseProcess(value.dev.api);
-        const web = parseProcess(value.dev.web);
-        if (api) dev.api = api;
-        if (web) dev.web = web;
-        entry.dev = dev;
-      }
+    const sessions: DevRecord[] = [];
+    for (const raw of Array.isArray(value.sessions) ? value.sessions : []) {
+      const runner = isRecord(raw) ? parseProcess(raw.runner) : undefined;
+      if (!isRecord(raw) || !runner) continue;
+      const session: DevRecord = { runner };
+      const api = parseProcess(raw.api);
+      const web = parseProcess(raw.web);
+      if (api) session.api = api;
+      if (web) session.web = web;
+      sessions.push(session);
     }
+    if (sessions.length) entry.sessions = sessions;
     out.worktrees[path] = entry;
   }
   return out;
