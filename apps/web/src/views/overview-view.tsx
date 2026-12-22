@@ -204,7 +204,7 @@ function OverviewContent() {
   ];
   const setupDone = steps.every((s) => s.done);
   const hasData = reviewsData.reviews.length > 0;
-  const loading = reviewsData.loading;
+  const loading = reviewsData.loading || costsData.loading;
   const showChecklist = pinned || (!loading && !setupDone && !hasData && preference === null);
 
   const remember = (value: Exclude<SetupPreference, null>) => {

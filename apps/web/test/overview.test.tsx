@@ -1,9 +1,10 @@
 import { fireEvent, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { attentionReviews } from "../src/components/overview/attention.ts";
 import { createPreviewPulse } from "../src/components/overview/preview-pulse.ts";
 import type { ReviewRow } from "../src/components/reviews/types.ts";
 import { PREVIEW_SESSION } from "../src/lib/session.ts";
+import * as costs from "../src/lib/use-costs-data.ts";
 import { renderApp, useCleanPage } from "./helpers.tsx";
 
 const DAY = 86_400_000;
@@ -33,6 +34,17 @@ function review(patch: Partial<ReviewRow>): ReviewRow {
 
 describe("overview", () => {
   useCleanPage();
+
+  it.each([true, false])("shows missing LLM setup only after endpoints load (loading: %s)", async (loading) => {
+    const useCostsData = costs.useCostsData;
+    vi.spyOn(costs, "useCostsData").mockImplementation(() => ({ ...useCostsData(), loading, endpoints: [] }));
+    renderApp({ initialSession: PREVIEW_SESSION });
+
+    await screen.findByRole("region", { name: "Last 7 days" });
+    const banner = screen.queryByRole("region", { name: "Setup progress" });
+    if (loading) expect(banner).toBeNull();
+    else expect(banner?.textContent).toContain("Connect an LLM");
+  });
 
   it("picks reviews that need attention from the last 7 days, newest first", () => {
     const now = 30 * DAY;
