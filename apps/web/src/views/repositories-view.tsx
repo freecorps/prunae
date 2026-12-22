@@ -56,7 +56,7 @@ export function RepositoriesView(props: RepositoriesViewProps) {
   const now = useNow(false);
   const { client, activeOrg } = useSession();
   if (mode === "live" && client && activeOrg && !activeOrg.id.startsWith("personal_")) {
-    return <LiveRepositories {...listProps} shard={activeOrg.shard} />;
+    return <LiveRepositories key={activeOrg.shard} {...listProps} shard={activeOrg.shard} />;
   }
 
   const costs: Costs = {};
@@ -70,10 +70,30 @@ export function RepositoriesView(props: RepositoriesViewProps) {
 
 function LiveRepositories({ shard, ...props }: ListProps & { shard: string }) {
   const state = useQueryState(COSTS_REF, { hours: PERIOD_HOURS[props.period] }, { shard });
-  return <RepositoryList {...props} costs={state.status === "success" ? state.data : null} />;
+  const [previous, setPrevious] = useState<{ period: Period; costs: Costs } | null>(null);
+  // Keep the displayed period, values and sort order together while the next query loads.
+  const pending = state.status === "loading" ? previous : null;
+  return (
+    <RepositoryList
+      {...props}
+      costs={pending?.costs ?? state.data ?? null}
+      displayedPeriod={pending?.period ?? props.period}
+      onPeriodChange={(period) => {
+        if (state.status === "success") setPrevious({ period: props.period, costs: state.data });
+        if (state.status === "error") setPrevious(null);
+        props.onPeriodChange(period);
+      }}
+    />
+  );
 }
 
-function RepositoryList({ onOpenReviews, costs, period, onPeriodChange }: ListProps & { costs: Costs | null }) {
+function RepositoryList({
+  onOpenReviews,
+  costs,
+  period,
+  displayedPeriod = period,
+  onPeriodChange,
+}: ListProps & { costs: Costs | null; displayedPeriod?: Period }) {
   const { repositories, reviews, updateReviewSettings, loading, mode, orgProfile } = useReviewsData();
   const { client, syncGitHubOrgs } = useSession();
   const [syncing, setSyncing] = useState(false);
@@ -199,7 +219,11 @@ function RepositoryList({ onOpenReviews, costs, period, onPeriodChange }: ListPr
           />
           <div className="flex items-baseline gap-2 text-[12px] text-muted-foreground">
             {search.searching ? "Filtered total" : "Total cost"}
-            <output aria-label="Total cost" className="font-mono text-[13px] font-medium text-foreground tabular-nums">
+            <output
+              aria-label="Total cost"
+              aria-busy={displayedPeriod !== period}
+              className="min-w-[10ch] text-right font-mono text-[13px] font-medium text-foreground tabular-nums"
+            >
               {costLabel(total)}
             </output>
           </div>
@@ -215,7 +239,7 @@ function RepositoryList({ onOpenReviews, costs, period, onPeriodChange }: ListPr
               <TableHead className="h-9 w-32 text-[11px] font-medium tracking-wide uppercase">Profile</TableHead>
               <TableHead className="h-9 w-28 text-[11px] font-medium tracking-wide uppercase">Budget</TableHead>
               <TableHead
-                className="h-9 pr-4 text-right text-[11px] font-medium tracking-wide uppercase"
+                className="h-9 w-28 pr-4 text-right text-[11px] font-medium tracking-wide uppercase"
                 aria-sort={costSort}
               >
                 <button
@@ -232,7 +256,7 @@ function RepositoryList({ onOpenReviews, costs, period, onPeriodChange }: ListPr
                     setCostSort(costSort === "none" ? "descending" : costSort === "descending" ? "ascending" : "none")
                   }
                 >
-                  Cost ({period})
+                  Cost ({displayedPeriod})
                   <SortIcon className="size-3" aria-hidden="true" />
                 </button>
               </TableHead>
