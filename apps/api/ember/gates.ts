@@ -15,6 +15,7 @@
  * `pull_request_review_thread` webhooks (`findings:syncThreadResolution`) close findings between rounds;
  * `gates:refreshCheck` then gives the latest review's check run a new conclusion once nothing is left open.
  */
+import { refreshPulse } from "./overview";
 import { v } from "@freecorps/ember-server";
 import {
   checkConclusionFor,
@@ -131,6 +132,7 @@ export const record = internalMutation({
       });
       if (r.dropped) dropped += 1;
     }
+    if (dropped) refreshPulse(ctx, reviewId);
     return { dropped };
   },
 });

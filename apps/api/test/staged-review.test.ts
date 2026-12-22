@@ -382,6 +382,7 @@ interface Setup {
   wrapLlm?: (fetch: FetchLike) => FetchLike;
   /** Also create a `spare-llm` endpoint at `${LLM_HOST}/spare` and make it the review endpoint's fallback. */
   fallback?: boolean;
+  startExhausted?: boolean;
 }
 
 async function startReview(setup: Setup) {
@@ -399,8 +400,8 @@ async function startReview(setup: Setup) {
     { githubRepoId: 4242, owner: "acme", name: "app", defaultBranch: "main", enabled: true, autoReview: true },
     setup.shard,
   );
-  const spareId = setup.fallback
-    ? await ok("mutation", "endpoints:create", { name: "spare-llm", provider: "opendesign", baseUrl: `${LLM_HOST}/spare`, secretRef: "", maxConcurrency: 8 }, setup.shard)
+  const spareId = setup.fallback || setup.startExhausted
+    ? await ok("mutation", "endpoints:create", { name: "spare-llm", provider: "opendesign", baseUrl: `${LLM_HOST}/spare`, secretRef: "", maxConcurrency: 2, headroomSlots: 1 }, setup.shard)
     : undefined;
   const endpointId = await ok(
     "mutation",
@@ -421,6 +422,7 @@ async function startReview(setup: Setup) {
     { repoId, endpointId, reviewModel: MODEL, timeBudgetSeconds: setup.timeBudgetSeconds },
     setup.shard,
   );
+  if (setup.startExhausted) await run("endpoints:markExhausted", { endpointId, until: Date.now() + 60_000 }, setup.shard);
   const { reviewId } = await ok(
     "mutation",
     "reviews:enqueue",
@@ -671,6 +673,26 @@ describe("staged review workflow", () => {
     expect(review.totalInputTokens).toBe(6000);
   });
 
+  it("shares one review slot across three simultaneous passes without starving the chat lane", async () => {
+    const shard = "org:parallel-pass-cap";
+    let peak = 0;
+    let running = 0;
+    const { reviewId, llm } = await startReview({
+      shard, diff: INVOICE_DIFF, timeBudgetSeconds: 60,
+      endpoint: { maxConcurrency: 2, headroomSlots: 1 },
+      runtime: { generation: { ...SINGLE_PASS, concernPasses: ["logic", "edges", "state"] } },
+      script: async () => {
+        peak = Math.max(peak, ++running);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        running--;
+        return submit([]);
+      },
+    });
+    expect((await waitForReview(shard, reviewId)).review.status).toBe("completed");
+    expect(llm.calls.filter(c => c.kind === "turn1")).toHaveLength(3);
+    expect(peak).toBe(1);
+  });
+
   it("runs every LLM stage as a review-lane item of components.llmPool: lane cap, chat headroom and priority apply", async () => {
     const shard = "org:staged-pool";
     // maxConcurrency 2, one slot of chat headroom: review traffic gets one slot, chat may take the second.
@@ -834,6 +856,24 @@ describe("staged review workflow", () => {
     expect(llm.calls.map((c) => c.kind)).toEqual(["turn1", "degraded"]);
     const usage = await ok("query", "usage:byReview", { reviewId }, shard);
     expect(Object.fromEntries(usage.stages.map((s: any) => [s.stage, s.calls]))).toEqual({ review_part: 1, review_part_degraded: 1 });
+  });
+
+  it("sizes queued stages for the actual fallback before the first request", async () => {
+    const shard = "org:staged-start-exhausted";
+    const caps: number[] = [];
+    const urls: string[] = [];
+    const { reviewId } = await startReview({
+      shard, diff: INVOICE_DIFF, timeBudgetSeconds: 60, runtime: {}, startExhausted: true,
+      script: () => submit([]),
+      wrapLlm: inner => async (input, init) => {
+        urls.push(String(input));
+        caps.push((await ok("query", "llm:poolStatus", {}, shard)).stats.maxParallelism);
+        return inner(LLM_HOST + "/chat/completions", init);
+      },
+    });
+    expect((await waitForReview(shard, reviewId)).review.status).toBe("completed");
+    expect(caps).toEqual([1]);
+    expect(urls).toEqual([LLM_HOST + "/spare/chat/completions"]);
   });
 
   it("moves to the fallback endpoint when the review endpoint's plan quota is spent, and marks it spent", async () => {

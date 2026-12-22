@@ -18,6 +18,7 @@
  * GitHub is optional everywhere: without App credentials (or an injected runtime adapter) answers are still stored,
  * just not posted.
  */
+import { refreshPulse } from "./overview";
 import { EmberError, v } from "@freecorps/ember-server";
 import { vOnCompleteArgs } from "@freecorps/ember-workpool";
 import { estimateTokens } from "@freecorps/prunae-core";
@@ -35,7 +36,8 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { applyFindingFeedback, rememberRejection } from "./findings";
-import { enqueueLaneAction, estimateCallCost, LLM_PRIORITY, resolveApiKey } from "./llm";
+import { activeEndpoint, exhaustedUntil } from "../src/llm/failover.ts";
+import { enqueueLaneAction, estimateCallCost, governedStream, LLM_PRIORITY, resolveApiKey } from "./llm";
 import { ensureInstalledRepository } from "./repos";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
@@ -51,8 +53,9 @@ import {
   type ChatFinding,
   type ChatLookupResult,
 } from "../src/chat/tools.ts";
-import { streamLlm, type LlmRequest, type LlmResult } from "../src/llm/client.ts";
-import { LlmError } from "../src/llm/errors.ts";
+import { recentHistory } from "../src/chat/history.ts";
+import { type LlmRequest, type LlmResult } from "../src/llm/client.ts";
+import { isLlmError, LlmError } from "../src/llm/errors.ts";
 import { runStructured, type AttemptResult } from "../src/llm/structured.ts";
 import { hasToolMarkup as hasRawToolMarkup, stripToolMarkup } from "../src/llm/textToolCalls.ts";
 import type { LlmMessage } from "../src/llm/types.ts";
@@ -162,6 +165,15 @@ function endpointFor(ctx: ReadCtx, repo: Doc<"repositories">): Doc<"llmEndpoints
   return ctx.db.query("llmEndpoints").collect().find((e) => e.enabled) ?? null;
 }
 
+function chatEndpoint(ctx: ReadCtx & { now: number }, repo: Doc<"repositories">) {
+  const role = ctx.db.query("orgSettings").first()?.modelRoles.find(r => r.role === "chat") ?? null;
+  const assigned = role?.endpointId ? ctx.db.get(role.endpointId) : null;
+  const chatRole = role && (!role.endpointId || assigned?.enabled) ? role : null;
+  const start = assigned?.enabled ? assigned : endpointFor(ctx, repo);
+  const endpoint = start?.fallbackEndpointId ? activeEndpoint(start, ctx.db.query("llmEndpoints").collect(), ctx.now) : start;
+  return { endpoint, chatRole };
+}
+
 function latestReview(ctx: ReadCtx, repoId: Id<"repositories">, prNumber: number): Doc<"reviews"> | null {
   return (
     ctx.db
@@ -187,7 +199,7 @@ function startRun(
   messageId: Id<"chatMessages">,
   stage: "chat" | "thread_reply",
 ): Pick<ChatHandleResult, "lane" | "priority" | "workId"> {
-  const endpoint = endpointFor(ctx, repo);
+  const { endpoint } = chatEndpoint(ctx, repo);
   if (!endpoint) {
     // No endpoint: the run reports the setup problem on the message (and on GitHub) without any LLM call.
     ctx.scheduler.runAfter(0, internal.chat.runAgent, { messageId, stage });
@@ -210,12 +222,13 @@ function insertAssistant(
   ctx: MutationCtx,
   threadId: Id<"chatThreads">,
   kind: ChatMode,
-  fields: { text?: string; status?: Doc<"chatMessages">["status"]; triggerCommentId?: number },
+  fields: { triggerMessageId: Id<"chatMessages">; text?: string; status?: Doc<"chatMessages">["status"]; triggerCommentId?: number },
 ): Id<"chatMessages"> {
   const id = ctx.db.insert("chatMessages", {
     threadId,
     role: "assistant",
     kind,
+    triggerMessageId: fields.triggerMessageId,
     text: fields.text ?? "",
     status: fields.status ?? "streaming",
     ...(fields.triggerCommentId !== undefined ? { triggerCommentId: fields.triggerCommentId } : {}),
@@ -280,7 +293,7 @@ export const handleComment = internalMutation({
       thread = created;
     }
 
-    ctx.db.insert("chatMessages", {
+    const triggerMessageId = ctx.db.insert("chatMessages", {
       threadId: thread._id,
       role: "user",
       kind: "chat",
@@ -300,7 +313,7 @@ export const handleComment = internalMutation({
       }
       const text = req.command.kind === "resume" ? "PR unmuted. Future pushes follow repository settings."
         : "`@prunae review` reviews the full PR. `review-rest` retries missed files. `ignore` mutes automatic reviews or dismisses a finding in its thread. `resume` unmutes the PR. `fix` suggests a patch. `fix branch` requires write access.";
-      const messageId = insertAssistant(ctx, thread._id, "notice", { text, status: "done", triggerCommentId: req.comment.id });
+      const messageId = insertAssistant(ctx, thread._id, "notice", { text, status: "done", triggerMessageId, triggerCommentId: req.comment.id });
       ctx.scheduler.runAfter(0, internal.chat.deliver, { messageId });
       return { status: "queued", threadId: thread._id, messageId, mode: "notice" };
     }
@@ -334,14 +347,14 @@ export const handleComment = internalMutation({
         text = `👍 Prunae will skip automatic reviews on this pull request${reason ? ` (${reason})` : ""}. Mention \`@prunae review\` to run one anyway.`;
         status = "pr_ignored";
       }
-      const messageId = insertAssistant(ctx, thread._id, "notice", { text, status: "done", triggerCommentId: req.comment.id });
+      const messageId = insertAssistant(ctx, thread._id, "notice", { text, status: "done", triggerMessageId, triggerCommentId: req.comment.id });
       ctx.scheduler.runAfter(0, internal.chat.deliver, { messageId });
       return { status, threadId: thread._id, messageId, mode: "notice" };
     }
 
     const mode: ChatMode = finding && (classifyReplyFeedback(req.comment.body) || claimsFix(req.comment.body)) ? "verification" : "chat";
     const stage = finding || req.trigger === "thread_reply" ? "thread_reply" : "chat";
-    const messageId = insertAssistant(ctx, thread._id, mode, { triggerCommentId: req.comment.id });
+    const messageId = insertAssistant(ctx, thread._id, mode, { triggerMessageId, triggerCommentId: req.comment.id });
     const run = startRun(ctx, repo, messageId, stage);
     return { status: "queued", threadId: thread._id, messageId, mode, ...run };
   },
@@ -425,7 +438,7 @@ export const sendMessage = mutation({
       thread = ctx.db.get(threadId);
       if (!thread) throw new EmberError("NotFound", "Chat thread not found.");
     }
-    ctx.db.insert("chatMessages", {
+    const triggerMessageId = ctx.db.insert("chatMessages", {
       threadId: thread._id,
       role: "user",
       kind: "chat",
@@ -435,7 +448,7 @@ export const sendMessage = mutation({
       createdAt: ctx.now,
       completedAt: ctx.now,
     });
-    const messageId = insertAssistant(ctx, thread._id, "chat", {});
+    const messageId = insertAssistant(ctx, thread._id, "chat", { triggerMessageId });
     startRun(ctx, repo, messageId, "chat");
     return { threadId: thread._id, messageId };
   },
@@ -455,15 +468,27 @@ export const runContext = internalQuery({
     if (!thread) return null;
     const repo = ctx.db.get(thread.repoId);
     if (!repo) return null;
-    const messages = threadMessages(ctx, thread._id);
-    const before = messages.filter((m) => m.createdAt <= message.createdAt && m._id !== message._id);
-    const trigger = [...before].reverse().find((m) => m.role === "user") ?? null;
-    const history = before.filter((m) => m._id !== trigger?._id && m.status === "done" && m.text.trim() !== "").slice(-HISTORY_MESSAGES);
+    const linked = message.triggerMessageId ? ctx.db.get(message.triggerMessageId) :
+      message.triggerCommentId !== undefined ? ctx.db.query("chatMessages")
+        .withIndex("by_github_comment", q => q.eq("githubCommentId", message.triggerCommentId!)).first() : null;
+    const question = linked?.threadId === thread._id && linked.role === "user" ? linked : null;
+    // A deleted or invalid explicit link must never redirect the answer to a different author.
+    if (message.triggerMessageId && !question) return null;
+    const { trigger, history } = recentHistory(message, HISTORY_MESSAGES, (before, size) =>
+      ctx.db
+        .query("chatMessages")
+        .withIndex("by_thread", (q) => {
+          const range = q.eq("threadId", thread._id);
+          return before === null ? range.lte("createdAt", message.createdAt) : range.lt("createdAt", before);
+        })
+        .order("desc")
+        .take(size),
+      question,
+    );
     const finding = thread.findingId !== undefined ? ctx.db.get(thread.findingId) : null;
     const findingReview = finding ? ctx.db.get(finding.reviewId) : null;
-    const review =
-      (thread.reviewId !== undefined ? ctx.db.get(thread.reviewId) : null) ?? latestReview(ctx, repo._id, thread.prNumber);
-    const latest = latestReview(ctx, repo._id, thread.prNumber);
+    const review = latestReview(ctx, repo._id, thread.prNumber) ??
+      (thread.reviewId !== undefined ? ctx.db.get(thread.reviewId) : null);
     const findings = ctx.db
       .query("findings")
       .withIndex("by_repo_pr", (q) => q.eq("repoId", repo._id).eq("prNumber", thread.prNumber))
@@ -472,20 +497,18 @@ export const runContext = internalQuery({
       .sort((a, b) => a.createdAt - b.createdAt);
     // The chat role names a model for its own endpoint. When that endpoint is gone or disabled the whole role is
     // ignored, so its model id is never sent to the repository's fallback endpoint.
-    const role = ctx.db.query("orgSettings").first()?.modelRoles.find((r) => r.role === "chat") ?? null;
-    const roleEndpoint = role?.endpointId !== undefined ? ctx.db.get(role.endpointId) : null;
-    const chatRole = role && (role.endpointId === undefined || roleEndpoint?.enabled) ? role : null;
+    const { endpoint, chatRole } = chatEndpoint(ctx, repo);
     return {
       message,
       thread,
       repo,
       chatRole,
-      endpoint: chatRole && roleEndpoint?.enabled ? roleEndpoint : endpointFor(ctx, repo),
+      endpoint,
       trigger,
       history,
       finding,
       findingReview,
-      review: latest ?? review,
+      review,
       findings,
     };
   },
@@ -547,12 +570,14 @@ export const recordVerification = internalMutation({
     if (dispute && resolve) {
       applyFindingFeedback(ctx, finding, "dismiss", { ...dispute, source: "github" });
       ctx.db.patch(findingId, { verification: verdict });
+      refreshPulse(ctx, finding.reviewId);
       return { resolved: true };
     }
     ctx.db.patch(findingId, {
       verification: verdict,
       ...(resolve ? { status: "resolved" as const, resolvedAt: ctx.now } : {}),
     });
+    refreshPulse(ctx, finding.reviewId);
     return { resolved: resolve };
   },
 });
@@ -633,16 +658,34 @@ function endpointConfig(endpoint: Doc<"llmEndpoints">, apiKey: string | undefine
 type Complete = (request: LlmRequest) => Promise<LlmResult>;
 
 /** One LLM call plus its usage-ledger row (`stage` = `chat` / `thread_reply`); a ledger failure never fails the call. */
-function completer(ctx: ActionCtx, endpoint: Doc<"llmEndpoints">, stage: string, reviewId: Id<"reviews"> | undefined): Complete {
+function completer(ctx: ActionCtx, configured: Doc<"llmEndpoints">, stage: string, reviewId: Id<"reviews"> | undefined): Complete {
   const runtime = getReviewRuntime();
-  const apiKey = resolveApiKey(ctx.env, endpoint.secretRef);
-  const options = {
-    endpoint: endpointConfig(endpoint, apiKey),
-    ...(runtime.llmFetch ? { fetch: runtime.llmFetch } : {}),
-    ...(runtime.now ? { now: runtime.now } : {}),
-  };
+  const clock = runtime.now ?? Date.now;
+  let preferred = configured;
   return async (request) => {
-    const result = await streamLlm(options, request);
+    let endpoint = preferred;
+    const deadline = Date.now() + (request.deadlineMs ?? 600_000);
+    const tried = new Set<Id<"llmEndpoints">>();
+    let result: LlmResult;
+    for (;;) {
+      tried.add(endpoint._id);
+      const options = {
+        endpoint: endpointConfig(endpoint, resolveApiKey(ctx.env, endpoint.secretRef)),
+        ...(runtime.llmFetch ? { fetch: runtime.llmFetch } : {}),
+        ...(runtime.now ? { now: runtime.now } : {}),
+      };
+      try {
+        result = await governedStream(ctx, endpoint._id, options, { ...request, deadlineMs: deadline - Date.now() }, true);
+        break;
+      } catch (error) {
+        if (!isLlmError(error) || error.category !== "quota_exhausted") throw error;
+        await ctx.runMutation(internal.endpoints.markExhausted, { endpointId: endpoint._id, until: exhaustedUntil(clock(), error.retryAfterMs) });
+        const next = await ctx.runQuery(internal.endpoints.activeFor, { endpointId: configured._id, now: clock() });
+        if (!next || tried.has(next._id) || Date.now() >= deadline) throw error;
+        endpoint = next;
+        preferred = next;
+      }
+    }
     const model = result.model ?? request.model;
     const cost = estimateCallCost(endpoint, model, result.usage);
     try {

@@ -90,6 +90,9 @@ export interface LlmHttpRequest {
 }
 
 export interface LlmClientOptions {
+  /** A duplicate transport must have a free slot of its own. */
+  tryHedge?: () => Promise<boolean>;
+  onFirstEvent?: () => void;
   endpoint: LlmEndpointConfig;
   /** Injectable transport (tests, service bindings). Defaults to the global `fetch`. */
   fetch?: FetchLike;
@@ -211,7 +214,7 @@ function buildOpenAiBody(
 
 type AnthropicBlock = Record<string, unknown>;
 
-function toAnthropicMessages(messages: readonly LlmMessage[]): { system: string; messages: unknown[] } {
+function toAnthropicMessages(messages: readonly LlmMessage[], cache: boolean): { system: string; messages: unknown[] } {
   const system: string[] = [];
   const out: { role: "user" | "assistant"; content: AnthropicBlock[] }[] = [];
   const append = (role: "user" | "assistant", blocks: AnthropicBlock[]) => {
@@ -227,7 +230,15 @@ function toAnthropicMessages(messages: readonly LlmMessage[]): { system: string;
         system.push(message.content);
         break;
       case "user":
-        append("user", message.content === "" ? [] : [{ type: "text", text: message.content }]);
+        if (cache && message.cachePrefixChars && message.cachePrefixChars > 0 && message.cachePrefixChars < message.content.length) {
+          append("user", [
+            { type: "text", text: message.content.slice(0, message.cachePrefixChars), cache_control: { type: "ephemeral" } },
+            { type: "text", text: message.content.slice(message.cachePrefixChars) },
+          ]);
+          cache = false;
+        } else {
+          append("user", message.content === "" ? [] : [{ type: "text", text: message.content }]);
+        }
         break;
       case "tool":
         append("user", [
@@ -262,6 +273,50 @@ function anthropicEffort(level: ReasoningLevel | undefined, levels: readonly Rea
   return resolveReasoningLevel(supported.length > 0 ? supported : ANTHROPIC_EFFORTS, "thinking", wanted) ?? "high";
 }
 
+/** Only the direct API accepts our explicit cache breakpoints. */
+function cachePrefix(endpoint: LlmEndpointConfig, request: LlmRequest): string | null {
+  if (endpoint.provider !== "anthropic" || effectiveProtocol(endpoint) !== "anthropic-messages" ||
+      resolveBaseUrl(endpoint) !== getPreset("anthropic").baseUrl || request.extraBody?.cache_control !== undefined) return null;
+  for (const m of request.messages) {
+    if (m.role === "user" && m.cachePrefixChars && m.cachePrefixChars > 0 && m.cachePrefixChars < m.content.length) {
+      return m.content.slice(0, m.cachePrefixChars);
+    }
+  }
+  return null;
+}
+
+/** Scoped to a part and endpoint. Release peers on the first stream event, failure or a bounded wait. */
+export function coordinatePrefixes() {
+  const warming = new Map<string, Promise<void>>();
+  return async (options: LlmClientOptions, request: LlmRequest, send: (o: LlmClientOptions, r: LlmRequest) => Promise<LlmResult>) => {
+    const prefix = cachePrefix(options.endpoint, request);
+    if (!prefix) return send(options, request);
+    const key = request.model + "\n" + prefix;
+    const ready = warming.get(key);
+    if (ready) {
+      const started = Date.now();
+      const limit = Math.min(3000, (request.deadlineMs ?? 15_000) / 5);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([ready, new Promise<void>(resolve => { timer = setTimeout(resolve, limit); })]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      const remaining = request.deadlineMs === undefined ? undefined : request.deadlineMs - (Date.now() - started);
+      if (remaining !== undefined && remaining <= 0) throw new LlmError("timeout", "Prompt cache wait exceeded deadline");
+      return send(options, remaining === undefined ? request : { ...request, deadlineMs: remaining });
+    }
+    let release!: () => void;
+    warming.set(key, new Promise<void>(resolve => { release = resolve; }));
+    try {
+      return await send({ ...options, onFirstEvent: () => { release(); options.onFirstEvent?.(); } }, request);
+    } finally {
+      warming.delete(key);
+      release();
+    }
+  };
+}
+
 function buildAnthropicBody(
   endpoint: LlmEndpointConfig,
   request: LlmRequest,
@@ -269,13 +324,15 @@ function buildAnthropicBody(
 ): { body: Record<string, unknown>; reasoningEffort?: ReasoningLevel } {
   const preset = getPreset(endpoint.provider);
   const thinking = profile.anthropicThinking ?? { disable: "disabled", enable: "adaptive" };
-  const { system, messages } = toAnthropicMessages(request.messages);
+  // Only the direct Messages API gets explicit breakpoints. Compatible proxies can reject content blocks.
+  const cache = cachePrefix(endpoint, request) !== null;
+  const { system, messages } = toAnthropicMessages(request.messages, cache);
   const body: Record<string, unknown> = { ...(request.extraBody ?? {}) };
   body.model = request.model;
   let maxTokens = request.maxOutputTokens ?? preset.defaultMaxOutputTokens;
   body.messages = messages;
   body.stream = true;
-  if (system) body.system = system;
+  if (system) body.system = cache ? [{ type: "text", text: system, cache_control: { type: "ephemeral" } }] : system;
   if (request.temperature !== undefined) body.temperature = request.temperature;
   if (request.tools && request.tools.length > 0) {
     body.tools = request.tools.map((tool) => ({
@@ -591,6 +648,7 @@ export async function streamLlm(options: LlmClientOptions, request: LlmRequest):
       if (winner === -1) {
         winner = index;
         firstEventAt = now();
+        options.onFirstEvent?.();
         if (hedgeTimer !== undefined) clearTimeout(hedgeTimer); // a stream is flowing: no hedge needed
         attempts.forEach((attempt, i) => {
           if (i !== index) attempt.controller.abort(new HedgeLostError("sibling stream won"));
@@ -656,7 +714,10 @@ export async function streamLlm(options: LlmClientOptions, request: LlmRequest):
     launch();
     if (request.hedgeAfterMs !== undefined && request.hedgeAfterMs >= 0 && !finished) {
       hedgeTimer = setTimeout(() => {
-        if (!finished && winner === -1 && attempts.length === 1 && !attempts[0]?.settled) launch();
+        const pending = () => !finished && winner === -1 && attempts.length === 1 && !attempts[0]?.settled;
+        if (!pending()) return;
+        if (!options.tryHedge) launch();
+        else void options.tryHedge().then(ok => { if (ok && pending()) launch(); }, () => undefined);
       }, request.hedgeAfterMs);
     }
   });

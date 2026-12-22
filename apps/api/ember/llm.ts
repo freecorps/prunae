@@ -8,32 +8,25 @@
  * | `review`     | 5        | `review_part`, `system_pass`, `critique`, …        | `maxConcurrency - headroomSlots` |
  * | `background` | 1        | `walkthrough`, `indexing`, `backtest`, …           | `maxConcurrency - headroomSlots` |
  *
- * Headroom without extra tables: the pool's own `maxParallelism` is the governor. With no chat in flight it sits at
- * `base = maxConcurrency - headroomSlots`, so review/background items alone never take more than `base` slots. Each
- * chat enqueue raises it by one (up to `maxConcurrency`) in the same transaction, and the pump starts the highest
- * priority first, so the chat item takes the slot it just opened; its `onComplete` lowers it again. Both read and write
- * the cap inside a shard mutation, so the bookkeeping is atomic. Invariants: running ≤ maxConcurrency, and running
- * review/background items ≤ base (a cap clamped at `maxConcurrency` only ever errs toward fewer low-lane slots).
+ * Each active endpoint contributes its own review slots and chat headroom to the shared pool.
+ * Transport leases enforce the actual endpoint limits even when calls fail over or hedge.
  *
  * Refusals: a `concurrency_limit` `LlmError` (HTTP 429, OpenDesign `400 tier_limit_exceeded`, in-stream rate-limit
  * errors) ends the attempt *successfully* with `{ kind: "requeued" }`, which frees the slot at once, and schedules a
  * fresh enqueue after the provider's `retryAfterMs` (or a jittered exponential backoff). It is never counted as a
  * failure. Timeouts and transient errors are requeued the same way with a smaller budget; everything else (auth,
  * bad request, parse errors) fails the item without a retry.
- *
- * The pool is per org shard (Ember workpools are per shard); its cap follows the endpoint being scheduled, so an org
- * with several endpoints shares one governor sized by the most recently scheduled endpoint.
  */
 import { createFunctionHandle, EmberError, v, type FunctionHandle, type FunctionReference, type Infer } from "@freecorps/ember-server";
 import { vOnCompleteArgs, Workpool, type OnCompleteArgs, type OnCompleteRef, type WorkResult } from "@freecorps/ember-workpool";
 import { estimateUsage, type ModelPricing } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { components, fromAuth, internalAction, internalMutation, query, type MutationCtx } from "./_generated/server";
-import { laneCapacity, maskSecretRef } from "./endpoints";
-import { streamLlm, type LlmRequest } from "../src/llm/client.ts";
+import { components, fromAuth, internalAction, internalMutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
+import { laneCapacity, maskSecretRef, MAX_CONCURRENCY_LIMIT } from "./endpoints";
+import { streamLlm, type LlmClientOptions, type LlmResult, type LlmRequest } from "../src/llm/client.ts";
 import { isLlmError, LlmError, type LlmErrorCategory } from "../src/llm/errors.ts";
-import { exhaustedUntil } from "../src/llm/failover.ts";
+import { activeEndpoint, exhaustedUntil } from "../src/llm/failover.ts";
 import { REFERENCE_PRICING, creditMultiplier, modelPricing, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { LlmFinishReason, LlmToolCall, ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { getReviewRuntime } from "../src/review/runtime.ts";
@@ -84,29 +77,131 @@ export interface LaneCaps {
   base: number;
 }
 
-export function laneCaps(endpoint: Pick<Doc<"llmEndpoints">, "maxConcurrency" | "headroomSlots">): LaneCaps {
-  const lanes = laneCapacity(endpoint);
+export function laneCaps(endpoint: Pick<Doc<"llmEndpoints">, "maxConcurrency" | "headroomSlots" | "pressure">, now?: number): LaneCaps {
+  const lanes = laneCapacity(endpoint, now);
   return { max: lanes.chat, base: lanes.review };
 }
 
-export type PoolCapEvent = "enqueue_chat" | "settle_chat" | "enqueue_low" | "settle_low";
+/** Coalesce simultaneous refusals. Slow hedged streams are a weaker signal and only count under load. */
+export const reportPressure = internalMutation({
+  args: { endpointId: v.id("llmEndpoints"), slow: v.boolean() },
+  handler: (ctx, { endpointId, slow }) => {
+    const endpoint = ctx.db.get(endpointId);
+    if (!endpoint || (endpoint.pressure && ctx.now - endpoint.pressure.at < 10_000)) return null;
+    const stats = llmPool.stats(ctx);
+    const { base } = laneCaps(endpoint, ctx.now);
+    if (slow && (stats.running < 2 || (stats.pending === 0 && stats.running < base))) return null;
+    const slots = Math.max(1, slow ? base - 1 : Math.floor(base * 0.75));
+    if (slots === base && !endpoint.pressure) return null;
+    ctx.db.patch(endpointId, { pressure: { slots, at: ctx.now } });
+    const demand = ctx.db.query("llmPoolDemand").collect();
+    if (demand.length) setPoolCap(ctx, stats.maxParallelism, demandCap(ctx, demand));
+    return null;
+  },
+});
 
-/**
- * The pool's next `maxParallelism`. `current` is the stored cap, `idle` whether the pool has nothing pending or
- * running (after the settling item finished): an idle pool resets to `base`, which heals any drift.
- */
-export function nextPoolCap(current: number, caps: LaneCaps, event: PoolCapEvent, idle: boolean): number {
-  const clamp = (n: number) => Math.max(caps.base, Math.min(caps.max, n));
-  const from = idle ? caps.base : clamp(current);
-  switch (event) {
-    case "enqueue_chat":
-      return Math.min(caps.max, from + 1);
-    case "settle_chat":
-      return idle ? caps.base : Math.max(caps.base, Math.min(caps.max, current) - 1);
-    case "enqueue_low":
-    case "settle_low":
-      return from;
+/** A pool item can run multiple model calls. Admit each transport on the actual endpoint's shard. */
+export const acquireLease = internalMutation({
+  args: { endpointId: v.id("llmEndpoints"), chat: v.boolean(), ttl: v.number() },
+  handler: (ctx, { endpointId, chat, ttl }): Id<"llmLeases"> | null => {
+    const endpoint = ctx.db.get(endpointId);
+    if (!endpoint?.enabled) throw new EmberError("ValidationError", "Inactive LLM endpoint");
+    const caps = laneCaps(endpoint, ctx.now);
+    let total = 0;
+    let low = 0;
+    for (const lease of ctx.db.query("llmLeases").withIndex("by_endpoint", q => q.eq("endpointId", endpointId)).collect()) {
+      if (lease.expiresAt <= ctx.now) ctx.db.delete(lease._id);
+      else {
+        total++;
+        if (!lease.chat) low++;
+      }
+    }
+    if (total >= caps.max || (!chat && low >= caps.base)) return null;
+    return ctx.db.insert("llmLeases", { endpointId, chat, expiresAt: ctx.now + ttl });
+  },
+});
+
+export const releaseLease = internalMutation({
+  args: { id: v.id("llmLeases") },
+  handler: (ctx, { id }) => {
+    if (ctx.db.get(id)) ctx.db.delete(id);
+    return null;
+  },
+});
+
+function admissionEndpoint(ctx: MutationCtx, endpoint: Doc<"llmEndpoints">) {
+  return endpoint.fallbackEndpointId ? activeEndpoint(endpoint, ctx.db.query("llmEndpoints").collect(), ctx.now) : endpoint;
+}
+
+
+export async function governedStream(
+  ctx: ActionCtx, endpointId: Id<"llmEndpoints">, options: LlmClientOptions, request: LlmRequest, chat = false,
+): Promise<LlmResult> {
+  const until = Date.now() + (request.deadlineMs ?? 600_000);
+  const acquire = () => ctx.runMutation(internal.llm.acquireLease, { endpointId, chat, ttl: Math.max(1, until - Date.now()) + 5_000 });
+  const leases: Id<"llmLeases">[] = [];
+  let hedge: Promise<boolean> | undefined;
+  const tryHedge = () => hedge = acquire().then(id => {
+    if (id) leases.push(id);
+    return !!id;
+  }).catch(() => false);
+  const report = (slow: boolean) => ctx.runMutation(internal.llm.reportPressure, { endpointId, slow }).catch(() => null);
+  try {
+    let delay = 25;
+    while (!leases.length) {
+      if (request.signal?.aborted) throw request.signal.reason;
+      const left = until - Date.now();
+      if (left <= 0) throw new LlmError("timeout", "Endpoint capacity wait exceeded the call deadline");
+      const id = await acquire();
+      if (id) leases.push(id);
+      else {
+        await new Promise(resolve => setTimeout(resolve, Math.min(left, delay)));
+        delay = Math.min(delay * 2, 250);
+      }
+    }
+    const deadlineMs = until - Date.now();
+    if (deadlineMs <= 0) throw new LlmError("timeout", "No time left after endpoint admission");
+    const result = await streamLlm({ ...options, tryHedge }, { ...request, deadlineMs });
+    if (result.hedged && result.firstEventMs >= 15_000) await report(true);
+    return result;
+  } catch (error) {
+    if (isLlmError(error) && error.category === "concurrency_limit") await report(false);
+    throw error;
+  } finally {
+    if (hedge) await hedge;
+    await Promise.all(leases.map(id => ctx.runMutation(internal.llm.releaseLease, { id }).catch(() => null)));
   }
+}
+
+/** Update demand atomically with enqueue/settlement. Only active endpoints have rows. */
+function updatePoolDemand(ctx: MutationCtx, endpointId: Id<"llmEndpoints">, lane: LlmLane, delta: 1 | -1): number {
+  const rows = ctx.db.query("llmPoolDemand").collect();
+  const row = rows.find(item => item.endpointId === endpointId);
+  const low = Math.max(0, (row?.low ?? 0) + (lane === "chat" ? 0 : delta));
+  const chat = Math.max(0, (row?.chat ?? 0) + (lane === "chat" ? delta : 0));
+  if (low + chat === 0) {
+    if (row) ctx.db.delete(row._id);
+  } else if (row) ctx.db.patch(row._id, { low, chat });
+  else ctx.db.insert("llmPoolDemand", { endpointId, low, chat });
+
+  const active: Pick<Doc<"llmPoolDemand">, "endpointId" | "low" | "chat">[] = rows.filter(item => item.endpointId !== endpointId);
+  if (low + chat > 0) active.push({ endpointId, low, chat });
+  if (active.length) return demandCap(ctx, active);
+  const endpoint = ctx.db.get(endpointId);
+  return endpoint ? laneCaps(endpoint, ctx.now).base : 1;
+}
+
+function demandCap(ctx: MutationCtx, active: Pick<Doc<"llmPoolDemand">, "endpointId" | "low" | "chat">[]): number {
+  let total = 0;
+  for (const item of active) {
+    const endpoint = ctx.db.get(item.endpointId);
+    if (!endpoint) continue;
+    const { base, max } = laneCaps(endpoint, ctx.now);
+    // With multiple endpoints, unused review slots could let another endpoint overfill the pool.
+    const low = active.length === 1 ? base : Math.min(item.low, base);
+    total += Math.min(max, low + item.chat);
+  }
+  return Math.max(1, Math.min(MAX_CONCURRENCY_LIMIT, total));
 }
 
 /** The pool without settings: reads, cancels, and enqueues that must not change the cap. */
@@ -344,14 +439,12 @@ function enqueueCompletion(ctx: MutationCtx, args: ExecuteArgs): ScheduledComple
   if (!endpoint) throw new EmberError("NotFound", "LLM endpoint not found");
   if (!endpoint.enabled) throw new EmberError("ValidationError", `LLM endpoint "${endpoint.name}" is disabled`);
 
-  const caps = laneCaps(endpoint);
-  const stats = llmPool.stats(ctx);
-  const idle = stats.running === 0 && stats.pending === 0;
-  const poolCap = nextPoolCap(stats.maxParallelism, caps, args.lane === "chat" ? "enqueue_chat" : "enqueue_low", idle);
+  const admitted = admissionEndpoint(ctx, endpoint);
+  const poolCap = updatePoolDemand(ctx, admitted._id, args.lane, 1);
   const priority = LANE_PRIORITY[args.lane];
   const context: SettleContext = {
     requestId: args.requestId,
-    endpointId: args.endpointId,
+    endpointId: admitted._id,
     lane: args.lane,
     stage: args.stage,
     ...(args.notify !== undefined ? { notify: args.notify } : {}),
@@ -396,14 +489,12 @@ export function enqueueLaneAction<F extends LaneActionRef>(ctx: MutationCtx, inp
   const lane = input.lane ?? laneForStage(input.stage);
   const requestId =
     input.requestId ?? `lane_${ctx.now.toString(36)}_${Math.floor(ctx.random() * 2 ** 48).toString(36)}`;
-  const caps = laneCaps(endpoint);
-  const stats = llmPool.stats(ctx);
-  const idle = stats.running === 0 && stats.pending === 0;
-  const poolCap = nextPoolCap(stats.maxParallelism, caps, lane === "chat" ? "enqueue_chat" : "enqueue_low", idle);
+  const admitted = admissionEndpoint(ctx, endpoint);
+  const poolCap = updatePoolDemand(ctx, admitted._id, lane, 1);
   const priority = LANE_PRIORITY[lane];
   const context: SettleContext = {
     requestId,
-    endpointId: input.endpointId,
+    endpointId: admitted._id,
     lane,
     stage: input.stage,
     ...(input.onComplete !== undefined ? { notify: createFunctionHandle(input.onComplete) } : {}),
@@ -513,14 +604,8 @@ export const completionSettled = internalMutation({
   handler: (ctx, { workId, context: raw, result }) => {
     const context = raw as SettleContext;
     const stats = llmPool.stats(ctx);
-    const idle = stats.running === 0 && stats.pending === 0;
-    const endpoint = ctx.db.get(context.endpointId);
-    const caps = endpoint ? laneCaps(endpoint) : { max: stats.maxParallelism, base: 1 };
-    setPoolCap(
-      ctx,
-      stats.maxParallelism,
-      nextPoolCap(stats.maxParallelism, caps, context.lane === "chat" ? "settle_chat" : "settle_low", idle),
-    );
+    const cap = updatePoolDemand(ctx, context.endpointId, context.lane, -1);
+    setPoolCap(ctx, stats.maxParallelism, cap);
     if (result.kind === "success" && isRequeued(result.returnValue)) return null;
     forward(ctx, context, workId, result);
     return null;
@@ -566,9 +651,10 @@ export const executeCompletion = internalAction({
       const apiKey = resolveApiKey(ctx.env, endpoint.secretRef);
       // Tests (and future service-binding transports) inject the transport through the review runtime.
       const transport = getReviewRuntime().llmFetch;
-      completed = await streamLlm(
+      completed = await governedStream(ctx, endpoint._id,
         { endpoint: endpointConfig(endpoint, apiKey), ...(transport ? { fetch: transport } : {}) },
         toLlmRequest(args.request),
+        args.lane === "chat",
       );
     } catch (error) {
       if (!isLlmError(error)) throw error;
@@ -646,7 +732,7 @@ export const poolStatus = query({
     return {
       stats,
       priorities: LLM_PRIORITY,
-      ...(endpoint ? { lanes: laneCapacity(endpoint) } : {}),
+      ...(endpoint ? { lanes: laneCapacity(endpoint, ctx.now) } : {}),
     };
   },
 });

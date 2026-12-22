@@ -51,6 +51,8 @@ export interface DiffFile {
 export interface TokenUsage {
   inputTokens: number;
   cachedInputTokens: number;
+  /** Additional input-token equivalents for cache writes, used only for pricing. */
+  cacheWritePremiumTokens?: number;
   outputTokens: number;
   reasoningTokens: number;
 }

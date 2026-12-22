@@ -236,8 +236,9 @@ export async function executeChatLookups(calls: readonly LlmToolCall[], ctx: Cha
   const maxCalls = ctx.maxCalls ?? 6;
   const maxTokens = ctx.maxTokensPerCall ?? 2_500;
   const shared = calls.filter((c, i) => i < maxCalls && (c.name === "read_file" || c.name === "search_files"));
-  const round = shared.length > 0 ? await executeLookups(shared, { ...ctx.lookup, limits: { maxTokensPerCall: maxTokens, ...(ctx.lookup.limits ?? {}) } }) : null;
-  const byId = new Map((round?.results ?? []).map((r) => [r.toolCallId, fromLookup(r, ctx.repoUrl, ctx.lookup.headSha)]));
+  const sharedRound = shared.length
+    ? executeLookups(shared, { ...ctx.lookup, limits: { maxTokensPerCall: maxTokens, ...(ctx.lookup.limits ?? {}) } })
+    : null;
 
   return Promise.all(
     calls.map(async (call, i): Promise<ChatLookupResult> => {
@@ -250,9 +251,11 @@ export async function executeChatLookups(calls: readonly LlmToolCall[], ctx: Cha
       });
       if (i >= maxCalls) return fail(`only ${maxCalls} lookups are allowed per answer`);
       if (!isChatTool(call.name)) return fail(`unknown tool "${call.name}"`);
-      const shared = byId.get(call.id);
-      if (shared) return shared;
       try {
+        if (call.name === "read_file" || call.name === "search_files") {
+          const result = (await sharedRound)?.results.find((r) => r.toolCallId === call.id);
+          return result ? fromLookup(result, ctx.repoUrl, ctx.lookup.headSha) : fail("lookup did not run");
+        }
         if (call.name === "list_files") return await listFiles(ctx, call, maxTokens);
         if (call.name === "get_pr_diff") return await getPrDiff(ctx, call, maxTokens);
         if (call.name === "get_finding") return getFinding(ctx, call);

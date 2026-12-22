@@ -2,7 +2,6 @@ import {
   detectLanguage,
   estimateTokens,
   extractCalledIdentifiers,
-  extractSymbols,
   findEnclosingSymbols,
   findIdentifierLines,
   findRelatedTestPaths,
@@ -32,6 +31,14 @@ import type { SnapshotCache, SnapshotCacheStats, SnapshotTree } from "./snapshot
  */
 
 export const DEFAULT_CONTEXT_PACK_TOKENS = 16_000;
+
+/** Budget lower-priority material by the size and spread of the actual slices, not the full PR. */
+export function contextTarget(part: ReviewPart, ceiling: number): number {
+  if (part.overBudget || part.files.some(f => f.segment || /auth|permission|security|migration|billing|payment|crypto/i.test(f.path))) return ceiling;
+  const hunks = part.files.reduce((sum, file) => sum + file.hunks.length, 0);
+  const units = Math.floor(part.estimatedTokens / 1_000) + Math.max(0, hunks - 1) + 2 * Math.max(0, part.files.length - 1);
+  return Math.max(1, Math.floor(ceiling * Math.min(16, 8 + units) / 16));
+}
 
 export const CONTEXT_SECTION_KINDS = ["instructions", "enclosing", "references", "tests"] as const;
 export type ContextSectionKind = (typeof CONTEXT_SECTION_KINDS)[number];
@@ -63,6 +70,7 @@ export interface ContextSection {
 }
 
 export interface ContextPackDiagnostics {
+  targetTokens?: number;
   maxTokens: number;
   /** `estimateTokens(renderContextPack(pack))`. Always `<= maxTokens`. */
   budgetUsed: number;
@@ -103,6 +111,8 @@ export interface ContextPackInput {
   repoId?: string;
   /** Default 16 000 (`contextPackTokens`). */
   maxTokens?: number;
+  /** Apply a softer target to references and tests while preserving instructions and enclosing scopes. */
+  adaptiveBudget?: boolean;
   /** Call sites shown per changed symbol. Default 3. */
   maxCallersPerSymbol?: number;
   /** Definitions shown for referenced identifiers. Default 8. */
@@ -396,26 +406,24 @@ interface PartFileInfo {
   symbols: SourceSymbol[];
 }
 
-function changedLinesOf(hunks: readonly DiffHunk[], side: "new" | "old"): number[] {
+export function changedLinesOf(hunks: readonly DiffHunk[], side: "new" | "old"): number[] {
   const out: number[] = [];
   for (const hunk of hunks) {
-    const lines = hunk.lines;
-    for (let k = 0; k < lines.length; k += 1) {
-      const line = lines[k];
-      if (!line) continue;
+    let previous: number | null = null;
+    let pendingRemoval = false;
+    for (const line of hunk.lines) {
       if (side === "old") {
         if (line.kind === "del" && line.oldLine !== null) out.push(line.oldLine);
-        continue;
-      }
-      if (line.kind === "add" && line.newLine !== null) out.push(line.newLine);
-      else if (line.kind === "del") {
-        // A removal sits between two head lines: anchor it to the next surviving line (or the previous one).
-        let anchor: number | null = null;
-        for (let j = k + 1; j < lines.length && anchor === null; j += 1) anchor = lines[j]?.kind === "del" ? null : (lines[j]?.newLine ?? null);
-        for (let j = k - 1; j >= 0 && anchor === null; j -= 1) anchor = lines[j]?.newLine ?? null;
-        if (anchor !== null) out.push(anchor);
+      } else if (line.kind === "del") {
+        pendingRemoval = true;
+      } else if (line.newLine !== null) {
+        // All deletions in a run share the next surviving line, or the previous one at EOF.
+        if (pendingRemoval || line.kind === "add") out.push(line.newLine);
+        previous = line.newLine;
+        pendingRemoval = false;
       }
     }
+    if (pendingRemoval && previous !== null) out.push(previous);
   }
   return sortedUnique(out);
 }
@@ -504,7 +512,7 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
         text,
         fromBase: deleted,
         lines,
-        symbols: text === null ? [] : extractSymbols(text, path),
+        symbols: text === null ? [] : await cache.getSymbols(path, text),
       };
     }),
   );
@@ -637,14 +645,14 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
       searchPaths.map(async (path) => {
         try {
           const text = await cache.getText(headSha, path);
-          return text === null ? null : { path, text };
+          return text === null ? null : { path, text, symbols: await cache.getSymbols(path, text) };
         } catch (error) {
           warnings.push(`could not read ${path}: ${error instanceof Error ? error.message : String(error)}`);
           return null;
         }
       }),
     )
-  ).filter((f): f is { path: string; text: string } => f !== null);
+  ).filter((f): f is { path: string; text: string; symbols: SourceSymbol[] } => f !== null);
   filesRead += searchFiles.length;
 
   interface Searchable {
@@ -655,7 +663,7 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
   }
   const searchable: Searchable[] = [
     ...partFiles.filter((f) => f.text !== null && !f.fromBase).map((f) => ({ path: f.path, text: f.text as string, lines: f.lines, symbols: f.symbols })),
-    ...searchFiles.map((f) => ({ path: f.path, text: f.text, lines: splitLines(f.text), symbols: extractSymbols(f.text, f.path) })),
+    ...searchFiles.map((f) => ({ path: f.path, text: f.text, lines: splitLines(f.text), symbols: f.symbols })),
   ];
   const isShown = (path: string, start: number, end: number): boolean =>
     (shownRanges.get(path) ?? []).some(([a, b]) => a <= start && end <= b);
@@ -780,6 +788,7 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
   }
 
   // Budgeting.
+  const targetTokens = input.adaptiveBudget ? contextTarget(part, maxTokens) : maxTokens;
   const preamble = `# Context pack — review part ${part.index + 1} at ${headSha.slice(0, 12)}\nSupporting context gathered before review. Line numbers are head-revision line numbers unless noted.\n`;
   const sections: ContextSection[] = CONTEXT_SECTION_KINDS.map((kind) => ({
     kind,
@@ -801,7 +810,8 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
     const section = candidate.section;
     const current = slot.chosen?.tokens ?? 0;
     const header = (live.get(section) ?? 0) === 0 ? (headerCost.get(section) ?? 0) : 0;
-    let room = maxTokens - used + current - header;
+    const ceiling = section === "references" || section === "tests" ? targetTokens : maxTokens;
+    let room = ceiling - used + current - header;
     if (capped) {
       room = Math.min(room, Math.floor(maxTokens * candidate.share));
       if (section === "instructions") room = Math.min(room, Math.floor(maxTokens * INSTRUCTIONS_SECTION_SHARE) - instructionsUsed - header);
@@ -844,6 +854,7 @@ export async function buildContextPack(input: ContextPackInput): Promise<Context
     sections,
     diagnostics: {
       maxTokens,
+      ...(input.adaptiveBudget ? { targetTokens } : {}),
       budgetUsed: 0,
       truncatedSections: CONTEXT_SECTION_KINDS.filter((k) => truncated.has(k)),
       omittedBlocks: 0,

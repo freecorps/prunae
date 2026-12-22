@@ -1,6 +1,16 @@
 import { v } from "@freecorps/ember-server";
-import { buildPulse, DAY_MS, type PulseFinding, type PulseSpend } from "../src/overview/pulse.ts";
-import { fromAuth, query } from "./_generated/server";
+import { buildPulse, countFindings, DAY_MS, type PulseSpend } from "../src/overview/pulse.ts";
+import type { Id } from "./_generated/dataModel";
+import { fromAuth, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+
+function countsFor(ctx: QueryCtx | MutationCtx, reviewId: Id<"reviews">) {
+  return countFindings(ctx.db.query("findings").withIndex("by_review", q => q.eq("reviewId", reviewId)).collect());
+}
+
+/** Refresh once per affected review in the same mutation as status, feedback or verification changes. */
+export function refreshPulse(ctx: MutationCtx, reviewId: Id<"reviews">) {
+  if (ctx.db.get(reviewId)) ctx.db.patch(reviewId, { pulseCounts: countsFor(ctx, reviewId) });
+}
 
 const MAX_DAYS = 60;
 const DEFAULT_DAYS = 14;
@@ -24,20 +34,9 @@ export const pulse = query({
       .withIndex("by_started", (q) => q.gte("startedAt", since).lte("startedAt", at))
       .collect();
 
-    const findings: PulseFinding[] = [];
+    // Legacy rows are still exact, and acquire counters on their next finding change.
     for (const review of reviews) {
-      const rows = ctx.db
-        .query("findings")
-        .withIndex("by_review", (q) => q.eq("reviewId", review._id))
-        .collect();
-      for (const finding of rows) {
-        findings.push({
-          createdAt: review.startedAt,
-          status: finding.status,
-          ...(finding.feedback !== undefined ? { feedback: finding.feedback } : {}),
-          ...(finding.verification !== undefined ? { verification: finding.verification } : {}),
-        });
-      }
+      review.pulseCounts ??= countsFor(ctx, review._id);
     }
 
     const spend: PulseSpend[] = [];
@@ -49,6 +48,6 @@ export const pulse = query({
       for (const row of rows) spend.push(row);
     }
 
-    return buildPulse({ now: at, days: span, reviews, findings, spend });
+    return buildPulse({ now: at, days: span, reviews, findings: [], spend });
   },
 });

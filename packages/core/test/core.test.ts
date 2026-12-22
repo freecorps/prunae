@@ -55,3 +55,12 @@ describe("estimateUsage", () => {
     expect(res.planCredits).toBeCloseTo(0.66 * 0.27, 6);
   });
 });
+
+it("bills cache writes separately from cache hits without changing token counts", () => {
+  const cost = estimateUsage(
+    { inputTokens: 1050, cachedInputTokens: 900, cacheWritePremiumTokens: 12.5, outputTokens: 0, reasoningTokens: 0 },
+    { inputUsdPerMillion: 1, cachedInputUsdPerMillion: 0.1, outputUsdPerMillion: 4, planMultiplier: 2 },
+  );
+  expect(cost.usd).toBeCloseTo(252.5 / 1_000_000, 10);
+  expect(cost.planCredits).toBeCloseTo(505 / 1_000_000, 10);
+});

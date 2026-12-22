@@ -252,7 +252,7 @@ function Workspace() {
   // Data providers live with the workspace (not the views), so preview edits survive moving between views.
   return (
     <ReviewsDataProvider>
-      <CostsDataProvider>
+      <CostsDataProvider active={view === "overview" || view === "costs"}>
         <RulesDataProvider>
           <AppShell view={view} onNavigate={setView}>
             <ViewContent

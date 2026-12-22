@@ -9,14 +9,14 @@ import {
   type HTMLAttributes,
   useContext,
   useEffect,
-  useRef,
   useState,
 } from "react";
-import { type BundledLanguage, codeToHtml, type ShikiTransformer } from "shiki";
+import type { ShikiTransformer } from "shiki/core";
+import { codeToHtml, type CodeLanguage } from "@/lib/highlighter";
 
 type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string;
-  language: BundledLanguage;
+  language: CodeLanguage;
   showLineNumbers?: boolean;
 };
 
@@ -51,7 +51,7 @@ const lineNumberTransformer: ShikiTransformer = {
 
 export async function highlightCode(
   code: string,
-  language: BundledLanguage,
+  language: CodeLanguage,
   showLineNumbers = false
 ) {
   const transformers: ShikiTransformer[] = showLineNumbers
@@ -80,21 +80,26 @@ export const CodeBlock = ({
   children,
   ...props
 }: CodeBlockProps) => {
-  const [html, setHtml] = useState<string>("");
-  const [darkHtml, setDarkHtml] = useState<string>("");
-  const mounted = useRef(false);
+  const [highlight, setHighlight] = useState<{
+    code: string;
+    language: CodeLanguage;
+    showLineNumbers: boolean;
+    light: string;
+    dark: string;
+  } | null>(null);
 
   useEffect(() => {
-    highlightCode(code, language, showLineNumbers).then(([light, dark]) => {
-      if (!mounted.current) {
-        setHtml(light);
-        setDarkHtml(dark);
-        mounted.current = true;
+    let active = true;
+    highlightCode(code, language, showLineNumbers).then(
+      ([light, dark]) => {
+        if (active) setHighlight({ code, language, showLineNumbers, light, dark });
+      },
+      () => {
+        if (active) setHighlight(null);
       }
-    });
-
+    );
     return () => {
-      mounted.current = false;
+      active = false;
     };
   }, [code, language, showLineNumbers]);
 
@@ -108,16 +113,32 @@ export const CodeBlock = ({
         {...props}
       >
         <div className="relative">
-          <div
-            className="overflow-auto dark:hidden [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-4 [&>pre]:text-foreground! [&>pre]:text-sm [&_code]:font-mono [&_code]:text-sm"
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
-          <div
-            className="hidden overflow-auto dark:block [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-4 [&>pre]:text-foreground! [&>pre]:text-sm [&_code]:font-mono [&_code]:text-sm"
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
-            dangerouslySetInnerHTML={{ __html: darkHtml }}
-          />
+          {highlight?.code === code &&
+          highlight.language === language &&
+          highlight.showLineNumbers === showLineNumbers ? (
+            <>
+              <div
+                className="overflow-auto dark:hidden [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-4 [&>pre]:text-foreground! [&>pre]:text-sm [&_code]:font-mono [&_code]:text-sm"
+                // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
+                dangerouslySetInnerHTML={{ __html: highlight.light }}
+              />
+              <div
+                className="hidden overflow-auto dark:block [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-4 [&>pre]:text-foreground! [&>pre]:text-sm [&_code]:font-mono [&_code]:text-sm"
+                // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
+                dangerouslySetInnerHTML={{ __html: highlight.dark }}
+              />
+            </>
+          ) : (
+            <pre className="m-0 overflow-auto p-4 text-sm">
+              <code>{showLineNumbers ? code.split("\n").map((line, index) => (
+                <span key={index}>
+                  {index > 0 && "\n"}
+                  <span aria-hidden="true" className="inline-block min-w-10 mr-4 text-right select-none text-muted-foreground">{index + 1}</span>
+                  {line}
+                </span>
+              )) : code}</code>
+            </pre>
+          )}
           {children && (
             <div className="absolute top-2 right-2 flex items-center gap-2">
               {children}

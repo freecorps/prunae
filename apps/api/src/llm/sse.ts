@@ -141,10 +141,13 @@ export function normalizeAnthropicUsage(raw: unknown): TokenUsage {
   if (!u) return emptyUsage();
   const cacheRead = num(u.cache_read_input_tokens) ?? 0;
   const cacheWrite = num(u.cache_creation_input_tokens) ?? 0;
+  // Writes are already in inputTokens. Add only the premium (5 min: 1.25x, 1 hour: 2x).
+  const oneHour = Math.min(cacheWrite, num(record(u.cache_creation)?.ephemeral_1h_input_tokens) ?? 0);
   const outputDetails = record(u.output_tokens_details);
   return {
     inputTokens: (num(u.input_tokens) ?? 0) + cacheRead + cacheWrite,
     cachedInputTokens: cacheRead,
+    ...(cacheWrite > 0 ? { cacheWritePremiumTokens: (cacheWrite - oneHour) * 0.25 + oneHour } : {}),
     outputTokens: num(u.output_tokens) ?? 0,
     reasoningTokens:
       num(outputDetails?.thinking_tokens) ?? num(outputDetails?.reasoning_tokens) ?? num(u.thinking_tokens) ?? 0,

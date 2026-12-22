@@ -14,11 +14,10 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo } from "./githubAccess";
-import { estimateCallCost, resolveApiKey } from "./llm";
+import { estimateCallCost, governedStream, resolveApiKey } from "./llm";
 import { ensureInstalledRepository } from "./repos";
 import { llmFixGenerator, runAutofix, type AutofixOutcome, type GenerateFix } from "../src/autofix/service.ts";
 import type { ReactionContent } from "../src/github/types.ts";
-import { streamLlm } from "../src/llm/client.ts";
 import { getReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
 import { orgKeyOfShard } from "../src/review/trace.ts";
 
@@ -198,7 +197,7 @@ function generator(ctx: ActionCtx, endpoint: Doc<"llmEndpoints"> | null, repo: D
     ...(runtime.now ? { now: runtime.now } : {}),
   };
   return llmFixGenerator(model, async (request) => {
-    const result = await streamLlm(options, request);
+    const result = await governedStream(ctx, endpoint._id, options, request);
     const used = result.model ?? request.model;
     const cost = estimateCallCost(endpoint, used, result.usage);
     try {

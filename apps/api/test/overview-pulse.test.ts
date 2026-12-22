@@ -152,7 +152,7 @@ describe("overview:pulse", () => {
     });
     await insert(shard, "findings", finding("posted", { feedback: "helpful" }));
     await insert(shard, "findings", finding("posted", { feedback: "dismiss" }));
-    await insert(shard, "findings", finding("posted"));
+    const unrated = await insert(shard, "findings", finding("posted", { githubCommentId: 123 }));
     const endpointId = await insert(shard, "llmEndpoints", {
       name: "od",
       provider: "opendesign",
@@ -183,6 +183,19 @@ describe("overview:pulse", () => {
     expect(pulse.current).toMatchObject({ reviews: 2, completed: 1, medianDurationMs: 90_000, posted: 3, accepted: 1, rejected: 1, precision: 0.5 });
     expect(pulse.current.spendUsd).toBeCloseTo(0.25, 10);
     expect(pulse.previous.reviews).toBe(0);
+
+    // Legacy reviews acquire counters on feedback, and subsequent changes replace the previous outcome.
+    for (const feedback of ["dismiss", "helpful"]) {
+      const response = await SELF.fetch(`${BASE}/api/mutation`, {
+        method: "POST", headers: userOf(shard),
+        body: JSON.stringify({ fn: "findings:feedback", args: { findingId: unrated, feedback }, shard }),
+      });
+      expect(response.status).toBe(200);
+      const updated = await query("overview:pulse", { now: NOW }, shard);
+      expect(updated.current).toMatchObject({
+        posted: 3, accepted: feedback === "helpful" ? 2 : 1, rejected: feedback === "dismiss" ? 2 : 1,
+      });
+    }
 
     // A second org with its own review sees only that one, and alpha's numbers are untouched by it.
     await insert("org:pulse-beta", "reviews", review(NOW - 3 * DAY_MS));

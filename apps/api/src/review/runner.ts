@@ -39,7 +39,7 @@ import {
   SECURITY_PASS_PROMPT,
   SYSTEM_PASS_PROMPT,
   buildDegradedUserMessage,
-  buildPassUserMessage,
+  passMessage,
   buildSecurityPassUserMessage,
   buildSystemPassUserMessage,
   lookupFollowUp,
@@ -388,10 +388,7 @@ async function runPass(
   const reasoningMode: ReasoningMode = deps.reasoningEffort === "none" ? "none" : "thinking";
   const messages: LlmMessage[] = [
     { role: "system", content: PART_SYSTEM_PROMPT },
-    {
-      role: "user",
-      content: buildPassUserMessage(input, plan.kind, { diff: reorderDiff(input.diff, plan.sample), lookupRounds: settings.lookupRounds }),
-    },
+    passMessage(input, plan.kind, { diff: reorderDiff(input.diff, plan.sample), lookupRounds: settings.lookupRounds }),
   ];
   let lookupCalls = 0;
   const failed = (round: number, code: string, reason: string): PassResult => ({ plan, ok: false, rounds: round, lookupCalls, code, reason });

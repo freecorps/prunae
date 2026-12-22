@@ -5,8 +5,9 @@ import type { ModelPricing, TokenUsage, UsageEstimate } from "./types.ts";
  */
 export function estimateUsage(usage: TokenUsage, pricing: ModelPricing): UsageEstimate {
   const uncachedInput = Math.max(0, usage.inputTokens - usage.cachedInputTokens);
+  const billableInput = uncachedInput + Math.max(0, usage.cacheWritePremiumTokens ?? 0);
   const inputUsd =
-    (uncachedInput * pricing.inputUsdPerMillion + usage.cachedInputTokens * pricing.cachedInputUsdPerMillion) / 1_000_000;
+    (billableInput * pricing.inputUsdPerMillion + usage.cachedInputTokens * pricing.cachedInputUsdPerMillion) / 1_000_000;
   const outputUsd = (usage.outputTokens * pricing.outputUsdPerMillion) / 1_000_000;
   const usd = inputUsd + outputUsd;
   const multiplier = pricing.planMultiplier ?? 1;

@@ -39,10 +39,15 @@ export function defaultHeadroomSlots(maxConcurrency: number): number {
 }
 
 /** Slots each lane may occupy on an endpoint. */
-export function laneCapacity(endpoint: Pick<Doc<"llmEndpoints">, "maxConcurrency" | "headroomSlots">) {
+export function laneCapacity(endpoint: Pick<Doc<"llmEndpoints">, "maxConcurrency" | "headroomSlots" | "pressure">, now?: number) {
   const max = Math.max(1, Math.min(MAX_CONCURRENCY_LIMIT, Math.floor(endpoint.maxConcurrency)));
   const headroom = Math.max(0, Math.min(max - 1, Math.floor(endpoint.headroomSlots)));
-  return { chat: max, review: max - headroom, background: max - headroom };
+  // Public configuration stays static. Admission recovers one slot per quiet 30s without polling or scheduled writes.
+  const base = max - headroom;
+  const state = endpoint.pressure;
+  const recovered = state && now !== undefined ? state.slots + Math.floor(Math.max(0, now - state.at) / 30_000) : base;
+  const review = Math.max(1, Math.min(base, recovered));
+  return { chat: max, review, background: review };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -363,6 +368,8 @@ export const update = mutation({
       planStartedAt,
       maxConcurrency,
       headroomSlots,
+      ...(maxConcurrency !== doc.maxConcurrency || headroomSlots !== doc.headroomSlots || provider !== doc.provider ||
+        baseUrl !== doc.baseUrl || args.secretRef !== undefined ? { pressure: undefined } : {}),
       costScale: args.costScale !== undefined ? checkCostScale(args.costScale) : doc.costScale,
       ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
       fallbackEndpointId,

@@ -16,6 +16,8 @@
 export interface TokenUsage {
   inputTokens: number;
   cachedInputTokens: number;
+  /** Additional input-token equivalents for cache writes, used only for pricing. */
+  cacheWritePremiumTokens?: number;
   outputTokens: number;
   reasoningTokens: number;
 }
@@ -57,7 +59,7 @@ export interface LlmToolCall {
 
 export type LlmMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; cachePrefixChars?: number }
   | {
       role: "assistant";
       content: string;
