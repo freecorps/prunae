@@ -36,6 +36,17 @@ const filter = (label: string) =>
 describe("reviews view", () => {
   useCleanPage();
 
+  it("clears the repository filter when switching organizations", async () => {
+    openView("reviews");
+    fireEvent.click(await screen.findByRole("combobox", { name: "Filter by repository" }));
+    fireEvent.click(screen.getByRole("option", { name: "freecorps/infra" }));
+    expect(screen.getByText("No reviews yet for freecorps/infra.")).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("button", { name: /Organization: FreeCorps/ }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Acme Robotics/ }));
+    expect(await screen.findByText("All repositories")).toBeTruthy();
+    expect(rows()).toHaveLength(7);
+  });
+
   it("lists connected repositories without reviews and lets the user clear an empty selection", async () => {
     openView("reviews");
     fireEvent.click(await screen.findByRole("combobox", { name: "Filter by repository" }));

@@ -1,20 +1,23 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { createPreviewState } from "@/components/reviews/preview-fixtures";
 import { RepositoriesView } from "@/views/repositories-view";
 
 const data = createPreviewState(Date.now());
+let mode = "live";
 let shard = "org:a";
 const queries = new Map<number, object>();
 
 vi.mock("@/lib/session", () => ({ useSession: () => ({ client: {}, activeOrg: { id: shard, shard } }) }));
-vi.mock("@/lib/use-reviews-data", () => ({ useReviewsData: () => ({ ...data, mode: "live", loading: false }) }));
+vi.mock("@/lib/use-reviews-data", () => ({ useReviewsData: () => ({ ...data, mode, loading: false }) }));
 vi.mock("@freecorps/ember-react", () => ({
   useQueryState: (_ref: unknown, { hours }: { hours: number }) => queries.get(hours) ?? { status: "loading" },
 }));
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  mode = "live";
   queries.clear();
   shard = "org:a";
 });
@@ -74,4 +77,16 @@ it("never carries pending costs across organizations", () => {
   refresh();
   expect(total()).toBe("\u2014");
   expect(screen.queryByText("$12.00")).toBeNull();
+});
+
+it("expires preview costs while the repository list stays open", () => {
+  mode = "preview";
+  vi.useFakeTimers();
+  render(<RepositoriesView />);
+  click("1h");
+  expect(total()).not.toBe("$0.00");
+  act(() => {
+    vi.advanceTimersByTime(2 * 3_600_000);
+  });
+  expect(total()).toBe("$0.00");
 });

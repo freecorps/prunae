@@ -204,6 +204,11 @@
       padding-block: 0;
     }
 
+    th:first-child {
+      display: flex;
+      align-items: center;
+    }
+
     th:not(:first-child, :nth-child(5)) {
       display: none;
     }
@@ -232,6 +237,29 @@
       align-items: center;
       justify-content: flex-end;
       gap: 8px;
+    }
+  }
+}
+
+@container (width < 350px) {
+  .repository-table {
+    tr {
+      padding-inline: 10px;
+      column-gap: 6px;
+    }
+
+    td:first-child,
+    td:nth-child(6) {
+      grid-column: 1 / -1;
+    }
+
+    td:nth-child(5) {
+      grid-row: 2;
+    }
+
+    td:nth-child(6) {
+      grid-row: 3;
+      text-align: left;
     }
   }
 }

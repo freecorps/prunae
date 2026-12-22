@@ -53,7 +53,7 @@ export function RepositoriesView(props: RepositoriesViewProps) {
   const [period, onPeriodChange] = useState<Period>("30d");
   const listProps = { ...props, period, onPeriodChange };
   const { mode, reviews } = useReviewsData();
-  const now = useNow(false);
+  const now = useNow(mode === "preview", 60_000);
   const { client, activeOrg } = useSession();
   if (mode === "live" && client && activeOrg && !activeOrg.id.startsWith("personal_")) {
     return <LiveRepositories key={activeOrg.shard} {...listProps} shard={activeOrg.shard} />;
@@ -366,7 +366,7 @@ function RepositoryList({
                         <span className="text-[12px] text-muted-foreground">—</span>
                       )}
                     </TableCell>
-                    <TableCell className="align-middle whitespace-normal">
+                    <TableCell className="align-middle whitespace-nowrap">
                       <span className="mr-2 text-xs text-muted-foreground @[950px]:hidden">Auto-review</span>
                       <Switch
                         className="align-middle"

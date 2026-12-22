@@ -67,7 +67,7 @@ function ThemedToaster() {
 }
 
 function AuthGate({ enableLanding }: { enableLanding: boolean }) {
-  const { status } = useSession();
+  const { status, activeOrg } = useSession();
 
   // Clear any `#/signin` hash once authenticated so a subsequent sign-out returns to the landing page.
   useEffect(() => {
@@ -92,7 +92,7 @@ function AuthGate({ enableLanding }: { enableLanding: boolean }) {
           <SignedOutGate enableLanding={enableLanding} />
         ) : (
           <WorkspaceBoundary>
-            <Workspace />
+            <Workspace key={activeOrg?.id} />
           </WorkspaceBoundary>
         )}
       </motion.div>
