@@ -12,6 +12,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { PrunaeEmberProvider, type PrunaeEmberProviderProps } from "@/lib/ember";
 import { useSession } from "@/lib/session";
 import { EASE_OUT } from "@/lib/motion";
+import { isModuleLoadError } from "@/lib/module-recovery";
 import { ThemeProvider } from "@/lib/theme";
 import { useTheme } from "@/lib/theme-context";
 import { useHashView, type ViewId } from "@/lib/views";
@@ -188,7 +189,12 @@ class WorkspaceBoundary extends Component<{ children: ReactNode }, BoundaryState
 
   override render() {
     if (!this.state.error) return this.props.children;
-    return <WorkspaceCrashFallback error={this.state.error} onRetry={() => this.setState({ error: null })} />;
+    const retry = () => {
+      // React.lazy caches rejected imports for the lifetime of the page.
+      if (isModuleLoadError(this.state.error)) window.location.reload();
+      else this.setState({ error: null });
+    };
+    return <WorkspaceCrashFallback error={this.state.error} onRetry={retry} />;
   }
 }
 
@@ -202,7 +208,9 @@ function WorkspaceCrashFallback({ error, onRetry }: { error: Error; onRetry: () 
           <h1 className="text-[15px] font-semibold tracking-tight">Something went wrong</h1>
         </div>
         <p className="text-[13px] leading-relaxed text-muted-foreground">
-          The workspace hit an unexpected error while loading your organization data.
+          {isModuleLoadError(error)
+            ? "This view couldn’t load. Check your connection and try again to reload the page."
+            : "The workspace hit an unexpected error while loading your organization data."}
         </p>
         <p className="rounded-md border border-border bg-background px-3 py-2 font-mono text-[11.5px] text-muted-foreground break-words">
           {error.message || "Unknown error"}
