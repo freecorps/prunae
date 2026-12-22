@@ -129,7 +129,15 @@ export const CodeBlock = ({
               />
             </>
           ) : (
-            <pre className="m-0 overflow-auto p-4 text-sm"><code>{code}</code></pre>
+            <pre className="m-0 overflow-auto p-4 text-sm">
+              <code>{showLineNumbers ? code.split("\n").map((line, index) => (
+                <span key={index}>
+                  {index > 0 && "\n"}
+                  <span aria-hidden="true" className="inline-block min-w-10 mr-4 text-right select-none text-muted-foreground">{index + 1}</span>
+                  {line}
+                </span>
+              )) : code}</code>
+            </pre>
           )}
           {children && (
             <div className="absolute top-2 right-2 flex items-center gap-2">

@@ -46,6 +46,18 @@ it("reads just one small page from a 100,000-message conversation", () => {
   expect(history.map(m => m.createdAt)).toEqual(Array.from({ length: 10 }, (_, i) => 99_989 + i));
 });
 
+it("bounds repeated reads of an unsplittable timestamp without guessing the question", () => {
+  let reads = 0;
+  const read = (_before: number | null, size: number) => {
+    reads += size;
+    expect(reads).toBeLessThanOrEqual(1024);
+    return Array.from({ length: size }, (_, i) => ({ ...message(i), createdAt: 1 }));
+  };
+  expect(recentHistory(message(4), 10, read)).toEqual({ trigger: null, history: [] });
+  reads = 0;
+  expect(recentHistory(message(4), 10, read, message(3))).toEqual({ trigger: message(3), history: [] });
+});
+
 it("keeps ID order across page ties and skips incomplete or empty answers", () => {
   const answer = message(40);
   const tied = Array.from({ length: 25 }, (_, i) => ({ ...message(i), createdAt: 25 }));

@@ -18,12 +18,17 @@ export function recentHistory<T extends Message>(
   let before: number | null = question?.createdAt ?? null;
   const pageSize = limit + 4;
   let size = pageSize;
-  while (!trigger || history.length < limit) {
+  // Count rereads too. Never infer a question from a partial timestamp group.
+  let remaining = 1024;
+  while (remaining > 0 && (!trigger || history.length < limit)) {
+    size = Math.min(size, remaining);
     const page = read(before, size);
+    remaining -= page.length;
     const lastPage = page.length < size;
     // Defer the oldest timestamp until we have every row in its tie group.
     const boundary = lastPage ? null : page[page.length - 1]!.createdAt;
     if (!lastPage && page[0]!.createdAt === boundary) {
+      if (remaining <= size) break;
       size *= 2;
       continue;
     }
