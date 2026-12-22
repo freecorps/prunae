@@ -194,6 +194,7 @@ function LiveCostsData({
     () => ({
       mode: "live",
       loading: endpointsState.status === "loading",
+      endpointsUnavailable: endpointsState.status === "error",
       error,
       endpoints,
       usage,
@@ -243,6 +244,7 @@ function UnavailableCostsData({ orgKey, children }: { orgKey: string; children: 
     return {
       mode: "live",
       loading: false,
+      endpointsUnavailable: true,
       error: null,
       endpoints: [],
       usage: {},
@@ -275,6 +277,7 @@ function PreviewCostsData({ orgKey, children }: { orgKey: string; children: Reac
     return {
       mode: "preview",
       loading: false,
+      endpointsUnavailable: false,
       error: null,
       endpoints: state.endpoints,
       usage: state.usage,

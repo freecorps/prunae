@@ -5,7 +5,7 @@ import { createPreviewPulse } from "../src/components/overview/preview-pulse.ts"
 import type { ReviewRow } from "../src/components/reviews/types.ts";
 import { PREVIEW_SESSION } from "../src/lib/session.ts";
 import * as costs from "../src/lib/use-costs-data.ts";
-import { renderApp, useCleanPage } from "./helpers.tsx";
+import { LIVE_SESSION, renderApp, useCleanPage } from "./helpers.tsx";
 
 const DAY = 86_400_000;
 
@@ -34,6 +34,30 @@ function review(patch: Partial<ReviewRow>): ReviewRow {
 
 describe("overview", () => {
   useCleanPage();
+
+  it("keeps the dashboard visible instead of starting setup when the API is unavailable", async () => {
+    renderApp({ initialSession: LIVE_SESSION });
+    expect(await screen.findByText(/Could not load LLM endpoints/)).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Last 7 days" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Setup progress" })).toBeNull();
+  });
+
+  it.each([true, false])(
+    "distinguishes endpoint errors from spend errors (endpointsUnavailable: %s)",
+    async (endpointsUnavailable) => {
+      const useCostsData = costs.useCostsData;
+      vi.spyOn(costs, "useCostsData").mockImplementation(() => ({
+        ...useCostsData(),
+        endpoints: [],
+        endpointsUnavailable,
+        error: "Query failed",
+      }));
+      renderApp({ initialSession: PREVIEW_SESSION });
+      await screen.findByRole("region", { name: "Last 7 days" });
+      expect(Boolean(screen.queryByText(/Could not load LLM endpoints/))).toBe(endpointsUnavailable);
+      expect(Boolean(screen.queryByRole("region", { name: "Setup progress" }))).toBe(!endpointsUnavailable);
+    },
+  );
 
   it.each([true, false])("shows missing LLM setup only after endpoints load (loading: %s)", async (loading) => {
     const useCostsData = costs.useCostsData;
