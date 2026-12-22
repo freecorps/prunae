@@ -665,10 +665,10 @@ function completer(ctx: ActionCtx, configured: Doc<"llmEndpoints">, stage: strin
   return async (request) => {
     let endpoint = preferred;
     const deadline = Date.now() + (request.deadlineMs ?? 600_000);
-    const tried = new Set<Id<"llmEndpoints">>();
+    const tried: Id<"llmEndpoints">[] = [];
     let result: LlmResult;
     for (;;) {
-      tried.add(endpoint._id);
+      tried.push(endpoint._id);
       const options = {
         endpoint: endpointConfig(endpoint, resolveApiKey(ctx.env, endpoint.secretRef)),
         ...(runtime.llmFetch ? { fetch: runtime.llmFetch } : {}),
@@ -680,8 +680,8 @@ function completer(ctx: ActionCtx, configured: Doc<"llmEndpoints">, stage: strin
       } catch (error) {
         if (!isLlmError(error) || error.category !== "quota_exhausted") throw error;
         await ctx.runMutation(internal.endpoints.markExhausted, { endpointId: endpoint._id, until: exhaustedUntil(clock(), error.retryAfterMs) });
-        const next = await ctx.runQuery(internal.endpoints.activeFor, { endpointId: configured._id, now: clock() });
-        if (!next || tried.has(next._id) || Date.now() >= deadline) throw error;
+        const next = await ctx.runQuery(internal.endpoints.activeFor, { endpointId: configured._id, now: clock(), tried });
+        if (!next || Date.now() >= deadline) throw error;
         endpoint = next;
         preferred = next;
       }

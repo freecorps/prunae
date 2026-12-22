@@ -16,7 +16,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, fromAuth, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { getPreset, planConcurrency, resolveBaseUrl, type ProviderId } from "../src/llm/presets.ts";
 import { isLlmError } from "../src/llm/errors.ts";
-import { activeEndpoint, createsCycle } from "../src/llm/failover.ts";
+import { activeEndpoint, createsCycle, fallbackChain, isUsable } from "../src/llm/failover.ts";
 
 export const vProvider = v.union(
   v.literal("opendesign"),
@@ -241,14 +241,18 @@ export const getInternal = internalQuery({
 
 /**
  * The endpoint a call configured for `endpointId` should use at `now`: it, or while its plan quota is spent the first
- * usable endpoint of its fallback chain (see `src/llm/failover.ts`). `null` when the endpoint does not exist.
+ * usable endpoint of its fallback chain. Retries skip attempted endpoints even if their quota has
+ * already reset, and return null when there are no untried usable endpoints.
  */
 export const activeFor = internalQuery({
-  args: { endpointId: v.id("llmEndpoints"), now: v.number() },
-  handler: (ctx, { endpointId, now }) => {
+  args: { endpointId: v.id("llmEndpoints"), now: v.number(), tried: v.optional(v.array(v.id("llmEndpoints"))) },
+  handler: (ctx, { endpointId, now, tried }) => {
     const start = ctx.db.get(endpointId);
     if (!start) return null;
-    return activeEndpoint(start, ctx.db.query("llmEndpoints").collect(), now);
+    const endpoints = ctx.db.query("llmEndpoints").collect();
+    if (!tried?.length) return activeEndpoint(start, endpoints, now);
+    const attempted = new Set(tried);
+    return fallbackChain(start, endpoints).find(e => !attempted.has(e._id) && isUsable(e, now)) ?? null;
   },
 });
 

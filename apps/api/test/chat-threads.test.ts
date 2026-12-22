@@ -4,7 +4,7 @@ import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { signGitHubPayload } from "../src/github/signature.ts";
 import { CHAT_SYSTEM_PROMPT } from "../src/chat/tools.ts";
-import { setReviewRuntime } from "../src/review/runtime.ts";
+import { getReviewRuntime, setReviewRuntime } from "../src/review/runtime.ts";
 import {
   buildEvidenceWindows,
   changedLines,
@@ -459,13 +459,16 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("@prunae PR chat", () => {
-  it("answers on the fallback when the current call exhausts its quota", async () => {
-    const org = await setupOrg("Checkco", 8027, 88027, "shop", call =>
+  it.each([60_000, 1])("answers on the fallback after quota exhaustion (reset in %i ms)", async (resetMs) => {
+    const org = await setupOrg("Checkco" + resetMs, 8027 + resetMs, 88027 + resetMs, "shop", call =>
       call.url.includes("/spare/") ? textAnswer("spare answered") : new Response(
         JSON.stringify({ error: { type: "insufficient_quota", message: "5-hour usage limit reached" } }),
-        { status: 429, headers: { "content-type": "application/json" } },
+        { status: 429, headers: { "content-type": "application/json", "retry-after-ms": String(resetMs) } },
       ),
     );
+    // The short reset expires between marking the endpoint and selecting a fallback.
+    let clock = Date.now();
+    setReviewRuntime({ ...getReviewRuntime(), now: () => (clock += 5) });
     const spare = await ok("mutation", "endpoints:create", {
       name: "spare", provider: "opendesign", baseUrl: LLM_HOST + "/spare", secretRef: "", maxConcurrency: 2,
     }, org.shard);
@@ -473,7 +476,9 @@ describe("@prunae PR chat", () => {
     const sent = await ok("mutation", "chat:sendMessage", { repoFullName: org.fullName, prNumber: 9, text: "question" }, org.shard);
     const thread = await waitFor(() => ok("query", "chat:getThread", { threadId: sent.threadId }, org.shard), answered);
     expect(thread.messages.at(-1).status).toBe("done");
-    expect((await ok("query", "endpoints:get", { endpointId: org.endpointId }, org.shard)).exhaustedUntil).toBeGreaterThan(Date.now());
+    expect(org.llm.calls.map(call => call.url.includes("/spare/"))).toEqual([false, true]);
+    const primary = await ok("query", "endpoints:get", { endpointId: org.endpointId }, org.shard);
+    expect(primary.exhaustedUntil > clock).toBe(resetMs === 60_000);
   });
 
 
