@@ -36,6 +36,24 @@ const filter = (label: string) =>
 describe("reviews view", () => {
   useCleanPage();
 
+  it("combines the repository picker with status and text filters", async () => {
+    openView("reviews");
+    fireEvent.click(await screen.findByRole("combobox", { name: "Filter by repository" }));
+    fireEvent.click(await screen.findByRole("option", { name: "freecorps/ember" }));
+    expect(rows()).toHaveLength(3);
+    expect(detailTitle()).toBeTruthy();
+    expect(filter("All").textContent).toContain("3");
+    fireEvent.click(filter("Partial"));
+    expect(rows()).toEqual([row(315)]);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "#142" } });
+    expect(screen.getByText("No reviews match this filter.")).toBeTruthy();
+    fireEvent.click(filter("All"));
+    expect(screen.queryByRole("list", { name: "Reviews" })).toBeNull();
+    fireEvent.click(screen.getByRole("combobox", { name: "Filter by repository" }));
+    fireEvent.click(await screen.findByRole("option", { name: "All repositories" }));
+    expect(rows()).toEqual([row(142)]);
+  });
+
   it("lists reviews as two-line rows: status glyph, title, repo, author, trigger, duration and cost", async () => {
     openView("reviews");
 

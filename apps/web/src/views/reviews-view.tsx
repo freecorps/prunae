@@ -1,6 +1,7 @@
-import { Search, X } from "lucide-react";
+import { BookMarked, Search, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDefaultLayout, type LayoutStorage } from "react-resizable-panels";
+import { SearchableSelect } from "@/components/common/searchable-select";
 import { SegmentedControl } from "@/components/common/segmented-control";
 import { ShellToolbar } from "@/components/layout/shell-toolbar";
 import {
@@ -82,6 +83,17 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
   const detailRef = useRef<HTMLElement>(null);
+
+  const repositoryOptions = useMemo(() => {
+    const names = new Set(data.reviews.map((review) => review.repoFullName));
+    if (repoFilter) names.add(repoFilter);
+    return [
+      { value: "all", label: "All repositories" },
+      ...Array.from(names)
+        .sort((a, b) => a.localeCompare(b))
+        .map((name) => ({ value: name, label: name })),
+    ];
+  }, [data.reviews, repoFilter]);
 
   const inRepo = useMemo(
     () => (repoFilter ? data.reviews.filter((r) => r.repoFullName === repoFilter) : data.reviews),
@@ -236,6 +248,31 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
           </kbd>
         ) : null}
       </label>
+      <div className="mx-3 mb-1 flex shrink-0 items-center gap-1">
+        <SearchableSelect
+          aria-label="Filter by repository"
+          searchLabel="Search repositories"
+          emptyText="No repositories found."
+          icon={<BookMarked aria-hidden="true" />}
+          size="sm"
+          className="min-w-0 flex-1 text-[13px] *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1"
+          value={repoFilter ?? "all"}
+          options={repositoryOptions}
+          onValueChange={(value) => onRepoFilterChange?.(value === "all" ? null : value)}
+        >
+          <span className="truncate">{repoFilter ?? "All repositories"}</span>
+        </SearchableSelect>
+        {repoFilter ? (
+          <button
+            type="button"
+            onClick={() => onRepoFilterChange?.(null)}
+            aria-label={`Clear repository filter ${repoFilter}`}
+            className="pressable inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <ReviewList
           ref={listRef}
@@ -264,13 +301,7 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ShellToolbar>
-        <ReviewFilters
-          value={filter}
-          counts={counts}
-          onChange={setFilter}
-          repoFilter={repoFilter}
-          onClearRepo={() => onRepoFilterChange?.(null)}
-        />
+        <ReviewFilters value={filter} counts={counts} onChange={setFilter} />
       </ShellToolbar>
 
       {desktop ? (
@@ -318,14 +349,10 @@ function ReviewFilters({
   value,
   counts,
   onChange,
-  repoFilter,
-  onClearRepo,
 }: {
   value: ReviewFilter;
   counts: Record<ReviewFilter, number>;
   onChange: (filter: ReviewFilter) => void;
-  repoFilter: string | null;
-  onClearRepo: () => void;
 }) {
   return (
     <div className="flex min-w-0 items-center gap-2 overflow-x-auto [scrollbar-width:none]">
@@ -340,17 +367,6 @@ function ReviewFilters({
         onChange={onChange}
         options={REVIEW_FILTERS.map((f) => ({ id: f.id, label: f.label, count: counts[f.id] }))}
       />
-      {repoFilter ? (
-        <button
-          type="button"
-          onClick={onClearRepo}
-          aria-label={`Clear repository filter ${repoFilter}`}
-          className="pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-dashed border-border px-2 font-mono text-[11px] text-muted-foreground transition-colors duration-150 hover:text-foreground"
-        >
-          {repoFilter}
-          <X className="size-3" aria-hidden="true" />
-        </button>
-      ) : null}
     </div>
   );
 }
