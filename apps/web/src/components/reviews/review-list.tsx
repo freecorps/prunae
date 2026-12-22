@@ -115,7 +115,7 @@ function ReviewListRow({
       onClick={onSelect}
       className={cn(
         "grid w-full cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1 rounded-lg px-2.5 py-3 text-left outline-none hover:bg-ember-soft dark:hover:bg-[#30251f] focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset",
-        selected && "bg-accent dark:bg-[#222327]",
+        selected && "bg-accent",
         quiet && !selected && "opacity-55",
       )}
     >

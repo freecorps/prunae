@@ -72,7 +72,7 @@ export function ReviewDetailPanel({ detail, tab, onTabChange, onFeedback, onBack
       ref={ref}
       tabIndex={-1}
       aria-label="Review detail"
-      className="@container h-full overflow-y-auto dark:bg-[#101113] outline-none focus-visible:shadow-[inset_2px_0_0_var(--ember)]"
+      className="@container h-full overflow-y-auto outline-none focus-visible:shadow-[inset_2px_0_0_var(--ember)]"
     >
       <DetailBody detail={detail} tab={tab} onTabChange={onTabChange} onFeedback={onFeedback} onBack={onBack} />
     </section>
@@ -171,7 +171,7 @@ function DetailBody({
           </Metric>
         </dl>
       </header>
-      <div className="sticky top-0 z-10 overflow-x-auto border-b bg-background px-4 @2xl:px-10 dark:bg-[#101113]">
+      <div className="sticky top-0 z-10 overflow-x-auto border-b bg-background px-4 @2xl:px-10">
         <SegmentedControl
           label="Review sections"
           layoutId="review-detail-tab"

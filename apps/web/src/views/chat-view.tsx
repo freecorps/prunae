@@ -109,7 +109,7 @@ function ChatPlayground() {
   const search = useListSearch(data.threads, (t) => `${t.repoFullName}#${t.prNumber} ${t.prTitle}`);
 
   const threadsColumn = (inSheet: boolean) => (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col dark:bg-sidebar">
       <div className={cn("flex h-10 shrink-0 items-center gap-2 px-4", inSheet && "pr-12")}>
         <h2 className="text-[12px] font-medium text-muted-foreground">Conversations</h2>
         <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">{data.threads.length}</span>

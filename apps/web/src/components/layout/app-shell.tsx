@@ -151,7 +151,7 @@ export function AppShell({ view, onNavigate, children }: AppShellProps) {
         aria-label="Sidebar"
         data-collapsed={collapsed}
         style={{ width: collapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH }}
-        className="hidden shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex dark:border-sidebar-border/60 dark:bg-muted/70"
+        className="hidden shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex"
       >
         <div
           className={cn(
@@ -196,7 +196,7 @@ export function AppShell({ view, onNavigate, children }: AppShellProps) {
       </Sheet>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 text-[13px] md:px-5 dark:border-sidebar-border/60 dark:bg-muted/70">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 text-[13px] md:px-5 dark:bg-sidebar">
           <button
             type="button"
             aria-label="Open navigation"
