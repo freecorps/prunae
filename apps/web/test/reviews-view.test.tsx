@@ -385,6 +385,65 @@ describe("repositories view", () => {
     );
   });
 
+  it("shows each repository's estimated 30-day review cost", async () => {
+    openView("repositories");
+    expect(await screen.findByRole("columnheader", { name: "Cost (30d)" })).toBeTruthy();
+    const ember = screen.getByRole("row", { name: /Auto-review freecorps\/ember/ });
+    const infra = screen.getByRole("row", { name: /Auto-review freecorps\/infra/ });
+    expect(within(ember).getByText("$0.13")).toBeTruthy();
+    expect(within(infra).getByText("$0.00")).toBeTruthy();
+    expect(screen.getByLabelText("Total cost").textContent).toBe("$0.21");
+    fireEvent.click(screen.getByRole("button", { name: "1h" }));
+    expect(screen.getByRole("columnheader", { name: "Cost (1h)" })).toBeTruthy();
+    expect(within(ember).getByText("$0.04")).toBeTruthy();
+    expect(screen.getByLabelText("Total cost").textContent).toBe("$0.09");
+  });
+
+  it("limits the cost total to repositories matching the search", async () => {
+    const useData = reviewsData.useReviewsData;
+    vi.spyOn(reviewsData, "useReviewsData").mockImplementation(() => {
+      const data = useData();
+      // The search field appears at six repositories.
+      const extra = { ...data.repositories[0]!, id: "extra", name: "extra", fullName: "freecorps/extra" };
+      return { ...data, repositories: [...data.repositories, extra] };
+    });
+    openView("repositories");
+    const search = await screen.findByRole("searchbox", { name: "Search repositories" });
+    fireEvent.change(search, { target: { value: "ember" } });
+    expect(screen.getByLabelText("Total cost").textContent).toBe("$0.13");
+    fireEvent.change(search, { target: { value: "missing" } });
+    expect(screen.getByLabelText("Total cost").textContent).toBe("$0.00");
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getByLabelText("Total cost").textContent).toBe("$0.21");
+  });
+
+  it("cycles through descending, ascending and default order across cost periods", async () => {
+    openView("repositories");
+    const button = await screen.findByRole("button", { name: "Cost (30d)" });
+    const order = () => screen.getAllByRole("switch").map((item) => item.getAttribute("aria-label"));
+    const initial = order();
+    fireEvent.click(button);
+    expect(screen.getByRole("columnheader", { name: "Cost (30d)" }).getAttribute("aria-sort")).toBe("descending");
+    expect(order().slice(0, 3)).toEqual([
+      "Auto-review freecorps/ember",
+      "Auto-review freecorps/prunae",
+      "Auto-review freecorps/opendesign-sdk",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "1h" }));
+    expect(order()[1]).toBe("Auto-review freecorps/prunae");
+    fireEvent.click(screen.getByRole("button", { name: "Cost (1h)" }));
+    expect(screen.getByRole("columnheader", { name: "Cost (1h)" }).getAttribute("aria-sort")).toBe("ascending");
+    expect(order()).toEqual([
+      "Auto-review freecorps/infra",
+      "Auto-review freecorps/legacy-site",
+      "Auto-review freecorps/opendesign-sdk",
+      "Auto-review freecorps/prunae",
+      "Auto-review freecorps/ember",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Cost (1h)" }));
+    expect(order()).toEqual(initial);
+  });
+
   it("toggles auto-review and jumps to a repository's reviews", async () => {
     openView("repositories");
     expect(await screen.findByRole("heading", { level: 1, name: "Repositories" })).toBeTruthy();

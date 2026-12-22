@@ -51,3 +51,22 @@ export const pulse = query({
     return buildPulse({ now: at, days: span, reviews, findings: [], spend });
   },
 });
+
+/** Estimated cost of reviews started in the selected window, independent of the per-repo list limit. */
+export const repositoryCosts = query({
+  shard: { org: fromAuth("org") },
+  args: { now: v.optional(v.number()), hours: v.optional(v.number()) },
+  handler: (ctx, { now, hours = 30 * 24 }) => {
+    const windowHours = Math.max(1, Math.min(90 * 24, Math.floor(hours)));
+    const at = now ?? ctx.now;
+    const reviews = ctx.db
+      .query("reviews")
+      .withIndex("by_started", (q) => q.gte("startedAt", at - windowHours * (DAY_MS / 24)).lte("startedAt", at))
+      .collect();
+    const totals = new Map<Id<"repositories">, number>();
+    for (const review of reviews) {
+      totals.set(review.repoId, (totals.get(review.repoId) ?? 0) + review.estimatedUsd);
+    }
+    return Object.fromEntries(totals);
+  },
+});
