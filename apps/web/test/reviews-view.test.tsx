@@ -36,6 +36,17 @@ const filter = (label: string) =>
 describe("reviews view", () => {
   useCleanPage();
 
+  it("lists connected repositories without reviews and lets the user clear an empty selection", async () => {
+    openView("reviews");
+    fireEvent.click(await screen.findByRole("combobox", { name: "Filter by repository" }));
+    expect(screen.getByRole("option", { name: "freecorps/legacy-site" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "freecorps/infra" }));
+    expect(screen.getByText("No reviews yet for freecorps/infra.")).toBeTruthy();
+    expect(filter("All").textContent).toContain("0");
+    fireEvent.click(screen.getByRole("button", { name: "Clear repository filter freecorps/infra" }));
+    expect(rows()).toHaveLength(7);
+  });
+
   it("combines the repository picker with status and text filters", async () => {
     openView("reviews");
     fireEvent.click(await screen.findByRole("combobox", { name: "Filter by repository" }));

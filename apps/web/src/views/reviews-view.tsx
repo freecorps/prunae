@@ -85,7 +85,7 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   const detailRef = useRef<HTMLElement>(null);
 
   const repositoryOptions = useMemo(() => {
-    const names = new Set(data.reviews.map((review) => review.repoFullName));
+    const names = new Set(data.repositories.map((repo) => repo.fullName));
     if (repoFilter) names.add(repoFilter);
     return [
       { value: "all", label: "All repositories" },
@@ -93,7 +93,7 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
         .sort((a, b) => a.localeCompare(b))
         .map((name) => ({ value: name, label: name })),
     ];
-  }, [data.reviews, repoFilter]);
+  }, [data.repositories, repoFilter]);
 
   const inRepo = useMemo(
     () => (repoFilter ? data.reviews.filter((r) => r.repoFullName === repoFilter) : data.reviews),
@@ -216,11 +216,13 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   const split = useDefaultLayout({ id: "prunae-reviews-split", storage: splitStorage });
 
   const emptyLabel =
-    data.reviews.length === 0
-      ? data.mode === "live"
-        ? "No reviews yet. Open a pull request on a connected repository, or mention @prunae."
-        : "No reviews in this workspace."
-      : "No reviews match this filter.";
+    repoFilter && inRepo.length === 0
+      ? `No reviews yet for ${repoFilter}.`
+      : data.reviews.length === 0
+        ? data.mode === "live"
+          ? "No reviews yet. Open a pull request on a connected repository, or mention @prunae."
+          : "No reviews in this workspace."
+        : "No reviews match this filter.";
 
   const list = (
     <div className="flex h-full min-h-0 flex-col bg-muted/25 dark:bg-sidebar">
