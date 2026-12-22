@@ -43,6 +43,15 @@ export function activeEndpoint<E extends FailoverEndpoint>(start: E, endpoints: 
   return fallbackChain(start, endpoints).find((e) => isUsable(e, now)) ?? start;
 }
 
+/** Only the first attempt may surface the original provider's error when the entire chain is spent. */
+export function endpointForAttempt<E extends FailoverEndpoint>(
+  start: E, endpoints: readonly E[], now: number, tried?: readonly string[],
+): E | null {
+  if (!tried?.length) return activeEndpoint(start, endpoints, now);
+  const attempted = new Set(tried);
+  return fallbackChain(start, endpoints).find(e => !attempted.has(e._id) && isUsable(e, now)) ?? null;
+}
+
 /**
  * The next usable endpoint after `current` in `start`'s chain, or `undefined` when the chain has no other (or
  * `current` is not in it).

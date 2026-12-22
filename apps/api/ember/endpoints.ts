@@ -16,7 +16,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, fromAuth, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { getPreset, planConcurrency, resolveBaseUrl, type ProviderId } from "../src/llm/presets.ts";
 import { isLlmError } from "../src/llm/errors.ts";
-import { activeEndpoint, createsCycle, fallbackChain, isUsable } from "../src/llm/failover.ts";
+import { createsCycle, endpointForAttempt } from "../src/llm/failover.ts";
 
 export const vProvider = v.union(
   v.literal("opendesign"),
@@ -249,10 +249,7 @@ export const activeFor = internalQuery({
   handler: (ctx, { endpointId, now, tried }) => {
     const start = ctx.db.get(endpointId);
     if (!start) return null;
-    const endpoints = ctx.db.query("llmEndpoints").collect();
-    if (!tried?.length) return activeEndpoint(start, endpoints, now);
-    const attempted = new Set(tried);
-    return fallbackChain(start, endpoints).find(e => !attempted.has(e._id) && isUsable(e, now)) ?? null;
+    return endpointForAttempt(start, ctx.db.query("llmEndpoints").collect(), now, tried);
   },
 });
 
