@@ -58,6 +58,21 @@ it("bounds repeated reads of an unsplittable timestamp without guessing the ques
   expect(recentHistory(message(4), 10, read, message(3))).toEqual({ trigger: message(3), history: [] });
 });
 
+it("uses a complete tie group but never rereads a smaller prefix of an unresolved group", () => {
+  // With a limit of 10 the last expanding read fits 448 rows, leaving 142 in the budget.
+  for (const count of [447, 448]) {
+    const rows = Array.from({ length: count }, (_, i) => ({ ...message(i), role: "user", createdAt: 1 }));
+    let previousSize = 0;
+    const { trigger } = recentHistory(message(500), 10, (before, size) => {
+      expect(before).toBeNull();
+      expect(size).toBeGreaterThan(previousSize);
+      previousSize = size;
+      return rows.slice(0, size);
+    });
+    expect(trigger).toEqual(count === 447 ? rows[446] : null);
+  }
+});
+
 it("keeps ID order across page ties and skips incomplete or empty answers", () => {
   const answer = message(40);
   const tied = Array.from({ length: 25 }, (_, i) => ({ ...message(i), createdAt: 25 }));
