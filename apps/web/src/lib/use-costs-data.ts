@@ -524,6 +524,8 @@ export interface CostsDataValue {
   mode: CostsDataMode;
   /** True until the first live snapshot of the endpoint list arrives. */
   loading: boolean;
+  /** Independent of usage and spend errors, which do not affect setup. */
+  endpointsUnavailable: boolean;
   /** Set when the live API refused a query. */
   error: string | null;
   endpoints: EndpointRow[];

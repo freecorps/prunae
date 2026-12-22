@@ -153,6 +153,10 @@ function OverviewContent() {
         return true;
       }
 
+      if (costsData.loading || costsData.endpointsUnavailable) {
+        toast.error("Could not verify existing LLM endpoints. Try again before saving.");
+        return false;
+      }
       const preset = providerById(endpoint.provider);
       const plan = endpoint.provider === "opendesign" ? planById(endpoint.plan) : undefined;
       const maxConcurrency = plan?.concurrency ?? 8;
@@ -204,8 +208,8 @@ function OverviewContent() {
   ];
   const setupDone = steps.every((s) => s.done);
   const hasData = reviewsData.reviews.length > 0;
-  const loading = reviewsData.loading || costsData.loading;
-  const showChecklist = pinned || (!loading && !setupDone && !hasData && preference === null);
+  const setupReady = !reviewsData.loading && !costsData.loading && !costsData.endpointsUnavailable;
+  const showChecklist = pinned || (setupReady && !setupDone && !hasData && preference === null);
 
   const remember = (value: Exclude<SetupPreference, null>) => {
     storeSetupPreference(orgKey, value);
@@ -268,7 +272,12 @@ function OverviewContent() {
             }
           : {})}
       />
-      {!setupDone && preference !== "dismissed" && !loading ? (
+      {costsData.endpointsUnavailable ? (
+        <output className="block text-[12px] text-muted-foreground">
+          Could not load LLM endpoints. Refresh the page to check setup again.
+        </output>
+      ) : null}
+      {setupReady && !setupDone && preference !== "dismissed" ? (
         <SetupBanner steps={steps} onContinue={() => setPinned(true)} onDismiss={() => remember("dismissed")} />
       ) : null}
       {pulseState.status === "error" && !preview ? (
