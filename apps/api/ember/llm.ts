@@ -26,7 +26,7 @@ import { components, fromAuth, internalAction, internalMutation, query, type Act
 import { laneCapacity, maskSecretRef, MAX_CONCURRENCY_LIMIT } from "./endpoints";
 import { streamLlm, type LlmClientOptions, type LlmResult, type LlmRequest } from "../src/llm/client.ts";
 import { isLlmError, LlmError, type LlmErrorCategory } from "../src/llm/errors.ts";
-import { activeEndpoint, exhaustedUntil } from "../src/llm/failover.ts";
+import { endpointForAttempt, exhaustedUntil } from "../src/llm/failover.ts";
 import { REFERENCE_PRICING, creditMultiplier, modelPricing, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { LlmFinishReason, LlmToolCall, ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { getReviewRuntime } from "../src/review/runtime.ts";
@@ -129,8 +129,11 @@ export const releaseLease = internalMutation({
   },
 });
 
-function admissionEndpoint(ctx: MutationCtx, endpoint: Doc<"llmEndpoints">) {
-  return endpoint.fallbackEndpointId ? activeEndpoint(endpoint, ctx.db.query("llmEndpoints").collect(), ctx.now) : endpoint;
+function admissionEndpoint(ctx: MutationCtx, endpoint: Doc<"llmEndpoints">, tried?: Id<"llmEndpoints">[]) {
+  if (!endpoint.fallbackEndpointId && !tried?.length) return endpoint;
+  const admitted = endpointForAttempt(endpoint, ctx.db.query("llmEndpoints").collect(), ctx.now, tried);
+  if (!admitted) throw new Error("[quota_exhausted] No untried LLM endpoint available");
+  return admitted;
 }
 
 
@@ -283,6 +286,8 @@ export const vExecuteArgs = {
   pricing: v.optional(vPricing),
   /** 1-based attempt number across requeues. */
   attempt: v.number(),
+  /** Endpoints that already returned a quota error for this request. */
+  tried: v.optional(v.array(v.id("llmEndpoints"))),
   /** Concurrency refusals so far (never counted as failures). */
   refusals: v.number(),
   /** Timeout / transient failures so far. */
@@ -439,7 +444,7 @@ function enqueueCompletion(ctx: MutationCtx, args: ExecuteArgs): ScheduledComple
   if (!endpoint) throw new EmberError("NotFound", "LLM endpoint not found");
   if (!endpoint.enabled) throw new EmberError("ValidationError", `LLM endpoint "${endpoint.name}" is disabled`);
 
-  const admitted = admissionEndpoint(ctx, endpoint);
+  const admitted = admissionEndpoint(ctx, endpoint, args.tried);
   const poolCap = updatePoolDemand(ctx, admitted._id, args.lane, 1);
   const priority = LANE_PRIORITY[args.lane];
   const context: SettleContext = {
@@ -644,7 +649,10 @@ export const executeCompletion = internalAction({
     if (!configured) throw new Error("[bad_request] LLM endpoint not found");
     if (!configured.enabled) throw new Error(`[bad_request] LLM endpoint "${configured.name}" is disabled`);
     const clock = getReviewRuntime().now ?? Date.now;
-    const endpoint = (await ctx.runQuery(internal.endpoints.activeFor, { endpointId: configured._id, now: clock() })) ?? configured;
+    const endpoint = await ctx.runQuery(internal.endpoints.activeFor, {
+      endpointId: configured._id, now: clock(), ...(args.tried ? { tried: args.tried } : {}),
+    });
+    if (!endpoint) throw new Error("[quota_exhausted] No untried LLM endpoint available");
 
     let completed;
     try {
@@ -660,10 +668,11 @@ export const executeCompletion = internalAction({
       if (!isLlmError(error)) throw error;
       if (error.category === "quota_exhausted") {
         await ctx.runMutation(internal.endpoints.markExhausted, { endpointId: endpoint._id, until: exhaustedUntil(clock(), error.retryAfterMs) });
-        const next = await ctx.runQuery(internal.endpoints.activeFor, { endpointId: configured._id, now: clock() });
-        if (next === null || next._id === endpoint._id) throw new Error(`[${error.category}] ${error.message}`);
+        const tried = [...(args.tried ?? []), endpoint._id];
+        const next = await ctx.runQuery(internal.endpoints.activeFor, { endpointId: configured._id, now: clock(), tried });
+        if (!next) throw new Error(`[${error.category}] ${error.message}`);
         console.warn(`prunae: endpoint ${endpoint.name} quota spent; ${args.stage} call moves to ${next.name}`);
-        await ctx.scheduler.runAfter(0, internal.llm.requeue, { ...args, attempt: args.attempt + 1 });
+        await ctx.scheduler.runAfter(0, internal.llm.requeue, { ...args, tried, attempt: args.attempt + 1 });
         return { kind: "requeued", requestId: args.requestId, attempt: args.attempt, reason: error.category, retryAfterMs: 0 };
       }
       const decision = retryDecision(error, args);

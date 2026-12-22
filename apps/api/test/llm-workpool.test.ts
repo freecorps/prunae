@@ -478,6 +478,31 @@ describe("llmPool priority lanes", () => {
     expect(provider.calls.slice(before).map((c) => c.url.startsWith(`${LLM_HOST}/spare`))).toEqual([true]);
   });
 
+  it("skips previously spent endpoints across requeues even after a quota reset", async () => {
+    const shard = "org:quota-reset";
+    const create = (name: string, fallbackEndpointId?: string) => createEndpoint(shard, {
+      name, provider: "opendesign", baseUrl: `${LLM_HOST}/${name}`, secretRef: "",
+      ...(fallbackEndpointId ? { fallbackEndpointId } : {}),
+    });
+    const c = await create("third");
+    const b = await create("second", c);
+    const a = await create("first", b);
+    const provider = fakeProvider(async (_, nth) => {
+      // Reset A while B is in flight, without relying on wall-clock timing.
+      if (nth === 2) await ok("mutation", "endpoints:clearExhausted", { endpointId: a }, shard);
+      if (nth <= 2) return new Response("insufficient_quota", { status: 402 });
+      return sseCompletion("ok");
+    });
+    const args = { endpointId: a, stage: "rule_extraction", request: request("draft") };
+    await run("llm:schedule", args, shard);
+    await waitFor(() => poolStatus(shard), s => idle(s) && provider.calls.length >= 3);
+    expect(provider.calls.map(call => new URL(call.url).pathname.split("/")[2])).toEqual(["first", "second", "third"]);
+
+    await run("llm:schedule", args, shard);
+    await waitFor(() => poolStatus(shard), s => idle(s) && provider.calls.length >= 4);
+    expect(provider.calls[3]!.url).toContain("/first/");
+  });
+
   it("fails fast with a masked message when the endpoint's secret is not configured", async () => {
     const shard = "org:missing-secret";
     const provider = fakeProvider();
