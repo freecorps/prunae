@@ -47,11 +47,12 @@
 }
 
 .dark {
-  --background: oklch(0.115 0.004 285.9);
+  --background: #101113;
+  --inset: oklch(0.115 0.004 285.9);
   --foreground: oklch(0.955 0.004 286.3);
-  --card: oklch(0.148 0.005 285.9);
+  --card: #151619;
   --card-foreground: oklch(0.955 0.004 286.3);
-  --popover: oklch(0.155 0.005 285.9);
+  --popover: var(--card);
   --popover-foreground: oklch(0.955 0.004 286.3);
   --primary: oklch(0.965 0.003 286.3);
   --primary-foreground: oklch(0.13 0.004 285.9);
@@ -59,7 +60,7 @@
   --secondary-foreground: oklch(0.955 0.004 286.3);
   --muted: oklch(0.2 0.005 285.9);
   --muted-foreground: oklch(0.71 0.01 286);
-  --accent: oklch(0.22 0.007 285.9);
+  --accent: #222327;
   --accent-foreground: oklch(0.965 0.003 286.3);
   --destructive: oklch(0.637 0.21 25.3);
   --destructive-foreground: oklch(0.985 0 0);
@@ -68,13 +69,13 @@
   --ring: oklch(0.75 0.17 52);
   --ember: oklch(0.75 0.175 50);
   --ember-soft: oklch(0.75 0.175 50 / 14%);
-  --sidebar: oklch(0.13 0.004 285.9);
+  --sidebar: var(--card);
   --sidebar-foreground: oklch(0.92 0.004 286.3);
   --sidebar-primary: oklch(0.75 0.175 50);
   --sidebar-primary-foreground: oklch(0.13 0.004 285.9);
-  --sidebar-accent: oklch(0.195 0.006 285.9);
+  --sidebar-accent: var(--accent);
   --sidebar-accent-foreground: oklch(0.965 0.003 286.3);
-  --sidebar-border: oklch(0.225 0.006 285.9);
+  --sidebar-border: var(--border);
   --sidebar-ring: oklch(0.75 0.17 52);
   --success: oklch(0.72 0.14 155);
   color-scheme: dark;
@@ -90,6 +91,7 @@
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, monospace;
   --color-background: var(--background);
+  --color-inset: var(--inset, var(--background));
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);

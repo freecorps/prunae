@@ -211,8 +211,8 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
       : "No reviews match this filter.";
 
   const list = (
-    <div className="flex h-full min-h-0 flex-col bg-muted/25 dark:bg-[#151619]">
-      <label className="mx-3 mt-4 mb-2 flex shrink-0 items-center gap-2 rounded-lg border bg-background px-3 text-muted-foreground focus-within:ring-2 focus-within:ring-ring/50">
+    <div className="flex h-full min-h-0 flex-col bg-muted/25 dark:bg-sidebar">
+      <label className="mx-3 mt-4 mb-2 flex shrink-0 items-center gap-2 rounded-lg border bg-inset px-3 text-muted-foreground focus-within:ring-2 focus-within:ring-ring/50">
         <Search className="size-4" aria-hidden="true" />
         <input
           type="search"

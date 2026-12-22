@@ -31,7 +31,7 @@ export function ListSearch({ value, onChange, label, className }: ListSearchProp
   return (
     <label
       className={cn(
-        "flex h-8 min-w-0 items-center gap-2 rounded-md border border-border bg-background px-2.5 text-muted-foreground focus-within:ring-2 focus-within:ring-ring/50",
+        "flex h-8 min-w-0 items-center gap-2 rounded-md border border-border bg-inset px-2.5 text-muted-foreground focus-within:ring-2 focus-within:ring-ring/50",
         className,
       )}
     >
