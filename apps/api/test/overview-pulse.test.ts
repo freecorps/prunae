@@ -204,5 +204,13 @@ describe("overview:pulse", () => {
     expect(other.current.spendUsd).toBe(0);
     const again = await query("overview:pulse", { now: NOW }, shard);
     expect(again.current.reviews).toBe(2);
+
+    await insert(shard, "reviews", { ...review(NOW - 30 * DAY_MS), estimatedUsd: 0.25 });
+    await insert(shard, "reviews", { ...review(NOW - DAY_MS), estimatedUsd: 0.5 });
+    await insert(shard, "reviews", { ...review(NOW - 31 * DAY_MS), estimatedUsd: 10 });
+    expect(await query("overview:repositoryCosts", { now: NOW }, shard)).toEqual({ [repoId]: 0.75 });
+    expect(await query("overview:repositoryCosts", { now: NOW, hours: 24 }, shard)).toEqual({ [repoId]: 0.5 });
+    expect(await query("overview:repositoryCosts", { now: NOW, hours: 90 * 24 }, shard)).toEqual({ [repoId]: 10.75 });
+    expect(await query("overview:repositoryCosts", { now: NOW }, "org:pulse-beta")).toEqual({ [repoId]: 0 });
   });
 });

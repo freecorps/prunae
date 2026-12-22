@@ -182,3 +182,56 @@
     animation: none !important;
   }
 }
+
+/* Keep repository controls within reach when the sidebar leaves too little room for eight columns. */
+@container (width < 950px) {
+  .repository-table {
+    &,
+    thead,
+    tbody {
+      display: block;
+    }
+
+    tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 6px 12px;
+      padding: 12px 16px;
+    }
+
+    thead tr {
+      padding-block: 0;
+    }
+
+    th:not(:first-child, :nth-child(5)) {
+      display: none;
+    }
+
+    th,
+    td {
+      padding: 0;
+    }
+
+    td[colspan] {
+      grid-column: 1 / -1;
+      padding-block: 1rem;
+    }
+
+    td:nth-child(5) {
+      grid-area: 1 / 2;
+    }
+
+    td:nth-child(6) {
+      grid-area: 2 / 2;
+      text-align: right;
+    }
+
+    td:nth-child(4) {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+  }
+}
