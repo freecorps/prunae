@@ -1,5 +1,6 @@
 import { classifyDiffFile, matchGlob, isSecretScanExempt, parseUnifiedDiff, scanDiffForSecrets } from "@freecorps/prunae-core";
 import type { CompleteFn } from "../checks/runner.ts";
+import { isCommentLine } from "./commentLine.ts";
 import { isAddedLine, parseFixVerdict } from "./critique.ts";
 import { redactText } from "./trace.ts";
 
@@ -49,8 +50,11 @@ export function verifyEvidence(raw: unknown, criteria: Requirement[], diff: stri
     if (!parsed.ok || parsed.value.verdict === "undetermined") continue;
     const ref = parsed.value.decidingLines[0];
     if (!ref || isSecretScanExempt(ref.path) || docs.test(ref.path) || !isAddedLine(files, ref.path, ref.line)) continue;
-    const added = files.get(ref.path)?.hunks.flatMap(h => h.lines).find(l => l.newLine === ref.line && l.kind === "add");
-    if (!added || added.content.trim() !== row.quote.trim() || /^(?:\/\/|\/\*|\*|#|[{};]+$)/.test(row.quote.trim())) continue;
+    const lines = files.get(ref.path)?.hunks.find(h => h.lines.some(l => l.newLine === ref.line))?.lines.filter(l => l.kind !== "del") ?? [];
+    const at = lines.findIndex(l => l.newLine === ref.line && l.kind === "add");
+    const quote = row.quote.trim();
+    if (lines[at]?.content.trim() !== quote || /^[{};]+$/.test(quote)) continue;
+    if (isCommentLine(ref.path, quote, lines.slice(0, at).map(l => l.content))) continue;
     results.push({ id: row.id, status: row.verdict, ...ref });
   }
   return results;
