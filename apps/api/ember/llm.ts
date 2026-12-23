@@ -102,8 +102,10 @@ export const reportPressure = internalMutation({
 
 /** A pool item can run multiple model calls. Admit each transport on the actual endpoint's shard. */
 export const acquireLease = internalMutation({
-  args: { endpointId: v.id("llmEndpoints"), chat: v.boolean(), ttl: v.number() },
-  handler: (ctx, { endpointId, chat, ttl }): Id<"llmLeases"> | null => {
+  args: { endpointId: v.id("llmEndpoints"), chat: v.boolean(), ttl: v.number(), reviewId: v.optional(v.id("reviews")) },
+  handler: (ctx, { endpointId, chat, ttl, reviewId }): Id<"llmLeases"> | "canceled" | null => {
+    // Canceling a review's workflow does not stop a stage that is already running: refuse its next call here.
+    if (reviewId && ctx.db.get(reviewId)?.status === "canceled") return "canceled";
     const endpoint = ctx.db.get(endpointId);
     if (!endpoint?.enabled) throw new EmberError("ValidationError", "Inactive LLM endpoint");
     const caps = laneCaps(endpoint, ctx.now);
@@ -138,19 +140,22 @@ function admissionEndpoint(ctx: MutationCtx, endpoint: Doc<"llmEndpoints">, trie
 
 
 export async function governedStream(
-  ctx: ActionCtx, endpointId: Id<"llmEndpoints">, options: LlmClientOptions, request: LlmRequest, chat = false,
+  ctx: ActionCtx, endpointId: Id<"llmEndpoints">, options: LlmClientOptions, request: LlmRequest, chat = false, reviewId?: Id<"reviews">,
 ): Promise<LlmResult> {
   const queuedAt = Date.now();
   const runMs = request.deadlineMs ?? 600_000;
   // `admissionMs` gives the wait for a slot its own time: a busy endpoint then delays a call instead of failing it.
   const until = queuedAt + Math.max(runMs, request.admissionMs ?? 0);
-  const acquire = () => ctx.runMutation(internal.llm.acquireLease, { endpointId, chat, ttl: Math.max(1, Math.min(runMs, until - Date.now())) + 5_000 });
+  const acquire = () => ctx.runMutation(internal.llm.acquireLease, {
+    endpointId, chat, ttl: Math.max(1, Math.min(runMs, until - Date.now())) + 5_000, ...(reviewId ? { reviewId } : {}),
+  });
   const leases: Id<"llmLeases">[] = [];
   let admittedAt: number | undefined;
   let hedge: Promise<boolean> | undefined;
   const tryHedge = () => hedge = acquire().then(id => {
-    if (id) leases.push(id);
-    return !!id;
+    if (!id || id === "canceled") return false;
+    leases.push(id);
+    return true;
   }).catch(() => false);
   const report = (slow: boolean) => ctx.runMutation(internal.llm.reportPressure, { endpointId, slow }).catch(() => null);
   try {
@@ -160,6 +165,7 @@ export async function governedStream(
       const left = until - Date.now();
       if (left <= 0) throw new LlmError("timeout", "Endpoint capacity wait exceeded the call deadline");
       const id = await acquire();
+      if (id === "canceled") throw new LlmError("bad_request", "Review canceled", { code: "review_canceled" });
       if (id) leases.push(id);
       else {
         await new Promise(resolve => setTimeout(resolve, Math.min(left, delay)));

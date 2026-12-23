@@ -84,6 +84,7 @@ import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
 import { guardOutbound } from "../src/github/outbound.ts";
 import { coordinatePrefixes } from "../src/llm/client.ts";
+import { restrictDelta } from "../src/review/incremental.ts";
 import { isLlmError, LlmError } from "../src/llm/errors.ts";
 import { activeEndpoint, exhaustedUntil, nextUsable } from "../src/llm/failover.ts";
 import { openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
@@ -492,7 +493,7 @@ function completer(
       sentTo.endpoint = using.endpoint;
       try {
         const result = await using.coordinate(using.options, request, (options, req) =>
-          governedStream(ctx, using.endpoint._id, options, req));
+          governedStream(ctx, using.endpoint._id, options, req, false, reviewId));
         return result;
       } catch (error) {
         if (!isLlmError(error) || error.category !== "quota_exhausted") throw error;
@@ -580,14 +581,22 @@ export function unavailableSource(reason: string): SnapshotSource {
 // Stage 1: prepare
 // ---------------------------------------------------------------------------------------------------------------
 
-type IncrementalDiff = { ok: true; diff: string; files: PullRequestFile[] } | { ok: false; fallback: IncrementalFallback; detail: string };
+/** GitHub lists at most this many files of a comparison. */
+const COMPARE_MAX_FILES = 300;
+
+type IncrementalDiff = { ok: true; diff: string; files: PullRequestFile[]; truncated?: boolean } | { ok: false; fallback: IncrementalFallback; detail: string };
 
 /**
  * The diff of the commits pushed since the last reviewed head. Only when that head is an ancestor of the new one
  * (`compare` says `ahead` / `identical`); a force-push or rebase (`diverged` / `behind`, or the old commit is gone:
  * 404) falls back to the full PR diff.
+ *
+ * With `base.from !== base.to` the base branch moved in between, and merging it into the pull request put its commits in
+ * that range: they are cut out again (`restrictDelta`).
  */
-async function incrementalDiff(github: ReviewGitHub, owner: string, repo: string, fromSha: string, toSha: string): Promise<IncrementalDiff> {
+async function incrementalDiff(
+  github: ReviewGitHub, owner: string, repo: string, fromSha: string, toSha: string, base: { from: string; to: string },
+): Promise<IncrementalDiff> {
   if (!github.compareCommits || !github.compareCommitsDiff) {
     return { ok: false, fallback: "compare_unavailable", detail: "the GitHub adapter cannot compare commits" };
   }
@@ -603,7 +612,34 @@ async function incrementalDiff(github: ReviewGitHub, owner: string, repo: string
     return { ok: false, fallback: status === 404 || status === 422 ? "force_push" : "compare_failed", detail: describe(error) };
   }
   try {
-    return { ok: true, files, diff: await github.compareCommitsDiff(owner, repo, fromSha, toSha) };
+    if (base.from === base.to) return { ok: true, files, diff: await github.compareCommitsDiff(owner, repo, fromSha, toSha) };
+    const moved = await github.compareCommits(owner, repo, base.from, base.to);
+    if (moved.status !== "ahead" && moved.status !== "identical") {
+      return { ok: false, fallback: "base_changed", detail: `base ${base.to.slice(0, 12)} is ${moved.status} relative to ${base.from.slice(0, 12)}` };
+    }
+    const [delta, own] = await Promise.all([
+      github.compareCommitsDiff(owner, repo, fromSha, toSha),
+      github.compareCommitsDiff(owner, repo, base.to, toSha),
+    ]);
+    const restricted = restrictDelta(delta, own);
+    const whole = filesByPath(parseUnifiedDiff(delta));
+    const kept = filesByPath(parseUnifiedDiff(restricted));
+    const ownFiles = filesByPath(parseUnifiedDiff(own));
+    return {
+      ok: true,
+      diff: restricted,
+      // The manifest counts whole files. Lower a count to the kept hunks only where the full patch had arrived, so a
+      // patch GitHub cut short or left out still shows as missing coverage.
+      files: files.flatMap((f) => {
+        const full = whole.get(f.filename);
+        const part = kept.get(f.filename);
+        if (!full) return ownFiles.has(f.filename) ? [f] : [];
+        if (!part) return [];
+        if (full.additions !== f.additions || full.deletions !== f.deletions) return [f];
+        return [{ ...f, additions: part.additions, deletions: part.deletions, changes: part.additions + part.deletions }];
+      }),
+      truncated: files.length >= COMPARE_MAX_FILES,
+    };
   } catch (error) {
     return { ok: false, fallback: "compare_failed", detail: describe(error) };
   }
@@ -651,6 +687,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   let diffSource: PrepareRecord["diffSource"] = "pull_request";
   let diffBaseSha = review.baseSha;
   let incremental: PrepareRecord["incremental"];
+  let deltaTruncated = false;
   let incrementalFallback: IncrementalFallback | undefined;
   let incrementalFallbackDetail: string | undefined;
   // A degraded or partially verified round is no baseline: its files never got a full read, so review the whole PR.
@@ -662,10 +699,14 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     incrementalFallbackDetail = priorGaps.join(", ");
     warnings.push(`incremental review not possible: the previous round was incomplete (${incrementalFallbackDetail}); reviewing the full PR diff`);
   } else if (profile.values.incremental && review.priorHeadSha !== undefined && review.priorHeadSha !== review.headSha) {
-    const delta = await incrementalDiff(github, repo.owner, repo.name, review.priorHeadSha, review.headSha);
+    const delta = await incrementalDiff(github, repo.owner, repo.name, review.priorHeadSha, review.headSha, {
+      from: context.priorBaseSha ?? review.baseSha,
+      to: review.baseSha,
+    });
     if (delta.ok) {
       diff = delta.diff;
       expected = delta.files;
+      deltaTruncated = delta.truncated ?? delta.files.length >= COMPARE_MAX_FILES;
       diffSource = "incremental";
       diffBaseSha = review.priorHeadSha;
       incremental = { fromSha: review.priorHeadSha, toSha: review.headSha };
@@ -703,7 +744,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     ...(forced.length > 0 ? { include: [...(runtime.filter?.include ?? []), ...forced] } : {}),
   };
   const coverage = reconcileCoverage(files, expected, incremental ? expected?.length ?? 0 : pull.changedFiles, filter);
-  if ((incremental && (expected?.length ?? 0) >= 300) || pull.head.sha !== review.headSha) coverage.unknown = true;
+  if ((incremental && deltaTruncated) || pull.head.sha !== review.headSha) coverage.unknown = true;
   // Recompute missing patches from the fresh response. Recovered patches can now join failed parts.
   const pending = new Set(coverage.missing);
   let retry: string[] | null = null;

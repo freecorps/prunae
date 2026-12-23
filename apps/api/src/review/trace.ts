@@ -154,5 +154,7 @@ export interface StageFallbacks {
  * Why a follow-up round reviewed the full PR diff: the last reviewed head is no longer an ancestor of the new head
  * (force-push / rebase, or the old commit is gone), the comparison itself failed, or the previous round was incomplete
  * (degraded or failed parts, critique batches without grades, withheld drafts), so its files never got a full read.
+ * `base_changed`: the pull request targets a base that does not continue the reviewed one, so its diff may hold changes
+ * no round has seen.
  */
-export type IncrementalFallback = "force_push" | "compare_failed" | "compare_unavailable" | "prior_incomplete";
+export type IncrementalFallback = "force_push" | "base_changed" | "compare_failed" | "compare_unavailable" | "prior_incomplete";

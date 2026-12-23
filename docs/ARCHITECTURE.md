@@ -248,7 +248,14 @@ The review diagnostics carry one line of counts per reason. The gate step never 
 
 ### Incremental Scope
 A follow-up round reviews only the commits since the last reviewed head when that head is an ancestor of the new
-one. It reviews the full PR diff when the previous round was incomplete and records why
+one. "Last reviewed" is the PR's latest completed round whose verdict was not `partial`: a round cut short, by a spent
+quota for example, is skipped over, and the comparison from the older head covers what it missed.
+
+When the base branch moved in between, merging it puts its commits in that comparison. Hunks and files that the PR's
+own diff does not change are cut out (`src/review/incremental.ts`). If the new base does not continue the reviewed
+one, as after a retarget, the full PR diff is reviewed (`base_changed`).
+
+A round also reviews the full PR diff when the round it builds on was incomplete and records why
 (`incrementalFallback: "prior_incomplete"` plus a detail). A round is incomplete when its verdict was `partial`,
 parts degraded or failed, drafts were left without a verifier answer, drafts were withheld, or its trace is
 missing.
@@ -265,7 +272,8 @@ The org Workpool schedules stages. Each outgoing stream also needs an endpoint-s
   removes the row when the endpoint has no work left.
 - **Transport admission.** A shard mutation reserves an expiring `llmLeases` row for each request, including
   parallel passes within one stage. The actual endpoint determines the limit even after a mid-stage fallback.
-  A hedge runs only when a second slot is available. Waiting consumes the request deadline. The action releases
+  A hedge runs only when a second slot is available. Waiting consumes the request deadline, except for verifier calls
+  (`admissionMs`). A canceled review gets no more slots, so a stage that is still running stops at its next call. The action releases
   its slots on completion, and the next admission reclaims expired rows after an interrupted action.
 - **Concurrency cap:** derived from the endpoint's plan (e.g., OpenDesign Go=10, Plus=20, Pro=30, Max=50) or explicit
   override.

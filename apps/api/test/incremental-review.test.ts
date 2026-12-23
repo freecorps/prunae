@@ -5,6 +5,7 @@ import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT } from "../src/review/critique.ts";
 import { DEGRADED_SYSTEM_PROMPT, PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
+import { restrictDelta } from "../src/review/incremental.ts";
 import { getReviewRuntime, setReviewRuntime } from "../src/review/runtime.ts";
 
 /** One logic pass with one lookup round per part: these scenarios script a single generation call per part. */
@@ -31,6 +32,8 @@ const PR = 12;
 const GITHUB_REPO_ID = 5151;
 
 const BASE_SHA = "0000000000000000000000000000000000000b0e";
+/** The base branch after more commits landed on it. */
+const NEW_BASE = "0000000000000000000000000000000000000bee";
 const H1 = "1111111111111111111111111111111111111111";
 const H2 = "2222222222222222222222222222222222222222";
 const H3 = "3333333333333333333333333333333333333333";
@@ -435,7 +438,7 @@ async function setup(shard: string, repo: FakeRepo, onPart: (call: LlmCall) => R
 }
 
 /** What `ember/http.ts` sends for a `pull_request` event. */
-function push(shard: string, headSha: string, trigger: "opened" | "synchronize") {
+function push(shard: string, headSha: string, trigger: "opened" | "synchronize", baseSha = BASE_SHA) {
   return run(
     "reviews:enqueueFromWebhook",
     {
@@ -445,7 +448,7 @@ function push(shard: string, headSha: string, trigger: "opened" | "synchronize")
       prNumber: PR,
       prTitle: "Invoices with tax",
       prAuthor: "octo",
-      baseSha: BASE_SHA,
+      baseSha,
       headSha,
       trigger,
     },
@@ -712,6 +715,83 @@ describe("incremental follow-up reviews", () => {
     expect(trace.prepare.profile.sources.incremental).toBe("repo");
   });
 
+  it("stays incremental when the base branch was merged in, leaving its commits out", async () => {
+    const shard = "org:incremental-base-merged";
+    const repo: FakeRepo = {
+      head: H1,
+      prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 },
+      compares: {
+        // The author's commit and the merge, which brought the base branch's change of tax.ts along.
+        [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE + DELTA_TAX },
+        [`${BASE_SHA}...${NEW_BASE}`]: { status: "ahead", diff: DELTA_TAX },
+        [`${NEW_BASE}...${H2}`]: { status: "ahead", diff: FULL_INVOICE_H2 },
+      },
+    };
+    const { github, llm } = await setup(shard, repo, () => submit([]));
+    const first = await push(shard, H1, "opened");
+    await waitForReview(shard, first.reviewId);
+
+    repo.head = H2;
+    const before = llm.parts().length;
+    const second = await push(shard, H2, "synchronize", NEW_BASE);
+    expect(second).toMatchObject({ status: "enqueued", priorReviewId: first.reviewId });
+    const r2 = await waitForReview(shard, second.reviewId);
+    expect(r2.review).toMatchObject({ status: "completed", verdict: "approve", diffMode: "incremental", filesChanged: 1 });
+    expect(r2.parts.flatMap((p: any) => p.files)).toEqual(["src/billing/invoice.ts"]);
+    expect(llm.parts().slice(before).map((c) => c.user).join()).not.toContain("+export const RATE = 0.21");
+    expect(github.prDiffFetches()).toHaveLength(1);
+  });
+
+  it("reviews the full PR diff when the new base does not continue the reviewed one", async () => {
+    const shard = "org:incremental-base-changed";
+    const repo: FakeRepo = {
+      head: H1,
+      prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 },
+      compares: {
+        [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE },
+        [`${BASE_SHA}...${NEW_BASE}`]: { status: "diverged", diff: "" },
+      },
+    };
+    const { github } = await setup(shard, repo, () => submit([]));
+    await waitForReview(shard, (await push(shard, H1, "opened")).reviewId);
+    repo.head = H2;
+    const r2 = await waitForReview(shard, (await push(shard, H2, "synchronize", NEW_BASE)).reviewId);
+    expect(r2.review).toMatchObject({ status: "completed", diffMode: "full" });
+    expect((await r2Json(r2.review.r2TraceKey)).diagnostics.incrementalFallback).toBe("base_changed");
+    expect(github.reviewsFor(H2)[0]!.body).toContain("no longer continues the one last reviewed");
+  });
+
+  it("builds on the last complete round when the latest one was cut short", async () => {
+    const shard = "org:incremental-after-partial";
+    const repo: FakeRepo = {
+      head: H1,
+      prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2, [H3]: FULL_INVOICE_H2 + DELTA_TAX },
+      compares: {
+        [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE },
+        [`${H1}...${H3}`]: { status: "ahead", diff: DELTA_INVOICE + DELTA_TAX },
+      },
+    };
+    const { llm } = await setup(shard, repo, () => submit([]));
+    const first = await push(shard, H1, "opened");
+    await waitForReview(shard, first.reviewId);
+
+    // The plan runs out of quota: the second round covers nothing.
+    const runtime = getReviewRuntime();
+    setReviewRuntime({ ...runtime, llmFetch: async () => new Response(JSON.stringify({ error: { code: "bad", message: "model unavailable" } }), { status: 400 }) });
+    repo.head = H2;
+    const cut = await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    expect(cut.review.verdict).toBe("partial");
+
+    setReviewRuntime({ ...runtime, llmFetch: llm.fetch });
+    repo.head = H3;
+    const third = await push(shard, H3, "synchronize");
+    expect(third).toMatchObject({ status: "enqueued", priorReviewId: first.reviewId });
+    const r3 = await waitForReview(shard, third.reviewId);
+    expect(r3.review).toMatchObject({ status: "completed", verdict: "approve", diffMode: "incremental", priorHeadSha: H1 });
+    // What the cut-short round missed is in the comparison too.
+    expect(r3.parts.flatMap((p: any) => p.files).sort()).toEqual(["src/billing/invoice.ts", "src/billing/tax.ts"]);
+  });
+
   it("a force-push falls back cleanly to the full PR diff", async () => {
     const shard = "org:incremental-force";
     const repo: FakeRepo = {
@@ -913,5 +993,33 @@ describe("incremental follow-up reviews", () => {
     const trace = await r2Json(r1.review.r2TraceKey);
     expect(trace.diagnostics.secretsDetected).toBe(1);
     expect(JSON.stringify(trace)).not.toContain(LEAKED);
+  });
+});
+
+describe("restrictDelta", () => {
+  const file = (path: string, ...hunks: string[][]) =>
+    [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, ...hunks.flat(), ""].join("\n");
+  const mine = ["@@ -10,3 +10,3 @@", " ctx", "-old", "+mine", " ctx"];
+  const theirs = ["@@ -40,3 +40,4 @@", " ctx", "+theirs", " ctx", " ctx"];
+  const removal = ["@@ -80,3 +81,2 @@", " ctx", "-gone", " ctx"];
+
+  it("keeps only the hunks and files the pull request itself changes", () => {
+    const own = file("a.ts", ["@@ -9,4 +9,4 @@", " x", " ctx", "-older", "+mine", " ctx"], ["@@ -70,3 +81,2 @@", " ctx", "-gone", " ctx"]);
+    expect(restrictDelta(file("a.ts", mine, theirs, removal) + file("base-only.ts", theirs), own)).toBe(file("a.ts", mine, removal));
+  });
+
+  it("drops a file whose every hunk came from the base branch", () => {
+    expect(restrictDelta(file("a.ts", theirs), file("a.ts", mine))).toBe("");
+  });
+
+  it("keeps changes without hunks, such as a rename", () => {
+    const rename = "diff --git a/a.ts b/b.ts\nsimilarity index 100%\nrename from a.ts\nrename to b.ts\n";
+    expect(restrictDelta(rename, rename)).toBe(rename);
+  });
+
+  it("keeps the deletion of a file the base branch had renamed, and drops the base branch's own deletions", () => {
+    const deleted = (path: string) => `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n`;
+    expect(restrictDelta(deleted("old.ts"), deleted("new.ts"))).toBe(deleted("old.ts"));
+    expect(restrictDelta(deleted("mine.ts") + deleted("base.ts"), deleted("mine.ts"))).toBe(deleted("mine.ts"));
   });
 });
