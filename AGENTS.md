@@ -87,6 +87,18 @@ This runs:
 3. `bun run test` (`packages/core` Vitest, `apps/api` real `workerd`/Miniflare Vitest, `apps/web` happy-dom Vitest)
 4. `bun run build:web` (`vp build`)
 
+## Pull requests
+
+When you finish a task that changes files in this repository, do this without waiting to be asked:
+
+1. Run `bun run check` and fix what fails.
+2. Commit on a dedicated branch (never `main`) and open a PR against `main` with T3 Code's `pull_request_create`.
+3. Call `watch_pull_request` with `until: "merged"` and end the turn.
+4. When woken, fix CI failures and conflicts, address review comments, push, and reply to the reviewers.
+5. Never merge or enable auto-merge without explicit authorization from the user.
+
+Subagents and delegated children skip this section unless their brief says otherwise; the parent thread owns the PR.
+
 ## Security rules
 
 - Never log, commit, or return raw API keys, GitHub App private keys, installation tokens, or webhook secrets.
