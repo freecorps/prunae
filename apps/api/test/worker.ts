@@ -1,11 +1,17 @@
+import { DurableObject } from "cloudflare:workers";
 import { createEmberWorker } from "@freecorps/ember-runtime";
-import { app, functions, http, schema } from "../src/app.ts";
+import { app, functions, http, schema, triggers } from "../src/app.ts";
+import * as testSeed from "./seed.ts";
 
 export { Shard, System } from "@freecorps/ember-runtime";
 
+/** Empty object whose SQLite a test drives with its own engine (`rollups.test.ts`: a shard before and after a deploy). */
+export class Scratch extends DurableObject {}
+
 export default createEmberWorker({
   schema,
-  functions,
+  functions: { ...functions, testSeed },
+  triggers,
   app,
   http,
   auth: {

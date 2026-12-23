@@ -12,7 +12,7 @@ GitHub Webhook ──► Worker HTTP (/webhooks/github)
                      ▼
               Org Shard DO (org:<key>)
                 ├── SQLite tables: repositories, llmEndpoints, reviews,
-                │                  reviewParts, findings, learnedRules, usageLedger
+                │                  reviewParts, findings, learnedRules, usageLedger (+ rollups)
                 ├── @freecorps/ember-workflows  ──► reviewPipeline (durable DAG)
                 ├── @freecorps/ember-workpool   ──► llmPool (priority + concurrency cap)
                 │                               ──► githubPool (API rate-limit pacing)
@@ -316,3 +316,40 @@ Because `workerd` does not run native C extensions or subprocesses, Prunae build
    hierarchical instruction files (`AGENTS.md`, `.prunae.yaml`, per-directory `REVIEW.md`).
 4. **Semantic memory (v1/v2):** Learned rules and indexed repository summaries are queried via Ember's `.vectorIndex()`
    (Cloudflare Vectorize) and `.aiSearchIndex()`.
+
+---
+
+## 5. Usage Ledger & Dashboard Reads
+
+Every completed LLM call inserts one `usageLedger` row through `recordUsage` (`ember/usage.ts`), the only place that
+does. The ledger grows by thousands of rows a day and Ember allows 16,384 documents per query, so a dashboard
+subscription never scans it. `ember/rollups.ts` holds the read models:
+
+| Read model | Holds | Moves when |
+|---|---|---|
+| `usageLedger.by_hour` (Ember aggregate) | calls, tokens and cost per UTC hour and endpoint | a call is recorded, at its `createdAt` (callers may backdate) |
+| `reviews.cost_by_day` (Ember aggregate) | reviews and cost per UTC day of `startedAt` and repository | a review starts, or its cost changes |
+| `reviewUsage` | usage of a review in flight | a call of that review is recorded |
+| `currentHourSpend` | one copy of the current hour's spend | a review ends |
+
+- **Exactness.** `usage:summaryByEndpoint` sums whole hours from the rollup and reads ledger rows only for the hours a
+  window cuts, so both windows are exact to the millisecond. One query reads at most 8,000 such rows; an hour with more
+  calls than that counts whole. `overview:repositoryCosts` does the same with whole days and the reviews of cut days.
+  `overview:pulse` has hour granularity: an hour's spend counts on the day its start falls in.
+- **Re-runs.** Ember re-runs a query when a row or group it read changes, and has no throttle for that. A recorded call
+  therefore touches only its ledger row, its hour and `reviewUsage`. `reviews:get` adds `reviewUsage` to the row, so
+  the open review shows its running cost. A trigger (`ember/triggers.ts`) folds it onto the `reviews` row in the
+  transaction that ends the review. Until then review lists and repository costs leave that run's cost out, and the
+  pulse shows the hour in progress as of the last review that ended.
+- **Counters.** Reviews start with zeroed `pulseCounts`, refreshed when findings change. The pulse counts the findings
+  of rows without counters itself, up to 4,000 findings.
+- **Backfill.** The aggregates group by `usageLedger.hour` and `reviews.startedDay`. Rows from before those fields sit
+  in the aggregates' `undefined` group. After a deploy Ember builds the aggregates in the background; the first
+  recorded call or new review starts `rollups:backfill`, which stamps the old rows newest first in small scheduled
+  steps. Stamping moves a row from one group to another in one transaction, so no step or concurrent call can count
+  it twice. `rollupBackfill` has a row only while this runs, and a job that lost its step resumes after 10 minutes.
+- **Until it is done** the same queries scan raw rows newest first within a fixed bound. When that cuts older calls off,
+  the answer carries `partial` (`spendPartial` in the pulse) and the dashboard says it is still totalling. An
+  organization with no new calls keeps this path, which is exact while its ledger is small.
+- **Reverting.** Ember refuses a schema that drops a field rows still have, so a revert of these read models must keep
+  the optional `usageLedger.hour` and `reviews.startedDay` fields declared.

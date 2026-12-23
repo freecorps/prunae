@@ -226,6 +226,8 @@ export interface EndpointUsage {
   now: number;
   fiveHour: UsageWindow;
   sevenDay: UsageWindow & { aligned: boolean };
+  /** The server is still totalling older calls, so both windows can read low. */
+  partial?: true;
 }
 
 /** Spend of one (stage, model) pair over the breakdown's scope. */
@@ -283,12 +285,7 @@ export interface LiveEndpointDoc extends Omit<EndpointRow, "id"> {
   _creationTime: number;
 }
 
-export interface LiveUsageSummary {
-  endpointId: string;
-  now: number;
-  fiveHour: UsageWindow;
-  sevenDay: UsageWindow & { aligned: boolean };
-}
+export type LiveUsageSummary = EndpointUsage;
 
 export interface LiveStageUsage extends UsageTotals {
   stage: string;

@@ -1,6 +1,7 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { attentionReviews } from "../src/components/overview/attention.ts";
+import { SpendCard } from "../src/components/overview/overview-cards.tsx";
 import { createPreviewPulse } from "../src/components/overview/preview-pulse.ts";
 import type { ReviewRow } from "../src/components/reviews/types.ts";
 import { PREVIEW_SESSION } from "../src/lib/session.ts";
@@ -84,6 +85,16 @@ describe("overview", () => {
       now,
     );
     expect(picked.map((r) => r.id)).toEqual(["failed", "changes", "partial"]);
+  });
+
+  it("says so instead of comparing weeks while the server is still totalling older spend", () => {
+    const pulse = createPreviewPulse(Date.now());
+    const { rerender } = render(<SpendCard pulse={pulse} />);
+    expect(screen.queryByText("Still totalling older calls")).toBeNull();
+    expect(screen.getByTitle("Against the previous 7 days")).toBeTruthy();
+    rerender(<SpendCard pulse={{ ...pulse, spendPartial: true }} />);
+    expect(screen.getByText("Still totalling older calls")).toBeTruthy();
+    expect(screen.queryByTitle("Against the previous 7 days")).toBeNull();
   });
 
   it("shapes the preview pulse like overview:pulse (14 days, current vs previous week)", () => {

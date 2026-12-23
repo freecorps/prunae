@@ -247,7 +247,9 @@ export function SpendCard({ pulse }: { pulse: OrgPulse | null }) {
               {current.spendCredits.toFixed(2)} cr
             </span>
           ) : null}
-          {change !== null ? (
+          {pulse?.spendPartial ? (
+            <span className="ml-auto text-[11.5px] text-muted-foreground">Still totalling older calls</span>
+          ) : change !== null ? (
             <span
               className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums"
               title="Against the previous 7 days"

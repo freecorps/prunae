@@ -378,9 +378,13 @@ export const listThreads = query({
       .query("chatThreads")
       .withIndex("by_updated")
       .order("desc")
-      .collect()
-      .filter((t) => (wanted === undefined || t.repoFullName === wanted) && (prNumber === undefined || t.prNumber === prNumber))
-      .slice(0, Math.max(1, Math.min(200, limit ?? 50)))
+      .filter((q) =>
+        q.and(
+          ...(wanted !== undefined ? [q.eq(q.field("repoFullName"), wanted)] : []),
+          ...(prNumber !== undefined ? [q.eq(q.field("prNumber"), prNumber)] : []),
+        ),
+      )
+      .take(Math.max(1, Math.min(200, Math.floor(limit ?? 50))))
       .map((t) => withMessages(ctx, t));
   },
 });
