@@ -1,3 +1,4 @@
+import { ciDiagnosis } from "../src/github/ciDiagnosis.ts";
 import { vBacktestConfig } from "../src/quality/config.ts";
 import { vFindingVerifier } from "../src/review/verifierRow.ts";
 import { defineSchema, defineShard, defineTable, v } from "@freecorps/ember-server";
@@ -245,6 +246,8 @@ export default defineSchema({
       attempt: v.number(),
       conclusion: v.union(v.literal("failure"), v.literal("timed_out"), v.literal("startup_failure"), v.literal("success")),
       receivedAt: v.number(),
+      diagnosis: v.optional(ciDiagnosis),
+      finishedAt: v.optional(v.number()),
     }).index("by_workflow", ["repoId", "prNumber", "headSha", "workflowId"]),
 
     reviews: defineTable({

@@ -25,6 +25,8 @@ export type ReviewGitHub = SnapshotSource &
   Partial<
     Pick<
       GitHubClient,
+      | "failedWorkflowJob"
+      | "jobLog"
       | "listPullRequestFiles"
       | "canWrite"
       | "canApprove"

@@ -1,3 +1,4 @@
+import { ciEnabled, currentHead } from "./ci";
 import { countFindings } from "../src/overview/pulse.ts";
 import { refreshPulse } from "./overview";
 import { withLiveUsage } from "./rollups";
@@ -139,7 +140,13 @@ export const get = query({
       .query("findings")
       .withIndex("by_review", (q) => q.eq("reviewId", reviewId))
       .collect();
-    return { review: withLiveUsage(ctx, review), parts, findings };
+    const repo = ctx.db.get(review.repoId);
+    const ci = repo && ciEnabled(ctx.db, repo) && currentHead(ctx.db, repo._id, review.prNumber) === review.headSha
+      ? ctx.db.query("ciRuns").withIndex("by_workflow", q => q.eq("repoId", review.repoId)
+        .eq("prNumber", review.prNumber).eq("headSha", review.headSha)).take(100)
+        .flatMap(run => run.diagnosis ? [{ runId: run.runId, attempt: run.attempt, ...run.diagnosis }] : [])
+      : [];
+    return { review: withLiveUsage(ctx, review), parts, findings, ...(ci.length ? { ci } : {}) };
   },
 });
 

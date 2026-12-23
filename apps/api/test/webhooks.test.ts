@@ -1,3 +1,5 @@
+import { GitHubClient } from "../src/github/client.ts";
+import { setReviewRuntime } from "../src/review/runtime.ts";
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { signGitHubPayload } from "../src/github/signature.ts";
@@ -587,5 +589,59 @@ describe("workflow_run ingestion", () => {
     expect((await send({ run_attempt: 3 })).body.dispatch.status).toBe("unmatched");
     expect(await rows(shard, "ciRuns")).toMatchObject([{ attempt: 2, conclusion: "success" }]);
     expect(await rows("global:main", "ciRuns")).toEqual([]);
+  });
+});
+
+describe("private CI diagnosis", () => {
+  it("reads only the matching attempt, drops credentials, and clears the summary on success", async () => {
+    const base = { installationId: 9321, repoId: 9322, fullName: "CiJobs/api", number: 42, headSha: "c".repeat(40) };
+    const shard = "org:cijobs";
+    await deliver("installation", installationCreated(base.installationId, "CiJobs", [repo(base.repoId, base.fullName)]));
+    const opened = await deliver("pull_request", pullRequestEvent("opened", base));
+    const reviewId = opened.body.dispatch.reviewId;
+    await runAsMember("profiles:setOrgDefaults", { values: { "ci.enabled": true } }, shard);
+    const calls: string[] = [];
+    const client = new GitHubClient({ auth: { token: "test-installation" }, fetch: async (input, init) => {
+      const path = new URL(input).pathname;
+      calls.push(path);
+      if (path.endsWith("/pulls/42")) {
+        if (new Headers(init.headers).get("accept")?.includes("diff")) {
+          return new Response("diff --git a/app.ts b/app.ts\n--- a/app.ts\n+++ b/app.ts\n@@ -0,0 +1 @@\n+broken()\n");
+        }
+        return Response.json({ id: 42, number: 42, node_id: "pr", state: "open", title: "Fix", draft: false,
+          merged: false, html_url: "", created_at: "", updated_at: "", base: { ref: "main", sha: "base" },
+          head: { ref: "change", sha: base.headSha } });
+      }
+      if (path.endsWith("/actions/runs/55/attempts/2/jobs")) {
+        return Response.json({ jobs: [{ id: 33, conclusion: "failure", steps: [{ number: 4, conclusion: "failure" }] }] });
+      }
+      if (path.endsWith("/actions/jobs/33/logs") && init.redirect === "manual") {
+        return Response.redirect("https://storage.blob.core.windows.net/ci-log", 302);
+      }
+      if (path === "/ci-log" && !new Headers(init.headers).has("authorization") && init.redirect === "error") {
+        return new Response("app.ts(1,3): error TS2304: secret=never-persist-this");
+      }
+      return new Response(null, { status: 404 });
+    } });
+    setReviewRuntime({ github: () => client });
+    try {
+      const event = { githubRepoId: base.repoId, fullName: base.fullName, installationId: base.installationId,
+        prNumber: 42, headSha: base.headSha, workflowId: 9, runId: 55, attempt: 2, conclusion: "failure" };
+      await run("ci:record", event, shard);
+      const read = () => runAsMember("reviews:get", { reviewId }, shard);
+      await expect.poll(async () => (await read()).ci, { timeout: 10000 }).toMatchObject([
+        { kind: "compiler", state: "completed", jobId: 33, step: 4, location: { path: "app.ts", line: 1 } },
+      ]);
+      const records = await rows(shard, "ciRuns");
+      expect(JSON.stringify(records)).not.toContain("never-persist-this");
+      expect(calls.filter(path => path === "/ci-log")).toHaveLength(1);
+      await run("ci:record", { ...event, attempt: 3, conclusion: "success" }, shard);
+      await run("ci:finish", {
+        id: records[0]._id, runId: 55, attempt: 2, diagnosis: { kind: "job", state: "partial" },
+      }, shard);
+      expect((await read()).ci).toBeUndefined();
+    } finally {
+      setReviewRuntime(null);
+    }
   });
 });

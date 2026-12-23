@@ -215,3 +215,14 @@ review profile (repository wins, off by default). Only dashboard settings can en
 overrides are allowed. Completed pull request workflows must identify exactly one PR at the latest reviewed
 head in the installed repository. Push workflows, ambiguous associations and stale attempts are ignored.
 A successful rerun supersedes the failure for that workflow. No CI events change review verdicts.
+
+Review details show a single private CI section for the current head. Each failing workflow links to
+its first failed job among the first 100 jobs of that attempt, or to the run if job details are missing.
+The analyzer reads up to 512 KiB of the log and scans the last 64 KiB of that sample. It discards the log
+after redaction and extraction. Only structured evidence is saved on the org shard. No LLM calls, raw
+log storage, or public GitHub comments are involved.
+
+A compiler diagnostic or Actions annotation must match an added line in the PR diff to show a location.
+Missing coordinates, unavailable diffs or diffs over two million characters yield job-level information.
+Runner outages are reported separately. A location is a lead to verify by rerunning the step, not proof of
+causation. Disable the dashboard setting to stop analysis and hide existing summaries.
