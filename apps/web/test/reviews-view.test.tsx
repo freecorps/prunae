@@ -37,6 +37,63 @@ const filter = (label: string) =>
 describe("reviews view", () => {
   useCleanPage();
 
+  it("restores the repository filter after a reload and remembers clearing it", async () => {
+    const first = openView("reviews");
+    fireEvent.click(await screen.findByRole("combobox", { name: "Filter by repository" }));
+    fireEvent.click(await screen.findByRole("option", { name: "freecorps/ember" }));
+    first.unmount();
+
+    const reloaded = renderApp({ initialSession: PREVIEW_SESSION });
+    const clear = await screen.findByRole("button", { name: "Clear repository filter freecorps/ember" });
+    expect(rows()).toHaveLength(3);
+    fireEvent.click(clear);
+    reloaded.unmount();
+
+    renderApp({ initialSession: PREVIEW_SESSION });
+    expect(await screen.findByText("All repositories")).toBeTruthy();
+    expect(rows()).toHaveLength(7);
+  });
+
+  it("keeps a new repository selection on reload after opening a different review by link", async () => {
+    window.history.replaceState(null, "", "/#/reviews?review=rev_ember_312");
+    const first = renderApp({ initialSession: PREVIEW_SESSION });
+    fireEvent.click(await screen.findByRole("combobox", { name: "Filter by repository" }));
+    fireEvent.click(await screen.findByRole("option", { name: "freecorps/infra" }));
+    first.unmount();
+
+    renderApp({ initialSession: PREVIEW_SESSION });
+    expect(await screen.findByText("No reviews yet for freecorps/infra.")).toBeTruthy();
+  });
+
+  it.each(["freecorps/ember", "freecorps/infra"])(
+    "waits for a pending review link before deciding whether it matches %s",
+    async (repo) => {
+      const useData = reviewsData.useReviewsData;
+      const delayed = vi.spyOn(reviewsData, "useReviewsData").mockImplementation(() => ({
+        ...useData(),
+        reviews: [],
+      }));
+      const hash = "#/reviews?review=rev_ember_312";
+      window.history.replaceState(null, "", hash);
+      const first = renderApp({ initialSession: PREVIEW_SESSION });
+      fireEvent.click(await screen.findByRole("combobox", { name: "Filter by repository" }));
+      fireEvent.click(await screen.findByRole("option", { name: repo }));
+      expect(window.location.hash).toBe(hash);
+      first.unmount();
+      delayed.mockRestore();
+
+      renderApp({ initialSession: PREVIEW_SESSION });
+      expect(await screen.findByRole("button", { name: `Clear repository filter ${repo}` })).toBeTruthy();
+      if (repo === "freecorps/ember") {
+        await waitFor(() => expect(detailTitle()).toContain("move fixtures to R2-backed snapshots"));
+        expect(window.location.hash).toBe(hash);
+      } else {
+        expect(window.location.hash).toBe("#/reviews");
+        expect(screen.getByText("No reviews yet for freecorps/infra.")).toBeTruthy();
+      }
+    },
+  );
+
   it("clears the repository filter when switching organizations", async () => {
     openView("reviews");
     fireEvent.click(await screen.findByRole("combobox", { name: "Filter by repository" }));

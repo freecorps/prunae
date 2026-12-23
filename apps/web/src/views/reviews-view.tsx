@@ -131,6 +131,22 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   // Deep links (`#/reviews?review=<id>`, from ⌘K or a shared URL): each link is applied once, when its review is in
   // the snapshot; it selects the review and widens the filters if they would hide it.
   const pendingLink = useRef<string | null>(readHashParam("review"));
+  function pickRepository(value: string) {
+    const repo = value === "all" ? null : value;
+    const linkedId = readHashParam("review");
+    if (repo && linkedId) {
+      const linked = data.reviews.find((r) => r.id === linkedId);
+      if (!linked) {
+        // Repository options arrive before their reviews. Remember which choice takes
+        // precedence for this history entry, even if the page reloads before delivery.
+        window.history.replaceState({ ...window.history.state, pickedRepo: repo }, "");
+      } else if (linked.repoFullName !== repo) {
+        pendingLink.current = null;
+        window.history.replaceState(window.history.state, "", "#/reviews");
+      }
+    }
+    onRepoFilterChange?.(repo);
+  }
   const latest = useRef({ reviews: data.reviews, filter, repoFilter, desktop, onRepoFilterChange });
   useEffect(() => {
     latest.current = { reviews: data.reviews, filter, repoFilter, desktop, onRepoFilterChange };
@@ -141,6 +157,14 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
     const review = id ? state.reviews.find((r) => r.id === id) : undefined;
     if (!id || !review) return;
     pendingLink.current = null;
+    if (window.history.state?.pickedRepo) {
+      const { pickedRepo, ...rest } = window.history.state;
+      if (pickedRepo === state.repoFilter && review.repoFullName !== pickedRepo) {
+        window.history.replaceState(rest, "", "#/reviews");
+        return;
+      }
+      window.history.replaceState(rest, "");
+    }
     setQuery("");
     setSelectedId(id);
     if (state.repoFilter && review.repoFullName !== state.repoFilter) state.onRepoFilterChange?.(null);
@@ -260,7 +284,7 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
           className="min-w-0 flex-1 text-[13px] *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1"
           value={repoFilter ?? "all"}
           options={repositoryOptions}
-          onValueChange={(value) => onRepoFilterChange?.(value === "all" ? null : value)}
+          onValueChange={pickRepository}
         >
           <span className="truncate">{repoFilter ?? "All repositories"}</span>
         </SearchableSelect>
