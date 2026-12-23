@@ -681,8 +681,8 @@ describe("presets", () => {
     expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-eco")).toBe(0.27);
     expect(creditMultiplier("opendesign", "deepseek-v4.1-flash")).toBe(0.5);
     expect(creditMultiplier("opendesign", "some-other-model")).toBe(1);
-    // The 1214 snapshot has a multiplier of its own.
-    expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-eco-1214")).toBe(0.27);
+    // The 1214 snapshots have multipliers of their own; Eco's discount does not reach its snapshot.
+    expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-eco-1214")).toBe(1);
     expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-1214")).toBe(0.42);
   });
 
@@ -867,7 +867,7 @@ describe("DeepSeek failure shapes", () => {
     expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-1214", 60_000, false)).toBe(32_000);
     expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash", 100_000, false)).toBe(65_536);
     expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-eco-1214", 30_000, true)).toBe(38_192);
-    expect(resolveModelProfile(OPENDESIGN, "deepseek-v4.1-flash-eco-1214")).toMatchObject({ openEndedThinking: false, creditMultiplier: 0.27 });
+    expect(resolveModelProfile(OPENDESIGN, "deepseek-v4.1-flash-eco-1214")).toMatchObject({ openEndedThinking: false, creditMultiplier: 1 });
     // Models without a reserve keep the requested cap.
     expect(effectiveOutputCap({ provider: "openai" }, "gpt-5.2", 4_096, true)).toBe(4_096);
   });

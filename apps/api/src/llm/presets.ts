@@ -106,8 +106,11 @@ export const OPENDESIGN_PLANS: Readonly<Record<OpenDesignPlan, PlanInfo>> = {
 export const DEEPSEEK_THINKING_RESERVE_TOKENS = 8_192;
 export const DEEPSEEK_MAX_OUTPUT_TOKENS = 65_536;
 
-/** DeepSeek's list price for V4.1 Flash outside peak hours (api-docs.deepseek.com); it charges twice this at peak. */
-const DEEPSEEK_FLASH_PRICING: ModelPricing = { inputUsdPerMillion: 0.15, cachedInputUsdPerMillion: 0.003, outputUsdPerMillion: 0.6 };
+/**
+ * DeepSeek's peak price for V4.1 Flash. OpenDesign values usage at it at every hour, for every variant of the model:
+ * the per-call amounts of its usage page match these rates (checked 2026-12-23), not the off-peak ones, which are half.
+ */
+const DEEPSEEK_FLASH_PRICING: ModelPricing = { inputUsdPerMillion: 0.3, cachedInputUsdPerMillion: 0.006, outputUsdPerMillion: 1.2 };
 
 const OPENAI_STYLE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high"];
 const ADAPTIVE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high", "xhigh", "max"];
@@ -198,9 +201,11 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
     defaultReasoningLevels: OPENAI_STYLE_LEVELS,
     defaultMaxOutputTokens: 32_000,
     models: [
-      // Multipliers: open-design.ai/model-credits (2026-12). They are promotional and change; the page does not list
-      // `-eco-1214`, so its rate is assumed to be Eco's. The 1214 snapshot also caps output at 32k tokens.
+      // Multipliers: open-design.ai/model-credits (2026-12). They are promotional and change. The page does not list
+      // `-eco-1214`, and a plan's balance fell by about its full price, without Eco's discount: it counts as 1.
+      // The 1214 snapshot also caps output at 32k tokens.
       { match: "deepseek-v4.1-flash-1214", creditMultiplier: 0.42, maxOutputTokens: 32_000 },
+      { match: "deepseek-v4.1-flash-eco-1214", creditMultiplier: 1 },
       { match: "deepseek-v4.1-flash-eco*", creditMultiplier: 0.27 },
       { match: "deepseek-v4.1-flash*", creditMultiplier: 0.5 },
       // DeepSeek is either thinking or not: any thinking request maps to "high". Its reasoning tokens count against

@@ -484,13 +484,15 @@ function completer(
   });
   let current = { endpoint: start, options: optionsFor(start), coordinate: coordinatePrefixes() };
   const spent = new Set<string>();
-  const run = async (request: Parameters<CompleteFn>[0], label: string) => {
+  /** `sentTo` always names the endpoint of the latest attempt: `current` may move on while a call is in flight. */
+  const run = async (request: Parameters<CompleteFn>[0], label: string, sentTo: { endpoint: Doc<"llmEndpoints"> }) => {
     for (;;) {
       const using = current;
+      sentTo.endpoint = using.endpoint;
       try {
         const result = await using.coordinate(using.options, request, (options, req) =>
           governedStream(ctx, using.endpoint._id, options, req));
-        return { result, endpoint: using.endpoint };
+        return result;
       } catch (error) {
         if (!isLlmError(error) || error.category !== "quota_exhausted") throw error;
         spent.add(using.endpoint._id);
@@ -531,13 +533,14 @@ function completer(
   };
   return async (request, meta) => {
     const started = now();
+    const sentTo = { endpoint: current.endpoint };
     try {
-      const { result, endpoint } = await run(request, meta.label);
-      await record(endpoint, result.model ?? request.model, result.usage, result.latencyMs, meta);
+      const result = await run(request, meta.label, sentTo);
+      await record(sentTo.endpoint, result.model ?? request.model, result.usage, result.latencyMs, meta);
       return result;
     } catch (error) {
       // A call cut off mid-stream is billed too: record what it is estimated to have used.
-      if (isLlmError(error) && error.usage) await record(current.endpoint, request.model, error.usage, now() - started, meta);
+      if (isLlmError(error) && error.usage) await record(sentTo.endpoint, request.model, error.usage, now() - started, meta);
       throw error;
     }
   };

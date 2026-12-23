@@ -67,8 +67,8 @@ describe("endpoint", () => {
 
   it("prices calls with the preset rate card and plan multiplier", () => {
     const cost = callCost("opendesign", "deepseek-v4.1-flash-eco", { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 1_000_000, reasoningTokens: 0 });
-    expect(cost.usd).toBeCloseTo(0.75);
-    expect(cost.planCredits).toBeCloseTo(0.75 * 0.27);
+    expect(cost.usd).toBeCloseTo(1.5);
+    expect(cost.planCredits).toBeCloseTo(1.5 * 0.27);
   });
 });
 
