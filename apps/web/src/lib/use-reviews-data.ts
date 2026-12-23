@@ -94,6 +94,7 @@ export interface LiveFindingDoc {
   suggestion?: string;
   groupKey?: string;
   critiqueGrade?: FindingRow["critiqueGrade"];
+  verifier?: NonNullable<FindingRow["verifier"]>;
   status: FindingRow["status"];
   githubCommentId?: number;
 }

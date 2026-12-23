@@ -204,6 +204,25 @@ export function groupFindings(findings: readonly FindingRow[]): { severity: Seve
   })).filter((section) => section.groups.length > 0);
 }
 
+export interface DropExplanation {
+  label: string;
+  reason?: string;
+  /** The `path:line` locations behind the drop. */
+  lines: string[];
+}
+
+/** Why a draft was dropped (`critiqueGrade: "dismissed"`), with the verifier's reason and lines when they argue for it. */
+export function dropExplanation({ verifier }: Pick<FindingRow, "verifier">): DropExplanation {
+  if (!verifier) return { label: "No reason recorded", lines: [] };
+  const evidence = { lines: verifier.decidingLines, ...(verifier.reason ? { reason: verifier.reason } : {}) };
+  if (verifier.verdict === "refuted") return { label: "Refuted", ...evidence };
+  if (verifier.verdict === "confirmed" && !verifier.reachable) return { label: "Not reachable", ...evidence };
+  if (verifier.verdict === "confirmed" && !verifier.actionable) return { label: "Not actionable", ...evidence };
+  // Any other verdict keeps a draft from being graded `dismissed`, so the file check overruled it. The
+  // verifier's reason and lines did not decide this drop (they may argue the opposite) and are left out.
+  return { label: "The file it calls missing exists", lines: [] };
+}
+
 export function findingLocation(finding: Pick<FindingRow, "path" | "line" | "endLine">): string {
   return finding.endLine && finding.endLine !== finding.line
     ? `${finding.path}:${finding.line}–${finding.endLine}`

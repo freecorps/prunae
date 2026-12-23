@@ -111,6 +111,16 @@ export interface CodeSnippet {
   startLine: number;
 }
 
+/** The verifier's answer on a draft (the part of the row's `verifier` the dashboard explains). */
+export interface FindingVerifier {
+  verdict: "confirmed" | "refuted" | "undetermined";
+  reachable: boolean;
+  actionable: boolean;
+  /** `path:line` locations that decided the verdict. */
+  decidingLines: string[];
+  reason?: string;
+}
+
 export interface FindingRow {
   id: string;
   path: string;
@@ -125,6 +135,8 @@ export interface FindingRow {
   snippet?: CodeSnippet;
   groupKey?: string;
   critiqueGrade?: CritiqueGrade;
+  /** Absent on rows from before the per-finding verifier and on deterministic findings. */
+  verifier?: FindingVerifier;
   status: FindingStatus;
   githubCommentId?: number;
 }
