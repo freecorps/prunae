@@ -35,3 +35,44 @@ it("does not treat an issue reference as a heading", () => {
   expect(acceptanceCriteria("## Requirements\n- a\n#123 must be closed\n- #124 must be closed"))
     .toEqual([{ line: 2, text: "a" }, { line: 4, text: "#124 must be closed" }]);
 });
+
+const texts = (...lines: string[]) => acceptanceCriteria(lines.join("\n")).map(item => `${item.line}:${item.text}`);
+
+it("skips thematic breaks and setext underlines inside a section", () => {
+  expect(texts("Requirements", "---", "- one", "***", "___", "===", "- - -", "* * *", "--", "- two"))
+    .toEqual(["3:one", "10:two"]);
+  expect(texts("## Requirements", "**bold** rule", "- --flag works")).toEqual(["2:**bold** rule", "3:--flag works"]);
+});
+
+it("closes a fence only on a bare run of the same character and length", () => {
+  expect(texts("```", "```ts", "- [ ] fake", "```", "- [ ] real")).toEqual(["5:real"]);
+  expect(texts("````md", "```", "- [ ] fake", "~~~~", "- [ ] fake", "`````  ", "- [ ] real")).toEqual(["7:real"]);
+  expect(texts("~~~ a`b", "- [ ] fake", "~~~", "- [ ] real")).toEqual(["4:real"]);
+});
+
+it("does not open a fence on inline code", () => {
+  expect(texts("```npm test```", "- [ ] real")).toEqual(["2:real"]);
+});
+
+it("keeps comment openers in code as text", () => {
+  expect(texts("- [ ] Strip `<!--` from input", "- [ ] second")).toEqual(["1:Strip `<!--` from input", "2:second"]);
+  expect(texts("- [ ] Strip ``a ` <!--`` too <!-- hidden -->", "- [ ] second"))
+    .toEqual(["1:Strip ``a ` <!--`` too", "2:second"]);
+  expect(texts("```html <!--", "<!--", "```", "- [ ] real")).toEqual(["4:real"]);
+});
+
+it("still hides comments that only sit near backticks", () => {
+  expect(texts("- [ ] a <!-- `x", "```", "- [ ] hidden", "` --> b", "- [ ] real")).toEqual(["1:a", "5:real"]);
+  expect(texts("- [ ] a ` <!-- one --> b", "- [ ] c \\`<!-- two -->`")).toEqual(["1:a `  b", "2:c \\``"]);
+  expect(texts("- [ ] shown", "<!-- never closed", "- [ ] hidden", "```", "- [ ] hidden")).toEqual(["1:shown"]);
+});
+
+it("stays linear on hostile bodies", () => {
+  const runs = Array.from({ length: 1500 }, (_, i) => "`".repeat(i + 1)).join(" ");
+  const started = performance.now();
+  for (const body of ["<!--".repeat(16_000), "`<!--".repeat(200_000), "`<!--` ".repeat(100_000), `${runs} <!--`,
+    "`".repeat(1_000_000), `Requirements\n${"- ".repeat(500_000)}x`, "<!-- -->".repeat(100_000)]) {
+    acceptanceCriteria(body);
+  }
+  expect(performance.now() - started).toBeLessThan(2_000);
+});
