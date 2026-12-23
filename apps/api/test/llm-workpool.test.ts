@@ -318,6 +318,17 @@ describe("llmPool priority lanes", () => {
       });
     };
 
+    it("refuses the call of a canceled review before it reaches the provider", async () => {
+      let sent = 0;
+      const ctx = { runMutation: async (_fn: unknown, args: Record<string, unknown>) => (args.reviewId === "gone" ? "canceled" : "lease") };
+      const options = { endpoint: { provider: "opendesign" as const, baseUrl: LLM_HOST }, fetch: async () => (sent++, sseCompletion("ok")) };
+      const send = (reviewId: string) =>
+        governedStream(ctx as never, "endpoint" as never, options, { model: "m", messages: [{ role: "user", content: "hi" }], reasoningMode: "none" }, false, reviewId as never);
+      await expect(send("gone")).rejects.toMatchObject({ code: "review_canceled" });
+      expect(sent).toBe(0);
+      expect((await send("running")).text).toBe("ok");
+    });
+
     it("counts against the deadline of a call without an admission time", async () => {
       await expect(attempt({ deadlineMs: 80 }, 400)).rejects.toMatchObject({ category: "timeout", message: expect.stringContaining("capacity wait") });
     });

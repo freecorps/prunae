@@ -97,7 +97,7 @@ Costs & Models (or on the repository) only.
 | `generation.fix_regression_pass` | boolean | `true` | On an incremental round, one extra pass per part that gets the earlier rounds' findings and their replies and asks whether the new commits fixed them fully or broke something else. |
 | `paths.ignore` | list of globs | `[]` | Extra exclusions on top of the built-in lockfile, generated, vendored, minified and binary rules, and bulk data (a JSON/CSV/XML-like file with more than 2,000 changed lines; list it in `paths.include` to review it anyway). Adds up across layers. Excluded files are counted in the summary and listed in the trace. |
 | `paths.include` | list of globs | `[]` | Files kept in review even when a built-in rule would skip them (lockfile, generated, vendored, minified, bulk data). `paths.ignore` still wins. Adds up across layers. |
-| `incremental` | boolean | `true` | On a push after a completed review, review only the commits since the last reviewed head. `false` reviews the full PR diff every time. |
+| `incremental` | boolean | `true` | On a push after a completed review, review only the commits since the last fully reviewed head, without what a merge of the base branch brought in. `false` reviews the full PR diff every time. |
 | `instructions` | text, up to 4000 characters | empty | Free text added to the repository instructions (`AGENTS.md`, `REVIEW.md`) of every part and side pass. Adds up across layers. |
 
 The evidence gates run between drafting and the verifier, without a model (see ARCHITECTURE.md, Evidence Gates).

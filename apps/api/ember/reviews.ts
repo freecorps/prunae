@@ -248,8 +248,8 @@ export type WebhookEnqueueResult =
  * - automatic triggers skip a PR muted with `@prunae ignore` (`pullRequestSettings.ignored`).
  *
  * On `synchronize` (new commits pushed) the PR's still-active reviews of older heads are superseded: their workflows
- * are canceled and the rows marked `canceled`. The new review records the most recent completed review of the PR
- * (`priorReviewId` / `priorHeadSha`) so `prepare` can review only the commits pushed since.
+ * are canceled and the rows marked `canceled`. The new review records the PR's most recent completed review with full
+ * coverage (`priorReviewId` / `priorHeadSha`) so `prepare` can review only the commits pushed since.
  */
 export const enqueueFromWebhook = internalMutation({
   args: {
@@ -308,11 +308,12 @@ export const enqueueFromWebhook = internalMutation({
       .query("reviews")
       .withIndex("by_repo_pr", (q) => q.eq("repoId", repoId).eq("prNumber", pr.prNumber))
       .collect();
-    const latest = ofPr
-      .filter((r) => r.status === "completed" && r.headSha !== pr.headSha)
+    // Never use partial coverage as a baseline, even if the next push touches different files: build on the last round
+    // that covered everything, so a round cut short (a spent quota, a failed part) does not cost a full review.
+    // `prepare` checks that its head is still an ancestor and what a moved base means.
+    const prior = ofPr
+      .filter((r) => r.status === "completed" && r.headSha !== pr.headSha && r.verdict && r.verdict !== "partial" && !r.error)
       .sort((a, b) => (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt) || b.startedAt - a.startedAt)[0];
-    // Never use partial coverage as a baseline, even if the next push touches different files.
-    const prior = latest?.baseSha === pr.baseSha && latest.verdict && latest.verdict !== "partial" && !latest.error ? latest : undefined;
     // Superseded first: the older heads' workflows stop before the new review starts.
     const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && (r.headSha !== pr.headSha || r.baseSha !== pr.baseSha));
     for (const review of superseded) {
@@ -472,7 +473,8 @@ export const pipelineContext = internalQuery({
             .query("reviewParts")
             .withIndex("by_review", (q) => q.eq("reviewId", reviewId).eq("partIndex", partIndex))
             .first() ?? null);
-    return { review, repo, endpoint, enabledEndpoints, allEndpoints, modelRoles, orgProfile, learnedRules, part };
+    const priorBaseSha = review.priorReviewId ? ctx.db.get(review.priorReviewId)?.baseSha : undefined;
+    return { review, ...(priorBaseSha ? { priorBaseSha } : {}), repo, endpoint, enabledEndpoints, allEndpoints, modelRoles, orgProfile, learnedRules, part };
   },
 });
 

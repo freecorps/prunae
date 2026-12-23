@@ -461,7 +461,9 @@ export function diagnosticNotes(
             ? "the commit comparison is not available"
             : diagnostics.incrementalFallback === "prior_incomplete"
               ? `the previous round was incomplete${diagnostics.incrementalFallbackDetail ? ` (${diagnostics.incrementalFallbackDetail})` : ""}`
-              : "the commit comparison failed";
+              : diagnostics.incrementalFallback === "base_changed"
+                ? "the pull request's base no longer continues the one last reviewed"
+                : "the commit comparison failed";
       notes.push(`full PR diff reviewed: ${why}`);
     }
     if (diagnostics.secretsDetected !== undefined && diagnostics.secretsDetected > 0) {
