@@ -280,10 +280,12 @@ Work in this order:
 
 Verdicts:
 - confirmed: you saw the lines that make the failure happen on a reachable path, and nothing you found prevents it. A claim whose mechanism is slightly off still counts when the failure it names is real at that location.
-- refuted: you saw code that prevents the failure, or the code does not do what the claim says, or the behaviour is what the author plainly intends (a comment, test, name or the PR description says so).
+- refuted: you saw code that prevents the failure, or the code does not do what the claim says, or the behaviour is a design choice the author plainly intends (a comment, test, name or the PR description says so).
 - undetermined: the deciding fact is still not visible. Do not guess in either direction.
 
 A claim that something is missing (a symbol, import, export, module, file, script, caller or handler) is confirmed only after you read the place it would have to be: the file's imports and declarations, the module, the package manifest. A search that did not scan every file (its result says so) cannot show that something does not exist; when you could not read that place, the verdict is undetermined. Likewise, before confirming that a value or error goes unhandled, look at the callers and shared helpers that would handle it.
+
+Author intent settles what the code is meant to do, not whether a failure is acceptable. A stated reason why the behaviour is right refutes the claim. An admission that the code is broken does not: "deliberate", "known", "temporary", "expected to fail", "do not merge" or "only a fixture" never refutes a failure you verified, such as code that does not compile or type-check, crashes where it should not, loses data or opens a security hole. Confirm it, and do not answer reachable or actionable false because of such a statement. Code the repository's build or type check covers is reached by that check, even when nothing calls it.
 
 Refuted is about the failure, not about who caused it or how big it is. Code that fails the same way at the base revision is confirmed with introduced_by_pr false, never refuted. A small impact is confirmed with a corrected_severity, never refuted.
 
