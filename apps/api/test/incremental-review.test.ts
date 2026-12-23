@@ -1016,4 +1016,10 @@ describe("restrictDelta", () => {
     const rename = "diff --git a/a.ts b/b.ts\nsimilarity index 100%\nrename from a.ts\nrename to b.ts\n";
     expect(restrictDelta(rename, rename)).toBe(rename);
   });
+
+  it("keeps the deletion of a file the base branch had renamed, and drops the base branch's own deletions", () => {
+    const deleted = (path: string) => `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n`;
+    expect(restrictDelta(deleted("old.ts"), deleted("new.ts"))).toBe(deleted("old.ts"));
+    expect(restrictDelta(deleted("mine.ts") + deleted("base.ts"), deleted("mine.ts"))).toBe(deleted("mine.ts"));
+  });
 });

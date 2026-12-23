@@ -28,12 +28,19 @@ const overlap = (a: readonly [number, number][], b: readonly [number, number][])
  */
 export function restrictDelta(delta: string, own: string): string {
   const ownFiles = new Map<string, DiffFile>(parseUnifiedDiff(own).map((file) => [diffFilePath(file), file]));
+  const deltaPaths = new Set(parseUnifiedDiff(delta).map(diffFilePath));
+  // A file the base branch renamed and the pull request then deleted is gone under its old path in `delta` and under
+  // its new one in `own`. The two cannot be paired, so deletions stay in whenever the pull request has such a file.
+  const deletedElsewhere = [...ownFiles].some(([path, file]) => file.status === "deleted" && !deltaPaths.has(path));
   let diff = "";
   for (const section of delta.split(/^(?=diff --git )/m)) {
     const file = parseUnifiedDiff(section)[0];
     if (!file) continue;
     const mine = ownFiles.get(diffFilePath(file));
-    if (!mine) continue;
+    if (!mine) {
+      if (file.status === "deleted" && deletedElsewhere) diff += section;
+      continue;
+    }
     // Nothing to compare line by line (a pure rename, a binary or a mode change, a patch GitHub left out): keep it.
     if (file.hunks.length === 0 || mine.hunks.length === 0) {
       diff += section;
