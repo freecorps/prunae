@@ -134,10 +134,16 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   function pickRepository(value: string) {
     const repo = value === "all" ? null : value;
     const linkedId = readHashParam("review");
-    // A previous deep link must not undo a new repository selection on reload.
-    if (repo && linkedId && !data.reviews.some((r) => r.id === linkedId && r.repoFullName === repo)) {
-      pendingLink.current = null;
-      window.history.replaceState(window.history.state, "", "#/reviews");
+    if (repo && linkedId) {
+      const linked = data.reviews.find((r) => r.id === linkedId);
+      if (!linked) {
+        // Repository options arrive before their reviews. Remember which choice takes
+        // precedence for this history entry, even if the page reloads before delivery.
+        window.history.replaceState({ ...window.history.state, pickedRepo: repo }, "");
+      } else if (linked.repoFullName !== repo) {
+        pendingLink.current = null;
+        window.history.replaceState(window.history.state, "", "#/reviews");
+      }
     }
     onRepoFilterChange?.(repo);
   }
@@ -151,6 +157,14 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
     const review = id ? state.reviews.find((r) => r.id === id) : undefined;
     if (!id || !review) return;
     pendingLink.current = null;
+    if (window.history.state?.pickedRepo) {
+      const { pickedRepo, ...rest } = window.history.state;
+      if (pickedRepo === state.repoFilter && review.repoFullName !== pickedRepo) {
+        window.history.replaceState(rest, "", "#/reviews");
+        return;
+      }
+      window.history.replaceState(rest, "");
+    }
     setQuery("");
     setSelectedId(id);
     if (state.repoFilter && review.repoFullName !== state.repoFilter) state.onRepoFilterChange?.(null);
