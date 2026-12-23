@@ -6,7 +6,8 @@
  * publisher posts each defect once:
  *
  * 1. `dedupeFindings`: findings on the same file whose line ranges overlap (or nearly touch) and whose titles say the
- *    same thing collapse into the strongest one (severity, then critique grade, then confidence).
+ *    same thing collapse into the strongest one (severity, then critique grade, then confidence). With `compareText`,
+ *    so do findings on the same lines that propose the same replacement or explain the same failure in other words.
  * 2. `groupFindings`: findings that share a root cause (an explicit `groupKey`, else the same category and normalized
  *    title) become one group; its strongest member is the primary comment and the rest are listed as `Also at`.
  * 3. `partitionForPublishing`: the strongest anchored groups become inline comments up to `maxInlineComments`; the
@@ -14,6 +15,7 @@
  *
  * Pure and deterministic: the same input always yields the same groups in the same order.
  */
+import { withoutFix } from "./hedging.ts";
 import { SEVERITIES, type CritiqueGrade, type Severity } from "./types.ts";
 
 /** The fields grouping reads. Callers pass their own richer finding type through unchanged. */
@@ -28,6 +30,9 @@ export interface GroupableFinding {
   /** 0..1. */
   confidence: number;
   title: string;
+  /** The explanation and the replacement code; read only with `compareText`. */
+  body?: string;
+  suggestion?: string;
   critiqueGrade?: CritiqueGrade;
   /** An explicit root-cause key; findings sharing one are grouped regardless of their titles. */
   groupKey?: string;
@@ -100,9 +105,13 @@ export function titleSimilarity(a: string, b: string): number {
   const ta = titleTokens(a);
   const tb = titleTokens(b);
   if (ta.size === 0 && tb.size === 0) return normalizeTitle(a) === normalizeTitle(b) ? 1 : 0;
+  return jaccard(ta, tb);
+}
+
+function jaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
   let shared = 0;
-  for (const t of ta) if (tb.has(t)) shared += 1;
-  const union = ta.size + tb.size - shared;
+  for (const t of a) if (b.has(t)) shared += 1;
+  const union = a.size + b.size - shared;
   return union === 0 ? 0 : shared / union;
 }
 
@@ -118,6 +127,43 @@ export interface DedupeOptions {
   titleThreshold?: number;
   /** Titles at least this similar are the same defect when the categories also match. Default 0.25. */
   sameCategoryThreshold?: number;
+  /**
+   * Also compare explanations and replacements of findings on the same lines (`explainsSameDefect`). For verified
+   * findings only: merging drafts this way before verification could drop one nobody checked. Default false.
+   */
+  compareText?: boolean;
+}
+
+/**
+ * Shared words from which two findings on the same lines explain the same defect. Measured on 26 pairs of nearby
+ * findings Prunae had posted: reworded repeats of one line scored 0.26 or more (one of those ten is arguable), unclear
+ * pairs up to 0.20, clearly different defects 0.10 or less.
+ */
+const SAME_TEXT_THRESHOLD = 0.25;
+
+const PROSE_STOPWORDS = new Set([
+  ...STOPWORDS,
+  "so", "as", "any", "only", "if", "then", "than", "but", "has", "have", "do", "does", "which", "while", "into",
+  "after", "before", "still", "never", "always", "every",
+]);
+
+/** The significant words of a finding's title and explanation, code included (`saveUser` reads as "save", "user"). */
+function textTokens(f: GroupableFinding): Set<string> {
+  const words = `${f.title} ${withoutFix(f.body ?? "")}`.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z]+/);
+  return new Set(words.filter((w) => w.length > 2 && !PROSE_STOPWORDS.has(w)).map((w) => (w.length > 4 ? w.replace(/(?:ing|ed|es|s)$/, "") : w)));
+}
+
+/** Whether two findings of one file on the same lines propose the same replacement or explain the same failure. */
+function explainsSameDefect(a: GroupableFinding, b: GroupableFinding): boolean {
+  // Explicit root causes that differ (two leaked secrets of one line) stay apart, however alike their texts are.
+  if (a.groupKey && b.groupKey && a.groupKey !== b.groupKey) return false;
+  const [as, ae] = rangeOf(a);
+  const [bs, be] = rangeOf(b);
+  if (as > be || bs > ae) return false;
+  const fix = a.suggestion?.trim();
+  if (fix && as === bs && ae === be && fix === b.suggestion?.trim()) return true;
+  if (!a.body || !b.body) return false;
+  return jaccard(textTokens(a), textTokens(b)) >= SAME_TEXT_THRESHOLD;
 }
 
 /** True when two findings describe the same defect at (nearly) the same place. */
@@ -130,7 +176,8 @@ export function isDuplicateFinding(a: GroupableFinding, b: GroupableFinding, opt
   if (a.groupKey !== undefined && a.groupKey !== "" && a.groupKey === b.groupKey) return true;
   const similarity = titleSimilarity(a.title, b.title);
   if (similarity >= (options.titleThreshold ?? 0.5)) return true;
-  return normalizeCategory(a.category) === normalizeCategory(b.category) && similarity >= (options.sameCategoryThreshold ?? 0.25);
+  if (normalizeCategory(a.category) === normalizeCategory(b.category) && similarity >= (options.sameCategoryThreshold ?? 0.25)) return true;
+  return options.compareText === true && explainsSameDefect(a, b);
 }
 
 export interface DuplicateLink {

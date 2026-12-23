@@ -261,7 +261,7 @@ export function planPublication(input: PublicationInput): Publication {
   // again as fresh (the defect is still there), instead of vanishing with the note.
   const { fresh, repeats } = splitRepeats(input.findings, (input.priorOpen ?? []).filter(carriesForward));
   const carried = carriedForward(input.priorOpen ?? [], input.files);
-  const { findings: deduped, duplicates } = dedupeFindings(fresh);
+  const { findings: deduped, duplicates } = dedupeFindings(fresh, { compareText: true });
   const index = buildDiffLineIndex(input.files);
   const isNit = (entry: AnchoredGroup) => entry.group.primary.severity === "low" || entry.group.primary.severity === "info";
   const grouped = groupFindings(deduped).map((g) => anchor(g, index, input.snapTolerance));
