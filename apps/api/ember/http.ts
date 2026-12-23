@@ -142,6 +142,7 @@ export type ReviewSkipReason =
   | "pr_closed";
 
 export type WebhookDispatch =
+  | { kind: "ci"; status: string }
   | { kind: "corrections"; recorded: number }
   | { kind: "ignored"; reason: string }
   | {
@@ -598,8 +599,43 @@ async function onDeploymentStatus(ctx: ActionCtx, action: string, payload: Json)
   return { kind: "visual", orgShardKey: route.orgShardKey, headSha, previewUrl, ...result };
 }
 
+function positiveId(value: number | null): value is number {
+  return value !== null && Number.isSafeInteger(value) && value > 0;
+}
+
+async function onWorkflowRun(ctx: ActionCtx, action: string, payload: Json): Promise<WebhookDispatch> {
+  const repo = repoContext(payload);
+  const run = obj(payload.workflow_run);
+  const prs = run?.pull_requests;
+  const pr = Array.isArray(prs) && prs.length === 1 ? obj(prs[0]) : null;
+  const prNumber = num(pr, "number");
+  const headSha = str(run, "head_sha");
+  const runId = num(run, "id");
+  const workflowId = num(run, "workflow_id");
+  const attempt = num(run, "run_attempt");
+  const conclusion = str(run, "conclusion");
+  if (action !== "completed" || run?.event !== "pull_request" || !repo || !positiveId(repo.installationId)
+    || !positiveId(prNumber) || !positiveId(runId) || !positiveId(workflowId) || !positiveId(attempt)
+    || !headSha || !/^[a-f0-9]{40}$/.test(headSha) || str(obj(pr?.head), "sha") !== headSha
+    || num(obj(obj(pr?.base)?.repo), "id") !== repo.githubRepoId
+    || (conclusion !== "failure" && conclusion !== "success" && conclusion !== "timed_out" && conclusion !== "startup_failure")) {
+    return { kind: "ignored", reason: "unmatched_workflow_run" };
+  }
+  const route = await resolveRoute(ctx, repo);
+  if (!route || route.suspended || route.githubInstallationId !== repo.installationId) {
+    return { kind: "ignored", reason: "inactive_installation" };
+  }
+  const status = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.ci.record, {
+    githubRepoId: repo.githubRepoId, fullName: repo.fullName, installationId: repo.installationId,
+    prNumber, headSha, runId, workflowId, attempt, conclusion,
+  });
+  return { kind: "ci", status };
+}
+
 async function dispatch(ctx: ActionCtx, event: string, action: string, payload: Json): Promise<WebhookDispatch> {
   switch (event) {
+    case "workflow_run":
+      return onWorkflowRun(ctx, action, payload);
     case "push": {
       const repo = repoContext(payload);
       if (!repo?.defaultBranch || payload.ref !== "refs/heads/" + repo.defaultBranch || payload.deleted || !Array.isArray(payload.commits))

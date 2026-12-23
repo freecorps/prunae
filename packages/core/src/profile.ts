@@ -251,6 +251,14 @@ export const REVIEW_SETTINGS = [
     default: "required",
   },
   {
+    key: "ci.enabled",
+    label: "CI failure analysis",
+    description: "Diagnose GitHub Actions failures privately in review details. Requires Actions read access. Dashboard only.",
+    group: "scope",
+    kind: { type: "boolean" },
+    default: false,
+  },
+  {
     key: "gates.hedging",
     label: "Hedging gate",
     description: "Drop findings that only ask to verify, consider or document something without stating a concrete failure.",
@@ -422,6 +430,7 @@ export const COST_SETTING_KEYS: readonly SettingKey[] = REVIEW_SETTINGS.filter((
 
 /** Whether a `.prunae.yaml` value for `key` is honoured under `guard`. */
 export function fileMayOverride(key: SettingKey, guard: RepoFileOverrides): boolean {
+  if (key === "ci.enabled") return false;
   return guard === "all" || !BY_KEY.get(key)?.cost;
 }
 
@@ -774,6 +783,7 @@ export function resolveReviewProfile(input: ResolveProfileInput = {}): ReviewPro
       const field = BY_KEY.get(key);
       if (!field || value === undefined) continue;
       if (name === "file" && !fileMayOverride(key as SettingKey, guard)) {
+        if (key === "ci.enabled") { warnings.push("ci.enabled is set only in the dashboard"); continue; }
         warnings.push(`${FILE_LABEL}.${key}: ignored; models, reasoning, the time budget and generation samples are set in the dashboard (repoFileOverrides: behavior)`);
         continue;
       }

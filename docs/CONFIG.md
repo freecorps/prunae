@@ -206,3 +206,12 @@ repository layer it is dropped silently, so dashboards saved before the change k
 
 Validation, the YAML reader, provenance, the dashboard editors, the effective config panel and the YAML export pick
 it up with no other change.
+
+## CI failure analysis (pilot)
+
+In GitHub App settings, grant **Actions: read-only**, subscribe to **Workflow run** and approve the
+permission change on the installation. Turn on **CI failure analysis** in the organization or repository
+review profile (repository wins, off by default). Only dashboard settings can enable it, even when all file
+overrides are allowed. Completed pull request workflows must identify exactly one PR at the latest reviewed
+head in the installed repository. Push workflows, ambiguous associations and stale attempts are ignored.
+A successful rerun supersedes the failure for that workflow. No CI events change review verdicts.
