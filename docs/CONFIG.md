@@ -226,3 +226,13 @@ A compiler diagnostic or Actions annotation must match an added line in the PR d
 Missing coordinates, unavailable diffs or diffs over two million characters yield job-level information.
 Runner outages are reported separately. A location is a lead to verify by rerunning the step, not proof of
 causation. Disable the dashboard setting to stop analysis and hide existing summaries.
+
+## PR intent verification (pilot)
+
+Give the GitHub App read access to Issues and subscribe to Issues and Pull request events. Enable
+PR intent verification in the organization or repository profile. It defaults off and cannot be
+enabled from YAML. A completed review looks up GitHub closing references for its current head.
+Only same-repository issues are read. More than five links or missing access makes the analysis unavailable.
+Each issue contributes up to ten checklist items or lines under Acceptance criteria or Requirements
+(including Portuguese headings), each at most 400 characters. Issue edits and PR description edits
+refresh the latest completed review when it is still the latest round. No criteria means no decision.

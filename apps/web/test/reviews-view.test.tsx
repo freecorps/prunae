@@ -396,8 +396,8 @@ describe("repositories view", () => {
     expect(within(sheet).getByText(/from the balanced preset/)).toBeTruthy();
     expect(within(sheet).getByLabelText("Review model: deepseek-v4.1-flash (inherited)")).toBeTruthy();
     expect(within(sheet).getByLabelText("Max inline comments: 30 (inherited)")).toBeTruthy();
-    // The seven cost settings and CI log access stay dashboard-only.
-    expect(within(sheet).getAllByText("Dashboard only")).toHaveLength(8);
+    // The seven cost settings, CI logs and issue access stay dashboard-only.
+    expect(within(sheet).getAllByText("Dashboard only")).toHaveLength(9);
     const effective = within(sheet).getByRole("region", { name: "Effective config" });
     expect(effective.textContent).toContain("deepseek-v4.1-flash");
     expect(effective.textContent).toContain("**/__snapshots__/**");

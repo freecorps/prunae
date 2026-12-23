@@ -1,3 +1,4 @@
+import { issueSnapshot } from "../src/github/intent.ts";
 import { ciDiagnosis } from "../src/github/ciDiagnosis.ts";
 import { vBacktestConfig } from "../src/quality/config.ts";
 import { vFindingVerifier } from "../src/review/verifierRow.ts";
@@ -236,6 +237,14 @@ export default defineSchema({
       updatedAt: v.number(),
     }).index("by_name", ["name"]),
 
+    intentLinks: defineTable({
+      repoId: v.id("repositories"),
+      reviewId: v.id("reviews"),
+      issueNumber: v.number(),
+      prNumber: v.number(),
+      snapshot: v.optional(issueSnapshot),
+    }).index("by_pr", ["repoId", "prNumber"]).index("by_review", ["reviewId"]).index("by_issue", ["repoId", "issueNumber"]),
+
     ciRuns: defineTable({
       repoId: v.id("repositories"),
       installationId: v.number(),
@@ -251,6 +260,8 @@ export default defineSchema({
     }).index("by_workflow", ["repoId", "prNumber", "headSha", "workflowId"]),
 
     reviews: defineTable({
+      intentRevision: v.optional(v.number()),
+      intentStatus: v.optional(v.union(v.literal("pending"), v.literal("ready"), v.literal("unavailable"), v.literal("ignored"))),
       repoId: v.id("repositories"),
       prNumber: v.number(),
       prTitle: v.string(),

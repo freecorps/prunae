@@ -1,6 +1,7 @@
 export * from "./types.ts";
 export * from "./diff.ts";
 export * from "./ci.ts";
+export * from "./intent.ts";
 export * from "./usage.ts";
 export * from "./filter.ts";
 export * from "./lineMap.ts";
