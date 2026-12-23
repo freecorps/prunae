@@ -44,4 +44,92 @@ describe("CI evidence", () => {
       .toEqual({ kind: "test" });
     expect(diagnoseCi("prunae-web build: error: Failed to resolve vite command", diff)).toEqual({ kind: "job" });
   });
+
+  it.each([
+    "✓ retries when runner is offline",
+    "   ✓ test/disk.test.ts > handles 'no space left on device' 3ms",
+    "prunae-core test: ✓ disk > reports ENOSPC: no space left on device",
+    "(pass) disk > write /x: no space left on device [0.10ms]",
+    "ok 12 - maps error: no space left on device",
+    "  - explains failure: no space left on device",
+    "PASS test/runner.test.ts > runner has lost communication",
+    "    handles ENOSPC: no space left on device",
+    "AssertionError: expected 'ENOSPC: no space left on device, write' to be undefined",
+    "##[error]Error: expected \"The runner has lost communication\" to equal \"\"",
+    "const message = `failed to acquire runner`;",
+  ])("does not mistake a quoted runner failure for a real one: %s", (line) => {
+    const log = [line, "##[error]src/app.ts(2,1): error TS2304: Cannot find name 'broken'."]
+      .map(row => `2026-12-23T18:00:00.0000000Z ${row}`).join("\r\n");
+    const { kind, location } = diagnoseCi(log, diff);
+    expect(kind).not.toBe("infrastructure");
+    expect(location).toEqual({ path: "src/app.ts", line: 2 });
+  });
+
+  it.each([
+    "##[error]The self-hosted runner: build-01 lost communication with the server. Verify the machine is running.",
+    "::error title=Runner::The hosted runner: GitHub Actions 1 lost communication with the server.",
+    "Lost communication with the runner",
+    "The runner is offline.",
+    "##[error]Failed to acquire a runner for this job",
+    "##[error]No space left on device : '/home/runner/runners/2.330.0/_diag/Worker.log'",
+    "Unhandled exception. System.IO.IOException: No space left on device : '/home/runner/x.log'",
+    "npm error nospc ENOSPC: no space left on device, write",
+    "Error: ENOSPC: no space left on device, write",
+    "ERROR: failed to solve: write /var/lib/docker/x: no space left on device",
+    "fatal: cannot create directory at 'src/app': No space left on device",
+    "OSError: [Errno 28] No space left on device: '/tmp/x'",
+    "error: could not write output: No space left on device (os error 28)",
+  ])("recognises an emitted runner failure: %s", (line) => {
+    const log = `src/app.ts(2,1): error TS2304\n2026-12-23T18:00:00.0000000Z ${line}\r\n`;
+    expect(diagnoseCi(log, diff)).toEqual({ kind: "infrastructure" });
+  });
+
+  it("scans hostile log lines in linear time", () => {
+    const started = performance.now();
+    for (const part of ["'", " '\"`", "runner: ", "::error ", ": ", "no space left on device", "0"]) {
+      expect(diagnoseCi(part.repeat(200_000), diff).kind).toBe("job");
+    }
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("locates errors in TypeScript pretty output", () => {
+    const log = "\x1b[96msrc/app.ts\x1b[0m:\x1b[93m2\x1b[0m:\x1b[93m1\x1b[0m - \x1b[91merror\x1b[0m TS2304: secret";
+    expect(diagnoseCi(log, diff)).toEqual({ kind: "compiler", location: { path: "src/app.ts", line: 2 } });
+    expect(diagnoseCi("src/app.ts:1:1 - error TS2304: unrelated", diff)).toEqual({ kind: "compiler" });
+  });
+
+  it("resolves package-relative paths to the only changed file that has them", () => {
+    const api = diff.replaceAll("src/app.ts", "apps/api/src/app.ts");
+    const web = diff.replaceAll("src/app.ts", "apps/web/src/app.ts");
+    const location = { path: "apps/api/src/app.ts", line: 2 };
+    for (const path of ["src/app.ts", "./src/app.ts", "api/src/app.ts"]) {
+      expect(diagnoseCi(`${path}(2,1): error TS2304`, api)).toEqual({ kind: "compiler", location });
+    }
+    expect(diagnoseCi("src/app.ts:2:1 - error TS2304", api).location).toEqual(location);
+    expect(diagnoseCi("::error file=src/app.ts,line=2::failed", api)).toEqual({ kind: "job", location });
+    // Unchanged line, ambiguous suffix, and an exact path that wins over a suffix.
+    expect(diagnoseCi("src/app.ts(1,1): error TS2304", api)).toEqual({ kind: "compiler" });
+    expect(diagnoseCi("src/app.ts(2,1): error TS2304", `${api}\n${web}`)).toEqual({ kind: "compiler" });
+    expect(diagnoseCi("src/app.ts(2,1): error TS2304", `${api}\n${diff}`).location?.path).toBe("src/app.ts");
+  });
+
+  it("does not guess from weak, partial, absolute or parent paths", () => {
+    const api = diff.replaceAll("src/app.ts", "apps/api/src/app.ts");
+    const root = "/home/runner/work/project/project/";
+    for (const path of ["app.ts", "./app.ts", "rc/app.ts", "/src/app.ts", `${root}src/app.ts`, "../src/app.ts", "x/../src/app.ts"]) {
+      expect(diagnoseCi(`${path}(2,1): error TS2304`, api)).toEqual({ kind: "compiler" });
+      expect(diagnoseCi(`::error file=${path},line=2::failed`, api)).toEqual({ kind: "job" });
+    }
+    expect(diagnoseCi("::error file=D:/src/app.ts,line=2::failed", api)).toEqual({ kind: "job" });
+  });
+
+  it("resolves failing test files in packages and Vitest projects", () => {
+    const api = diff.replaceAll("src/app.ts", "apps/api/src/app.test.ts");
+    const web = diff.replaceAll("src/app.ts", "apps/web/src/app.test.ts");
+    const found = { kind: "test", testFile: "apps/api/src/app.test.ts" };
+    expect(diagnoseCi("FAIL src/app.test.ts > secret", api)).toEqual(found);
+    expect(diagnoseCi(" FAIL  |api| src/app.test.ts > secret", api)).toEqual(found);
+    expect(diagnoseCi("FAIL src/app.test.ts > secret", `${api}\n${web}`)).toEqual({ kind: "test" });
+    expect(diagnoseCi("FAIL app.test.ts > secret", api)).toEqual({ kind: "test" });
+  });
 });
