@@ -784,6 +784,7 @@ async function send(deps: VerifyDeps, request: LlmRequest, trace: LlmCallTrace, 
       }
       trace.attempts = refusals + 1;
       trace.latencyMs = deps.budget.now() - started;
+      if (isLlmError(error) && error.queuedMs !== undefined) trace.queuedMs = error.queuedMs;
       trace.errorCategory = info.category;
       trace.error = info.message;
       return { ok: false, category: info.category, error: info.message };

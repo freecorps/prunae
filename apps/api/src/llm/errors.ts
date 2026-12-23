@@ -40,6 +40,8 @@ export class LlmError extends Error {
    * report comes last, so it never arrived. Counted from the text sent and received; unset when nothing was streamed.
    */
   usage?: TokenUsage;
+  /** Time spent waiting for an endpoint slot, set by the slot governor when a call ends in an error. */
+  queuedMs?: number;
 
   constructor(category: LlmErrorCategory, message: string, options: LlmErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });

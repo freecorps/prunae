@@ -216,11 +216,12 @@ describe("per-finding verifier loop", () => {
 
   it("names the causes of failed calls in the notices", async () => {
     const llm = scripted((meta) => {
-      if (meta.label.endsWith("/turn1")) throw new LlmError("timeout", "LLM call exceeded its 90000ms deadline");
+      if (meta.label.endsWith("/turn1")) throw Object.assign(new LlmError("timeout", "LLM call exceeded its 90000ms deadline"), { queuedMs: 61_000 });
       return verdict(CONFIRMED);
     });
     const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", rounds: 0 });
     expect(outcome.notices).toContain("verifier: failed calls (1 timeout)");
+    expect(outcome.notices.join()).toContain("waited 61 s in total for an endpoint slot");
   });
 
   it("waits for a slot when the plan refuses a call, instead of dropping the verdict", async () => {

@@ -1,3 +1,4 @@
+import type { LlmError } from "../src/llm/errors.ts";
 import { governedStream } from "../ember/llm.ts";
 import { laneCapacity } from "../ember/endpoints.ts";
 import { SELF } from "cloudflare:test";
@@ -326,7 +327,9 @@ describe("llmPool priority lanes", () => {
       expect(result.text).toBe("ok");
       expect(result.queuedMs).toBeGreaterThanOrEqual(300);
       await expect(attempt({ deadlineMs: 50, admissionMs: 5_000 }, 0, 400)).rejects.toMatchObject({ message: expect.stringContaining("exceeded its 50ms") });
-      await expect(attempt({ deadlineMs: 50, admissionMs: 120 }, 1_000)).rejects.toMatchObject({ message: expect.stringContaining("capacity wait") });
+      const never = await attempt({ deadlineMs: 50, admissionMs: 120 }, 1_000).catch((e: unknown) => e);
+      expect(never).toMatchObject({ message: expect.stringContaining("capacity wait") });
+      expect((never as LlmError).queuedMs).toBeGreaterThanOrEqual(120);
     });
   });
 
