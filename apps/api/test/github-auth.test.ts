@@ -281,6 +281,18 @@ describe("GitHubAppAuth token cache", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("does not hang on a refresh whose invocation was killed", async () => {
+    let exchanges = 0;
+    const fetchMock = vi.fn<FetchLike>(async () =>
+      ++exchanges === 1 ? new Promise<Response>(() => undefined) : tokenResponse("ghs_second", NOW_MS + 3600_000),
+    );
+    const auth = new GitHubAppAuth({ appId: APP_ID, privateKey: pkcs8Pem, fetch: fetchMock, now: () => NOW_MS, joinMs: 30 });
+    void auth.getInstallationAccessToken(9);
+    expect(await Promise.all([auth.getInstallationAccessToken(9), auth.getInstallationAccessToken(9)])).toEqual(["ghs_second", "ghs_second"]);
+    expect(await auth.getInstallationAccessToken(9)).toBe("ghs_second");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("invalidate() evicts the token so the next call fetches a new one", async () => {
     const { auth, fetchMock } = setup();
     expect(await auth.getInstallationAccessToken(3)).toBe("ghs_3_1");

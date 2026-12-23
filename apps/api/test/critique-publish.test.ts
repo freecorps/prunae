@@ -546,6 +546,47 @@ describe("critique → publish workflow", () => {
     expect(body).toContain("verifier: 1 item(s) without a verdict (1 parse error); never posted inline");
   });
 
+  describe("a stage whose invocation dies", () => {
+    const confirmed = (call: LlmCall) => (call.kind === "turn1" ? submit([F.high]) : grades(call.user, () => "confirmed"));
+    /** The queue here runs one batch at a time, so a silent attempt has to end for the next stage to start. */
+    const late = (ms: number, answer: () => Response) => new Promise<Response>((resolve) => setTimeout(() => resolve(answer()), ms));
+
+    it("runs again and the review completes; the late answer of the first attempt is ignored", async () => {
+      let critiques = 0;
+      const { reviewId, github } = await startReview("org:critique-dead", INVOICE_DIFF, 60, { stageWatch: { beatMs: 60_000, silentMs: 2_000 } }, (call) => {
+        if (call.kind !== "critique" || ++critiques > 1) return confirmed(call);
+        return late(3_000, () => grades(call.user, () => "refuted"));
+      });
+      const { review, findings } = await waitForReview("org:critique-dead", reviewId);
+      expect(critiques).toBe(2);
+      expect(review).toMatchObject({ status: "completed", verdict: "request_changes", findingsPosted: 1 });
+      expect(github.reviews()).toHaveLength(1);
+      expect(findings[0]).toMatchObject({ status: "posted" });
+    });
+
+    it("ends the review as partial soon after a second silence, not at the end of the workflow's wait", async () => {
+      const { reviewId } = await startReview("org:critique-dead-twice", INVOICE_DIFF, 60, { stageWatch: { beatMs: 60_000, silentMs: 1_000 } }, (call) =>
+        call.kind === "critique" ? late(4_000, () => grades(call.user, () => "confirmed")) : confirmed(call));
+      const { review, findings } = await waitForReview("org:critique-dead-twice", reviewId);
+      expect(review).toMatchObject({ status: "completed", verdict: "partial" });
+      expect(findings[0]).toMatchObject({ status: "draft" });
+    });
+
+    it("leaves a slow stage that reports alone", async () => {
+      let critiques = 0;
+      const { reviewId } = await startReview("org:critique-slow", INVOICE_DIFF, 60, { stageWatch: { beatMs: 200, silentMs: 1_000 } }, async (call) => {
+        if (call.kind === "critique") {
+          critiques++;
+          await new Promise((resolve) => setTimeout(resolve, 3_000));
+        }
+        return confirmed(call);
+      });
+      const { review } = await waitForReview("org:critique-slow", reviewId);
+      expect(critiques).toBe(1);
+      expect(review).toMatchObject({ status: "completed", findingsPosted: 1 });
+    });
+  });
+
   it("prepare → reviewing → critiquing → publishing → completed: grades, drops, dedupes, groups, caps and posts", async () => {
     const shard = "org:critique-publish";
     const { reviewId, github, llm } = await startReview(

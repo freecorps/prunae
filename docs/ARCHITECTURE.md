@@ -275,6 +275,18 @@ The org Workpool schedules stages. Each outgoing stream also needs an endpoint-s
   A hedge runs only when a second slot is available. Waiting consumes the request deadline, except for verifier calls
   (`admissionMs`). A canceled review gets no more slots, so a stage that is still running stops at its next call. The action releases
   its slots on completion, and the next admission reclaims expired rows after an interrupted action.
+- **Waiting line.** Calls that find no slot wait in one line per endpoint and lane in their isolate
+  (`src/llm/slotLine.ts`). Only the head asks the shard, with a backoff of up to a second, and at once when a slot is
+  given back in the same isolate. The line holds plain state, not promises: the calls belong to several Worker
+  invocations, and a ticket left by one that was killed is passed over after five seconds. Asking may fail for up to a
+  minute (a shard restarting in a deploy) before the call fails.
+- **Stages whose invocation dies.** A Worker invocation can be killed (CPU limit, eviction) without reporting. The queue
+  gives its job back only after 15 minutes. So each running stage reports every 20 seconds on its `stageRuns` row, and
+  `reviewPipeline:watchStage` looks at it from the shard: after 90 seconds of silence it puts the stage on the lane
+  again, once, and a second silence fails the stage at once. A report from a replaced attempt is ignored. The killed
+  item keeps its pool slot until its lease ends and then finishes as canceled, without running.
+- **CPU per invocation.** One queue invocation runs up to ten stages, which share its CPU limit: `limits.cpuMs` in
+  `ember.json` raises it from the default 30 seconds to 120.
 - **Concurrency cap:** derived from the endpoint's plan (e.g., OpenDesign Go=10, Plus=20, Pro=30, Max=50) or explicit
   override.
 - **Priority lanes:**

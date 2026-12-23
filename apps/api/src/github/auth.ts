@@ -20,6 +20,8 @@ export const APP_JWT_BACKDATE_SECONDS = 60;
 export const APP_JWT_TTL_SECONDS = 540;
 /** Installation tokens are refreshed when they have less than this much lifetime left. */
 export const INSTALLATION_TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+/** How long a caller waits on another caller's refresh before it starts its own. */
+export const INSTALLATION_TOKEN_JOIN_MS = 5_000;
 
 /** Minimal `fetch` shape so tests can inject a mock. */
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
@@ -341,6 +343,8 @@ export interface GitHubAppAuthOptions {
   apiBaseUrl?: string;
   /** Refresh tokens this many ms before they expire. Defaults to 5 minutes. */
   refreshBufferMs?: number;
+  /** Wait this long on a refresh another caller started. Defaults to 5 seconds. */
+  joinMs?: number;
 }
 
 /**
@@ -356,6 +360,7 @@ export class GitHubAppAuth {
   readonly #now: Clock;
   readonly #apiBaseUrl: string | undefined;
   readonly #refreshBufferMs: number;
+  readonly #joinMs: number;
   #signingKey: Promise<CryptoKey> | undefined;
   readonly #cache = new Map<string, InstallationToken>();
   readonly #inflight = new Map<string, Promise<InstallationToken>>();
@@ -374,6 +379,7 @@ export class GitHubAppAuth {
     this.#now = options.now ?? Date.now;
     this.#apiBaseUrl = options.apiBaseUrl;
     this.#refreshBufferMs = options.refreshBufferMs ?? INSTALLATION_TOKEN_REFRESH_BUFFER_MS;
+    this.#joinMs = options.joinMs ?? INSTALLATION_TOKEN_JOIN_MS;
   }
 
   #key(): Promise<CryptoKey> {
@@ -405,7 +411,15 @@ export class GitHubAppAuth {
     }
     const existing = this.#inflight.get(id);
     if (existing) {
-      return existing;
+      // The instance is shared by the isolate: the refresh may belong to a Worker invocation that was killed since, and
+      // then it never settles. Waiting on it without a limit would hang every later caller.
+      const joined = await new Promise<InstallationToken | null>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(null), this.#joinMs);
+        existing.then(resolve, reject).finally(() => clearTimeout(timer));
+      });
+      if (joined) return joined;
+      if (this.#inflight.get(id) === existing) this.#inflight.delete(id);
+      return this.getInstallationToken(id);
     }
 
     const refresh = (async () => {

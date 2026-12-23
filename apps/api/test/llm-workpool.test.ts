@@ -1,5 +1,6 @@
 import type { LlmError } from "../src/llm/errors.ts";
 import { governedStream } from "../ember/llm.ts";
+import { SlotLine, STALE_TICKET_MS } from "../src/llm/slotLine.ts";
 import { laneCapacity } from "../ember/endpoints.ts";
 import { SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -341,6 +342,64 @@ describe("llmPool priority lanes", () => {
       const never = await attempt({ deadlineMs: 50, admissionMs: 120 }, 1_000).catch((e: unknown) => e);
       expect(never).toMatchObject({ message: expect.stringContaining("capacity wait") });
       expect((never as LlmError).queuedMs).toBeGreaterThanOrEqual(120);
+    });
+  });
+
+  describe("the line of calls waiting for a slot", () => {
+    const options = { endpoint: { provider: "opendesign" as const, baseUrl: LLM_HOST }, fetch: async () => sseCompletion("ok") };
+    const send = (runMutation: (args: Record<string, unknown>) => unknown, endpointId: string, limits: Record<string, unknown> = { deadlineMs: 5_000 }) =>
+      governedStream({ runMutation: async (_fn: unknown, args: Record<string, unknown>) => runMutation(args) } as never, endpointId as never, options, {
+        model: "m", messages: [{ role: "user", content: "hi" }], reasoningMode: "none", ...limits,
+      });
+
+    it("asks the shard for the head only, and serves everyone", async () => {
+      const started = Date.now();
+      let asked = 0;
+      let taken = 0;
+      const shard = (args: Record<string, unknown>) => {
+        if ("ttl" in args) {
+          asked++;
+          if (Date.now() - started < 1_500 || taken >= 4) return null;
+          taken++;
+          return `lease${asked}`;
+        }
+        if ("id" in args) taken--;
+        return null;
+      };
+      const results = await Promise.all(Array.from({ length: 30 }, () => send(shard, "line-one", { deadlineMs: 15_000 })));
+      expect(results.map((r) => r.text)).toEqual(Array(30).fill("ok"));
+      // Every caller used to ask four times a second: about 200 questions in the first second and a half alone.
+      expect(asked).toBeLessThan(130);
+      expect(taken).toBe(0);
+    });
+
+    it("passes over a ticket whose invocation died, and takes it back in its place if it was only held up", () => {
+      const line = new SlotLine();
+      const first = line.join("e", 0);
+      const second = line.join("e", 0);
+      expect(line.place(second, 1_000)).toBe(1);
+      expect(line.busy("e", STALE_TICKET_MS + 2_000)).toBe(false);
+      expect(line.place(second, STALE_TICKET_MS + 1)).toBe(0);
+      expect(line.place(first, STALE_TICKET_MS + 2)).toBe(0);
+      expect(line.place(second, STALE_TICKET_MS + 3)).toBe(1);
+      line.leave(first);
+      line.leave(second);
+      expect(line.busy("e", STALE_TICKET_MS + 3)).toBe(false);
+    });
+
+    it("waits out a shard that restarts, but not a disabled endpoint", async () => {
+      let asked = 0;
+      const restarting = (args: Record<string, unknown>) => {
+        if (!("ttl" in args)) return null;
+        if (++asked === 1) throw new Error("ValidationError: unknown field reviewId");
+        return "lease";
+      };
+      expect((await send(restarting, "restarting")).text).toBe("ok");
+      const disabled = send((args) => {
+        if ("ttl" in args) throw new Error("ValidationError: Inactive LLM endpoint");
+        return null;
+      }, "disabled");
+      await expect(disabled).rejects.toThrow("Inactive LLM endpoint");
     });
   });
 

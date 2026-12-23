@@ -12,5 +12,10 @@
     ]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard", "System", "Scratch"] }],
+  // As in production, actions run in a queue consumer, not inside the shard's alarm (which would wait for them).
+  "queues": {
+    "producers": [{ "binding": "EMBER_ACTIONS", "queue": "ember-prunae-test-actions" }],
+    "consumers": [{ "queue": "ember-prunae-test-actions", "max_batch_size": 10, "max_batch_timeout": 0, "max_retries": 3 }]
+  },
   "r2_buckets": [{ "binding": "EMBER_FILES", "bucket_name": "ember-prunae-test-files" }]
 }

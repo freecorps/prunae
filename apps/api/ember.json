@@ -1,6 +1,9 @@
 {
   "project": "prunae",
   "compatibilityDate": "2026-10-01",
+  "limits": {
+    "cpuMs": 120000
+  },
   "resources": {
     "files": true,
     "actions": true

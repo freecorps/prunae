@@ -67,12 +67,12 @@ import {
 } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { components, internalAction, internalMutation, type ActionCtx } from "./_generated/server";
+import { components, internalAction, internalMutation, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { runPremergeChecks, type PremergeSummary } from "./checks";
 import { laneCapacity } from "./endpoints";
 import { loadPrunaeConfig } from "./githubAccess";
-import { cancelLaneItem, enqueueLaneAction, estimateCallCost, governedStream, resolveApiKey } from "./llm";
-import { pipelineEndpoint } from "./reviews";
+import { cancelLaneItem, enqueueLaneAction, estimateCallCost, governedStream, laneItemState, resolveApiKey } from "./llm";
+import { ACTIVE_REVIEW_STATUSES, pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
 import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
 import { inputDigest, missingPaths, resolveGenerationSettings } from "../src/review/focus.ts";
@@ -90,7 +90,10 @@ import { activeEndpoint, exhaustedUntil, nextUsable } from "../src/llm/failover.
 import { openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { resolveRoleReasoning } from "../src/review/roleReasoning.ts";
-import { BudgetTracker, planReviewBudget, resolveBudgetSettings, STAGE_WAIT_GRACE_MS, type ReviewBudgetPlan } from "../src/review/budget.ts";
+import {
+  BudgetTracker, planReviewBudget, resolveBudgetSettings, STAGE_BEAT_MS, STAGE_MAX_ATTEMPTS, STAGE_SILENT_MS, STAGE_WAIT_GRACE_MS,
+  type ReviewBudgetPlan,
+} from "../src/review/budget.ts";
 import {
   contextExcerpt,
   enclosingSymbolExcerpt,
@@ -173,6 +176,36 @@ const vPlan = v.object({
 });
 
 const vSidePassKind = v.union(v.literal("system_pass"), v.literal("security_pass"));
+
+/** The attempt of a lane stage an action runs for. */
+const vStageRun = v.object({ runId: v.id("stageRuns"), attempt: v.number() });
+
+/**
+ * Runs a stage's work while reporting that its invocation is alive (`watchStage` acts on the silence). The work gets a
+ * check to make before it records results: it throws when another attempt took over, which only happens to a live one
+ * when none of its reports arrived.
+ */
+async function whileAlive<T>(
+  ctx: ActionCtx,
+  run: Infer<typeof vStageRun> | undefined,
+  work: (assertCurrent: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  if (!run) return work(async () => undefined);
+  // A lost report only matters when they all are: the next one makes up for it.
+  const beat = () => ctx.runMutation(internal.reviewPipeline.stageAlive, run).catch(() => true);
+  let last = beat();
+  const timer = setInterval(() => {
+    last = beat();
+  }, getReviewRuntime().stageWatch?.beatMs ?? STAGE_BEAT_MS);
+  try {
+    return await work(async () => {
+      if (!(await beat())) throw new Error("another attempt of this stage took over");
+    });
+  } finally {
+    clearInterval(timer);
+    await last;
+  }
+}
 
 export type PrepareResult =
   | {
@@ -1042,8 +1075,8 @@ function findingArgs(findings: readonly DraftFinding[], ruleIds = new Map<string
 }
 
 export const reviewPart = internalAction({
-  args: { reviewId: v.id("reviews"), partIndex: v.number(), plan: vPlan },
-  handler: async (ctx, { reviewId, partIndex, plan }): Promise<PartStepSummary> => {
+  args: { reviewId: v.id("reviews"), partIndex: v.number(), plan: vPlan, run: v.optional(vStageRun) },
+  handler: (ctx, { reviewId, partIndex, plan, run }): Promise<PartStepSummary> => whileAlive(ctx, run, async () => {
     const now = nowFn();
     const started = now();
     const runtime = getReviewRuntime();
@@ -1173,12 +1206,12 @@ export const reviewPart = internalAction({
     if (outcome.fallbackReason !== undefined) summary.fallbackReason = outcome.fallbackReason;
     if (outcome.error !== undefined) summary.error = outcome.error.slice(0, 500);
     return summary;
-  },
+  }),
 });
 
 export const sidePass = internalAction({
-  args: { reviewId: v.id("reviews"), kind: vSidePassKind, plan: vPlan },
-  handler: async (ctx, { reviewId, kind, plan }): Promise<SidePassStepSummary> => {
+  args: { reviewId: v.id("reviews"), kind: vSidePassKind, plan: vPlan, run: v.optional(vStageRun) },
+  handler: (ctx, { reviewId, kind, plan, run }): Promise<SidePassStepSummary> => whileAlive(ctx, run, async (assertCurrent) => {
     const now = nowFn();
     const started = now();
     const runtime = getReviewRuntime();
@@ -1216,6 +1249,7 @@ export const sidePass = internalAction({
     }
     let drafted = 0;
     if (outcome.status === "completed" && outcome.findings.length > 0) {
+      await assertCurrent();
       drafted = await ctx.runMutation(internal.reviews.recordDraftFindings, {
         reviewId,
         findings: findingArgs(outcome.findings),
@@ -1225,7 +1259,7 @@ export const sidePass = internalAction({
     const summary: SidePassStepSummary = { kind, status: outcome.status, hedged: outcome.hedged, findingsDrafted: drafted };
     if (outcome.reason !== undefined) summary.reason = outcome.reason.slice(0, 500);
     return summary;
-  },
+  }),
 });
 
 /**
@@ -1452,7 +1486,12 @@ function rowVerifier(result: VerificationResult | undefined, duplicateOf?: strin
   };
 }
 
-async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: ReviewBudgetPlan): Promise<CritiqueStepSummary> {
+async function critiqueReview(
+  ctx: ActionCtx,
+  reviewId: Id<"reviews">,
+  plan: ReviewBudgetPlan,
+  assertCurrent: () => Promise<void>,
+): Promise<CritiqueStepSummary> {
   const now = nowFn();
   const runtime = getReviewRuntime();
   const context = await loadContext(ctx, reviewId);
@@ -1631,6 +1670,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
   });
   outcome.notices.push(...notices);
+  await assertCurrent();
   const results = new Map(outcome.results.map((r) => [r.findingId, r]));
 
   // A recheck closes a finding only when the verifier names an added line of this diff as the fix, and the replaced
@@ -1752,10 +1792,10 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
 }
 
 export const critique = internalAction({
-  args: { reviewId: v.id("reviews"), plan: vPlan },
-  handler: async (ctx, { reviewId, plan }): Promise<CritiqueStepSummary> => {
+  args: { reviewId: v.id("reviews"), plan: vPlan, run: v.optional(vStageRun) },
+  handler: (ctx, { reviewId, plan, run }): Promise<CritiqueStepSummary> => whileAlive(ctx, run, async (assertCurrent) => {
     try {
-      return await critiqueReview(ctx, reviewId, plan);
+      return await critiqueReview(ctx, reviewId, plan, assertCurrent);
     } catch (error) {
       // Critique never sinks a review: publication withholds ungraded drafts.
       let drafts = 0;
@@ -1766,7 +1806,7 @@ export const critique = internalAction({
       }
       return emptyCritique(drafts, [`verifier did not run: ${describe(error)}`]);
     }
-  },
+  }),
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2178,7 +2218,42 @@ function laneStageLabel(stage: LaneStage): string {
   return stage.kind === "part" ? `part-${stage.partIndex}` : stage.kind === "side_pass" ? stage.pass : "critique";
 }
 
-export type StageTicket = { enqueued: true; workId: string; event: string } | { enqueued: false; reason: string };
+export type StageTicket = { enqueued: true; workId: string; event: string; runId?: Id<"stageRuns"> } | { enqueued: false; reason: string };
+
+/** The endpoint whose lane a stage waits in: its role's, the repository's, or the default. */
+function stageEndpoint(ctx: MutationCtx, repo: Doc<"repositories">, stage: LaneStage): Doc<"llmEndpoints"> | null {
+  const roles = ctx.db.query("orgSettings").first()?.modelRoles ?? [];
+  const assigned = (role: string) => {
+    const id = roles.find(r => r.role === role)?.endpointId;
+    const endpoint = id ? ctx.db.get(id) : null;
+    return endpoint?.enabled ? endpoint : null;
+  };
+  return (stage.kind === "critique" ? assigned("critique") : null) ??
+    (!repo.endpointId ? assigned("review") : null) ?? pipelineEndpoint(ctx, repo) ?? null;
+}
+
+/** Puts one attempt of a stage on the lane and starts its watch. */
+function startStage(ctx: MutationCtx, runId: Id<"stageRuns">, endpoint: Doc<"llmEndpoints">, stage: LaneStage, plan: ReviewBudgetPlan): string {
+  const { reviewId, workflowId, event, attempt } = ctx.db.get(runId)!;
+  const run = { runId, attempt };
+  const item = {
+    endpointId: endpoint._id,
+    lane: "review" as const,
+    onComplete: internal.reviewPipeline.stageSettled,
+    context: { workflowId, event, ...run },
+  };
+  const { workId } =
+    stage.kind === "part"
+      ? enqueueLaneAction(ctx, { ...item, stage: "review_part", fn: internal.reviewPipeline.reviewPart, args: { reviewId, partIndex: stage.partIndex, plan, run } })
+      : stage.kind === "side_pass"
+        ? enqueueLaneAction(ctx, { ...item, stage: stage.pass, fn: internal.reviewPipeline.sidePass, args: { reviewId, kind: stage.pass, plan, run } })
+        : enqueueLaneAction(ctx, { ...item, stage: "critique", fn: internal.reviewPipeline.critique, args: { reviewId, plan, run } });
+  ctx.db.patch(runId, { workId });
+  ctx.scheduler.runAfter(stageSilentMs(), internal.reviewPipeline.watchStage, { ...run, stage, plan });
+  return workId;
+}
+
+const stageSilentMs = () => getReviewRuntime().stageWatch?.silentMs ?? STAGE_SILENT_MS;
 
 /**
  * Enqueues one LLM stage of a review on `llmPool`'s `review` lane (atomic with the workflow's journal entry). Its
@@ -2190,52 +2265,110 @@ export const enqueueStage = internalMutation({
     const review = ctx.db.get(reviewId);
     const repo = review ? ctx.db.get(review.repoId) : null;
     if (!review || !repo) return { enqueued: false, reason: "review or repository not found" };
-    const roles = ctx.db.query("orgSettings").first()?.modelRoles ?? [];
-    const assigned = (role: string) => {
-      const id = roles.find(r => r.role === role)?.endpointId;
-      const endpoint = id ? ctx.db.get(id) : null;
-      return endpoint?.enabled ? endpoint : null;
-    };
-    const endpoint = (stage.kind === "critique" ? assigned("critique") : null) ??
-      (!repo.endpointId ? assigned("review") : null) ?? pipelineEndpoint(ctx, repo);
+    const endpoint = stageEndpoint(ctx, repo, stage);
     if (!endpoint) return { enqueued: false, reason: "no enabled LLM endpoint" };
     const event = `llm:${laneStageLabel(stage)}`;
-    const item = {
-      endpointId: endpoint._id,
-      lane: "review" as const,
-      onComplete: internal.reviewPipeline.stageSettled,
-      context: { workflowId, event },
-    };
-    const scheduled =
-      stage.kind === "part"
-        ? enqueueLaneAction(ctx, { ...item, stage: "review_part", fn: internal.reviewPipeline.reviewPart, args: { reviewId, partIndex: stage.partIndex, plan } })
-        : stage.kind === "side_pass"
-          ? enqueueLaneAction(ctx, { ...item, stage: stage.pass, fn: internal.reviewPipeline.sidePass, args: { reviewId, kind: stage.pass, plan } })
-          : enqueueLaneAction(ctx, { ...item, stage: "critique", fn: internal.reviewPipeline.critique, args: { reviewId, plan } });
-    return { enqueued: true, workId: scheduled.workId, event };
+    const runId = ctx.db.insert("stageRuns", { reviewId, workflowId, event, workId: "", attempt: 1 });
+    return { enqueued: true, workId: startStage(ctx, runId, endpoint, stage, plan), event, runId };
   },
 });
+
+/** A running stage's report that its invocation is alive. False when the attempt was replaced or is over. */
+export const stageAlive = internalMutation({
+  args: { runId: v.id("stageRuns"), attempt: v.number() },
+  handler: (ctx, { runId, attempt }): boolean => {
+    if (ctx.db.get(runId)?.attempt !== attempt) return false;
+    ctx.db.patch(runId, { aliveAt: ctx.now });
+    return true;
+  },
+});
+
+/**
+ * The invocation that runs a stage can be killed (CPU limit, eviction) with nothing left to report it: the queue only
+ * gives its job back after 15 minutes, longer than the workflow waits, and the review ended partial. When a started
+ * stage goes silent, this puts it on the lane again, once; a second silence fails the stage at once. The killed item
+ * keeps its slot until its lease ends and then finishes as canceled, without running.
+ */
+export const watchStage = internalMutation({
+  args: { runId: v.id("stageRuns"), attempt: v.number(), stage: vLaneStage, plan: vPlan },
+  handler: (ctx, args) => {
+    const { runId, attempt, stage, plan } = args;
+    const run = ctx.db.get(runId);
+    if (!run || run.attempt !== attempt) return null;
+    const review = ctx.db.get(run.reviewId);
+    const state = laneItemState(ctx, run.workId);
+    if (state === "over" || !review || !ACTIVE_REVIEW_STATUSES.includes(review.status)) {
+      // The row goes first: what the item still reports is then ignored.
+      ctx.db.delete(runId);
+      cancelLaneItem(ctx, run.workId);
+      return null;
+    }
+    const again = (ms: number) => {
+      ctx.scheduler.runAfter(ms, internal.reviewPipeline.watchStage, args);
+      return null;
+    };
+    if (state === "pending") return again(stageSilentMs());
+    if (run.aliveAt === undefined) {
+      // Handed to the queue but not heard from yet: its silence counts from now.
+      ctx.db.patch(runId, { aliveAt: ctx.now });
+      return again(stageSilentMs());
+    }
+    const left = run.aliveAt + stageSilentMs() - ctx.now;
+    if (left > 0) return again(left);
+
+    const label = laneStageLabel(stage);
+    const repo = ctx.db.get(review.repoId);
+    const endpoint = attempt < STAGE_MAX_ATTEMPTS && repo ? stageEndpoint(ctx, repo, stage) : null;
+    if (endpoint) {
+      console.warn(`prunae: ${label} of review ${run.reviewId} went silent; running it again`);
+      ctx.db.patch(runId, { attempt: attempt + 1, aliveAt: undefined });
+      cancelLaneItem(ctx, run.workId);
+      startStage(ctx, runId, endpoint, stage, plan);
+    } else {
+      console.error(`prunae: ${label} of review ${run.reviewId} went silent on attempt ${attempt}; giving up`);
+      ctx.db.delete(runId);
+      cancelLaneItem(ctx, run.workId);
+      deliverStage(ctx, run.workflowId, run.event, { kind: "failed", error: `${label} stopped responding (${attempt} attempts)` });
+    }
+    return null;
+  },
+});
+
+function deliverStage(ctx: MutationCtx, workflowId: string, event: string, result: WorkResult): void {
+  try {
+    // False when the workflow is no longer running (a superseded review was canceled): nothing waits for it.
+    workflow.sendEvent(ctx, workflowId, event, result);
+  } catch (error) {
+    console.error(`prunae: ${event} of workflow ${workflowId} not delivered: ${describe(error)}`);
+  }
+}
 
 /** `onComplete` of a stage item (forwarded by `llm:completionSettled`): hands its result to the waiting workflow. */
 export const stageSettled = internalMutation({
   args: vOnCompleteArgs,
   handler: (ctx, { context, result }) => {
-    const { workflowId, event } = (context ?? {}) as { workflowId?: string; event?: string };
+    const { workflowId, event, runId, attempt } = (context ?? {}) as {
+      workflowId?: string; event?: string; runId?: Id<"stageRuns">; attempt?: number;
+    };
     if (typeof workflowId !== "string" || typeof event !== "string") return null;
-    try {
-      // False when the workflow is no longer running (a superseded review was canceled): nothing waits for it.
-      workflow.sendEvent(ctx, workflowId, event, result);
-    } catch (error) {
-      console.error(`prunae: ${event} of workflow ${workflowId} not delivered: ${describe(error)}`);
+    if (runId !== undefined) {
+      // An attempt that was replaced or given up on has nothing to say.
+      if (ctx.db.get(runId)?.attempt !== attempt) return null;
+      ctx.db.delete(runId);
     }
+    deliverStage(ctx, workflowId, event, result);
     return null;
   },
 });
 
 /** The workflow stopped waiting for a stage (its wait timed out): the queued or running item is cancelled. */
 export const cancelStage = internalMutation({
-  args: { workId: v.string() },
-  handler: (ctx, { workId }) => cancelLaneItem(ctx, workId),
+  args: { workId: v.string(), runId: v.optional(v.id("stageRuns")) },
+  handler: (ctx, { workId, runId }) => {
+    const run = runId ? ctx.db.get(runId) : null;
+    if (run) ctx.db.delete(run._id);
+    return cancelLaneItem(ctx, run?.workId ?? workId);
+  },
 });
 
 /**
@@ -2261,7 +2394,7 @@ async function runLaneStage<R>(
   try {
     result = await step.waitForEvent<WorkResult>(ticket.event, { timeoutMs: plan.timeBudgetMs + STAGE_WAIT_GRACE_MS, name: label });
   } catch (error) {
-    await step.runMutation(internal.reviewPipeline.cancelStage, { workId: ticket.workId }, { name: `cancel-${label}` });
+    await step.runMutation(internal.reviewPipeline.cancelStage, { workId: ticket.workId, ...(ticket.runId ? { runId: ticket.runId } : {}) }, { name: `cancel-${label}` });
     throw error;
   }
   if (result.kind === "success") return result.returnValue as R;
