@@ -1,4 +1,4 @@
-import { coordinatePrefixes } from "../src/llm/client.ts";
+import { AUTOMATIC_CACHE_MIN_CHARS, coordinatePrefixes, type LlmResult } from "../src/llm/client.ts";
 import { describe, expect, it } from "vitest";
 import {
   buildLlmHttpRequest,
@@ -681,9 +681,9 @@ describe("presets", () => {
     expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-eco")).toBe(0.27);
     expect(creditMultiplier("opendesign", "deepseek-v4.1-flash")).toBe(0.5);
     expect(creditMultiplier("opendesign", "some-other-model")).toBe(1);
-    // Dated snapshots bill like their base model.
+    // The 1214 snapshot has a multiplier of its own.
     expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-eco-1214")).toBe(0.27);
-    expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-1214")).toBe(0.5);
+    expect(creditMultiplier("opendesign", "deepseek-v4.1-flash-1214")).toBe(0.42);
   });
 
   it("builds Cloudflare URLs and gateway auth, and redacts secrets", () => {
@@ -1092,4 +1092,56 @@ it("releases matching Anthropic passes at the first event and isolates different
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(starts).toEqual(["same-A", "diff-C", "same-B"]);
   await Promise.all(pending);
+});
+
+describe("automatic prefix caches (DeepSeek)", () => {
+  const prefix = "m".repeat(AUTOMATIC_CACHE_MIN_CHARS);
+  const req = (tail: string, shared = prefix) =>
+    baseRequest({ model: "deepseek-v4.1-flash-eco", messages: [{ role: "user", content: shared + tail, cachePrefixChars: shared.length }] });
+
+  it("holds peers until the first call on a long shared prefix has ended, then lets later turns through", async () => {
+    const coordinate = coordinatePrefixes();
+    const started: string[] = [];
+    const ends: ((result: LlmResult) => void)[] = [];
+    const send: Parameters<typeof coordinate>[2] = (options, request) => {
+      started.push(request.messages[0]!.content.slice(-1));
+      options.onFirstEvent?.(); // a first event is not enough: the cache is written as the call ends
+      return new Promise((resolve) => ends.push(resolve));
+    };
+    const call = (tail: string) => coordinate({ endpoint: OPENDESIGN }, req(tail), send);
+    const first = call("A");
+    const peers = [call("B"), call("C")];
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(started).toEqual(["A"]);
+    ends[0]!({} as LlmResult);
+    await first;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["A", "B", "C"]);
+    const later = [call("D"), call("E")];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["A", "B", "C", "D", "E"]);
+    for (const end of ends) end({} as LlmResult);
+    await Promise.all([...peers, ...later]);
+  });
+
+  it("does not hold calls that share only a short prefix", async () => {
+    const coordinate = coordinatePrefixes();
+    let started = 0;
+    const send: Parameters<typeof coordinate>[2] = async () => {
+      started++;
+      return {} as LlmResult;
+    };
+    const pending = ["A", "B"].map((tail) => coordinate({ endpoint: OPENDESIGN }, req(tail, "short"), send));
+    expect(started).toBe(2);
+    await Promise.all(pending);
+  });
+});
+
+it("estimates the usage of a stream cut off by the deadline, which the provider still bills", async () => {
+  const chunk = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { reasoning_content: "r".repeat(400) } }] })}\n\n`;
+  const fetchStalled: FetchLike = async () =>
+    new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(chunk)) }), { headers: { "content-type": "text/event-stream" } });
+  const error = await streamLlm({ endpoint: OPENDESIGN, fetch: fetchStalled }, baseRequest({ deadlineMs: 30 })).catch((e: unknown) => e);
+  expect(error).toMatchObject({ category: "timeout", usage: { cachedInputTokens: 0, outputTokens: 100, reasoningTokens: 100 } });
+  expect((error as LlmError).usage!.inputTokens).toBeGreaterThan(0);
 });

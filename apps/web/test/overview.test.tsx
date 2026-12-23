@@ -102,7 +102,7 @@ describe("overview", () => {
 
     expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeTruthy();
     const kpis = screen.getByRole("region", { name: "Last 7 days" });
-    for (const label of ["Reviews · 7d", "Precision", "Median duration", "Allowance · 5h"]) {
+    for (const label of ["Reviews · 7d", "Precision", "Median duration", "Allowance · 7d"]) {
       expect(within(kpis).getByRole("heading", { name: label })).toBeTruthy();
     }
     const attention = screen.getByRole("region", { name: "Needs attention" });

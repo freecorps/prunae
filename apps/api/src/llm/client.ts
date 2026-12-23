@@ -30,6 +30,7 @@ import type {
   LlmToolDefinition,
   ReasoningLevel,
   ReasoningMode,
+  TokenUsage,
 } from "./types.ts";
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
@@ -273,10 +274,7 @@ function anthropicEffort(level: ReasoningLevel | undefined, levels: readonly Rea
   return resolveReasoningLevel(supported.length > 0 ? supported : ANTHROPIC_EFFORTS, "thinking", wanted) ?? "high";
 }
 
-/** Only the direct API accepts our explicit cache breakpoints. */
-function cachePrefix(endpoint: LlmEndpointConfig, request: LlmRequest): string | null {
-  if (endpoint.provider !== "anthropic" || effectiveProtocol(endpoint) !== "anthropic-messages" ||
-      resolveBaseUrl(endpoint) !== getPreset("anthropic").baseUrl || request.extraBody?.cache_control !== undefined) return null;
+function sharedPrefix(request: LlmRequest): string | null {
   for (const m of request.messages) {
     if (m.role === "user" && m.cachePrefixChars && m.cachePrefixChars > 0 && m.cachePrefixChars < m.content.length) {
       return m.content.slice(0, m.cachePrefixChars);
@@ -285,17 +283,43 @@ function cachePrefix(endpoint: LlmEndpointConfig, request: LlmRequest): string |
   return null;
 }
 
-/** Scoped to a part and endpoint. Release peers on the first stream event, failure or a bounded wait. */
+/** Only the direct API accepts our explicit cache breakpoints. */
+function cachePrefix(endpoint: LlmEndpointConfig, request: LlmRequest): string | null {
+  if (endpoint.provider !== "anthropic" || effectiveProtocol(endpoint) !== "anthropic-messages" ||
+      resolveBaseUrl(endpoint) !== getPreset("anthropic").baseUrl || request.extraBody?.cache_control !== undefined) return null;
+  return sharedPrefix(request);
+}
+
+/** Shorter shared prefixes are not worth holding a call back for (about 4 000 tokens). */
+export const AUTOMATIC_CACHE_MIN_CHARS = 16_000;
+/** Longest wait for the first call on a prefix, by when the provider's cache can serve it. */
+const PREFIX_WAIT_MS = { explicit: 3_000, automatic: 6_000 } as const;
+
+/**
+ * Calls with the same prefix (`cachePrefixChars`) that start together all miss the provider's prefix cache, so the
+ * first one goes ahead and its peers follow once the cache can serve them, the first call fails, or a bounded wait
+ * ends. Scoped to a part and endpoint.
+ *
+ * - `explicit` breakpoints (native Anthropic) are readable from the first stream event.
+ * - `automatic` prefix caches (`ModelProfile.automaticPrefixCache`, DeepSeek) are written as the call ends. Measured on
+ *   production parts: 22% of the prompt was served from cache for peers started together, 96% for those started after
+ *   the first call had ended.
+ */
 export function coordinatePrefixes() {
   const warming = new Map<string, Promise<void>>();
   return async (options: LlmClientOptions, request: LlmRequest, send: (o: LlmClientOptions, r: LlmRequest) => Promise<LlmResult>) => {
-    const prefix = cachePrefix(options.endpoint, request);
+    let prefix = cachePrefix(options.endpoint, request);
+    const kind = prefix ? "explicit" : "automatic";
+    if (!prefix && resolveModelProfile(options.endpoint, request.model).automaticPrefixCache) {
+      prefix = sharedPrefix(request);
+      if (prefix && prefix.length < AUTOMATIC_CACHE_MIN_CHARS) prefix = null;
+    }
     if (!prefix) return send(options, request);
     const key = request.model + "\n" + prefix;
     const ready = warming.get(key);
     if (ready) {
       const started = Date.now();
-      const limit = Math.min(3000, (request.deadlineMs ?? 15_000) / 5);
+      const limit = Math.min(PREFIX_WAIT_MS[kind], (request.deadlineMs ?? 15_000) / 5);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([ready, new Promise<void>(resolve => { timer = setTimeout(resolve, limit); })]);
@@ -309,9 +333,12 @@ export function coordinatePrefixes() {
     let release!: () => void;
     warming.set(key, new Promise<void>(resolve => { release = resolve; }));
     try {
-      return await send({ ...options, onFirstEvent: () => { release(); options.onFirstEvent?.(); } }, request);
-    } finally {
+      // The entry stays once the prefix is warm: later turns of these passes must not hold each other back again.
+      return await send(kind === "automatic" ? options : { ...options, onFirstEvent: () => { release(); options.onFirstEvent?.(); } }, request);
+    } catch (error) {
       warming.delete(key);
+      throw error;
+    } finally {
       release();
     }
   };
@@ -581,6 +608,17 @@ function toLlmError(error: unknown): LlmError {
   return new LlmError("transient", `LLM request failed: ${message}`, { cause: error });
 }
 
+/** Rough size of a token in the code and English a review sends and receives. */
+const CHARS_PER_TOKEN = 4;
+
+/** What a stream that never reached its usage report used, estimated from its text. Cache hits are unknown: none counted. */
+function partialUsage(body: Readonly<Record<string, unknown>>, streamed: { reasoning: number; answer: number }): TokenUsage {
+  const tokens = (chars: number) => Math.ceil(chars / CHARS_PER_TOKEN);
+  const prompt = [body.system, body.tools, body.messages].reduce<number>((n, part) => n + (part === undefined ? 0 : JSON.stringify(part).length), 0);
+  const reasoningTokens = tokens(streamed.reasoning);
+  return { inputTokens: tokens(prompt), cachedInputTokens: 0, outputTokens: reasoningTokens + tokens(streamed.answer), reasoningTokens };
+}
+
 /** Streams one completion. See `LlmRequest` for hedging, deadline and reasoning controls. */
 export async function streamLlm(options: LlmClientOptions, request: LlmRequest): Promise<LlmResult> {
   const now = options.now ?? (() => Date.now());
@@ -593,6 +631,12 @@ export async function streamLlm(options: LlmClientOptions, request: LlmRequest):
   const master = new AbortController();
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+  const streamed = { reasoning: 0, answer: 0 };
+  const onDelta = (delta: LlmStreamDelta) => {
+    if (delta.type === "reasoning") streamed.reasoning += delta.text.length;
+    else streamed.answer += delta.type === "text" ? delta.text.length : delta.argumentsDelta.length;
+    request.onDelta?.(delta);
+  };
   const detach: (() => void)[] = [];
 
   return new Promise<LlmResult>((resolve, reject) => {
@@ -620,8 +664,10 @@ export async function streamLlm(options: LlmClientOptions, request: LlmRequest):
 
     const fail = (error: unknown) => {
       finish(() => {
-        if (callerSignal?.aborted && !isLlmError(error)) reject(callerSignal.reason);
-        else reject(toLlmError(error));
+        if (callerSignal?.aborted && !isLlmError(error)) return reject(callerSignal.reason);
+        const typed = toLlmError(error);
+        if (winner !== -1) typed.usage ??= partialUsage(http.body, streamed);
+        reject(typed);
       });
       if (!master.signal.aborted) master.abort(new HedgeLostError("call failed"));
     };
@@ -672,7 +718,7 @@ export async function streamLlm(options: LlmClientOptions, request: LlmRequest):
           http,
           now,
           claim: () => claim(index),
-          onDelta: request.onDelta,
+          onDelta,
           idleTimeoutMs: request.idleTimeoutMs,
           firstEventTimeoutMs: request.firstEventTimeoutMs,
         },

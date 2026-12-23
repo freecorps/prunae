@@ -42,6 +42,8 @@ import {
   passMessage,
   buildSecurityPassUserMessage,
   buildSystemPassUserMessage,
+  LOOKUP_REFUSED,
+  SUBMIT_NOW_INSTRUCTION,
   lookupFollowUp,
   renderGatheredEvidence,
   type PartPromptInput,
@@ -395,22 +397,24 @@ async function runPass(
 
   // The last turn keeps the lookup tools and asks for `tool_choice: "required"`: tools sit at the head of the prompt,
   // and both a narrower list and a named tool_choice rewrite that head, which misses the provider's prefix cache for
-  // the whole conversation. Only if the model still asks for a lookup there is that turn sent again with
-  // submit_review alone.
+  // the whole conversation. A model that still asks for a lookup there (two passes in three did, on production reviews)
+  // is told in the same conversation that it was refused, which keeps the cache; only if it asks once more is the
+  // last turn sent again with submit_review alone.
   let submitOnly = settings.lookupRounds === 0;
+  let refused: LlmMessage[] | undefined;
   for (let round = 0; ; round++) {
     const canLookup = round < settings.lookupRounds;
     const deadlineMs = deps.budget.thinkingTurnMs();
     if (deadlineMs === null) return failed(round, "budget", `budget: no time for ${round === 0 ? "the pass" : `lookup round ${round + 1}`}`);
     // The last turn may only report; without thinking it is forced to, which DeepSeek-style models need.
     const spec: CallSpec = {
-      label: `${label}/turn${round + 1}${submitOnly && settings.lookupRounds > 0 ? "/submit" : ""}`,
+      label: `${label}/turn${round + 1}${settings.lookupRounds === 0 ? "" : submitOnly ? "/submit-only" : refused ? "/submit" : ""}`,
       stage: "review_part",
       model: deps.models.review,
       reasoningMode,
       ...(deps.reasoningEffort !== undefined ? { reasoningEffort: deps.reasoningEffort } : {}),
       maxOutputTokens: round === 0 ? DEFAULT_TURN1_MAX_OUTPUT_TOKENS : DEFAULT_TURN2_MAX_OUTPUT_TOKENS,
-      messages: [...messages],
+      messages: [...messages, ...(submitOnly ? [] : (refused ?? []))],
       tools: submitOnly ? [SUBMIT_HYPOTHESES_TOOL] : [...LOOKUP_TOOLS, SUBMIT_HYPOTHESES_TOOL],
       toolChoice: canLookup ? "auto" : !submitOnly ? "required" : reasoningMode === "none" ? { name: SUBMIT_REVIEW } : "auto",
       deadlineMs,
@@ -444,7 +448,14 @@ async function runPass(
     const requests = turn.toolCalls.filter((c) => c.name !== SUBMIT_REVIEW);
     const submittedBadly = turn.toolCalls.some((c) => c.name === SUBMIT_REVIEW);
     if (!canLookup && !submitOnly && requests.length > 0 && !submittedBadly) {
-      submitOnly = true;
+      if (refused) submitOnly = true;
+      else {
+        refused = [
+          assistantTurn(turn, requests),
+          ...requests.map((r): LlmMessage => ({ role: "tool", toolCallId: r.id, content: LOOKUP_REFUSED, isError: true })),
+          { role: "user", content: SUBMIT_NOW_INSTRUCTION },
+        ];
+      }
       round -= 1;
       continue;
     }

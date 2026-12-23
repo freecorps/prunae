@@ -10,6 +10,8 @@
  * waiting a few seconds never helps, so it fails at once and the caller may move to a fallback endpoint.
  */
 
+import type { TokenUsage } from "./types.ts";
+
 export type LlmErrorCategory =
   | "concurrency_limit"
   | "quota_exhausted"
@@ -33,6 +35,11 @@ export class LlmError extends Error {
   readonly status?: number;
   readonly retryAfterMs?: number;
   readonly code?: string;
+  /**
+   * Estimated usage of a call that failed after its stream had started: the provider bills those tokens but its usage
+   * report comes last, so it never arrived. Counted from the text sent and received; unset when nothing was streamed.
+   */
+  usage?: TokenUsage;
 
   constructor(category: LlmErrorCategory, message: string, options: LlmErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });

@@ -240,6 +240,13 @@ export function lookupFollowUp(roundsLeft: number): string {
 export const TURN_TWO_INSTRUCTION =
   "Lookup results are above. No further lookups are available. Call `submit_review` now with your hypotheses (an empty list if your checklist turned up nothing).";
 
+/** Result of a lookup asked for after the last round: it was not run. */
+export const LOOKUP_REFUSED = "Not run: this review's lookups are used up. Any further lookup is refused too.";
+
+/** Sent with the refused lookups. */
+export const SUBMIT_NOW_INSTRUCTION =
+  "Your lookups were not run and none will be. The only tool that still works is `submit_review`: call it now with the hypotheses you can support from what you have seen (an empty list if your checklist turned up nothing).";
+
 /** An earlier round's finding with the last replies of its thread (fix-regression pass input). */
 export interface PriorFindingThread {
   path: string;
