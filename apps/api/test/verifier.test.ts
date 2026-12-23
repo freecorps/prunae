@@ -83,6 +83,15 @@ const userOf = (request: LlmRequest | undefined) => String(request?.messages.fin
 
 // ---------------------------------------------------------------------------------------------------------------
 
+describe("verifier instructions", () => {
+  // Pilot PR #109: a real type error was refuted only because the description called it deliberate.
+  it("lets intent refute a design choice, never an admitted failure", () => {
+    expect(VERIFY_SYSTEM_PROMPT).toContain("a design choice the author plainly intends");
+    expect(VERIFY_SYSTEM_PROMPT).toContain("An admission that the code is broken does not");
+    expect(VERIFY_SYSTEM_PROMPT).toContain("Code the repository's build or type check covers is reached by that check");
+  });
+});
+
 describe("per-finding verifier loop", () => {
   it("investigates over several lookup rounds, then must submit, and records the evidence", async () => {
     const llm = scripted((meta) => {
