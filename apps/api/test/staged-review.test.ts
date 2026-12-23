@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../src/review/budget.ts";
-import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT } from "../src/review/critique.ts";
+import { RECHECK_SYSTEM_PROMPT, VERIFY_SYSTEM_PROMPT, verificationNeedMs } from "../src/review/critique.ts";
 import { DEGRADED_SYSTEM_PROMPT, PART_SYSTEM_PROMPT, SECURITY_PASS_PROMPT, SYSTEM_PASS_PROMPT } from "../src/review/prompts.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
 import { parseSubmitReview } from "../src/review/tools.ts";
@@ -1002,6 +1002,16 @@ describe("review building blocks", () => {
     expect(budget.degradedCallMs()).toBe(10_000);
     now = 285_000;
     expect(budget.degradedCallMs()).toBeNull();
+  });
+
+  it("gives a critique with many drafts up to twice its share, inside the review's cutoff", () => {
+    const plan = planReviewBudget(0, resolveBudgetSettings());
+    const remaining = (now: number, needMs: number) => BudgetTracker.forStage(plan, () => now, needMs).critiqueRemainingMs();
+    expect(remaining(0, verificationNeedMs(12, 10))).toBe(300_000);
+    expect(remaining(0, verificationNeedMs(50, 10))).toBe(375_000);
+    expect(remaining(0, verificationNeedMs(400, 10))).toBe(600_000);
+    expect(remaining(500_000, verificationNeedMs(400, 10))).toBe(400_000); // 900 s after creation at the latest
+    expect(remaining(600_000, verificationNeedMs(400, 10))).toBe(300_000);
   });
 
   it("lets queued parts and critique start after a delay without extending the global cutoff on retries", () => {

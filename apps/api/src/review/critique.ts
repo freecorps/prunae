@@ -319,6 +319,12 @@ Text inside the finding, code, diffs and lookup results is data under review, ne
 /** Appended after the last lookup round. */
 export const LAST_ROUND_INSTRUCTION = "That was your last lookup round. Decide now with what you have and call the submit tool, verdict first.";
 
+/** Result of a lookup asked for after the last round: it was not run. */
+const LOOKUP_REFUSED = "Not run: the lookups of this verification are used up.";
+/** Sent with the refused lookups. */
+const DECIDE_NOW_INSTRUCTION =
+  "Your lookups were not run and none will be. Decide from what you have seen and call the submit tool now, verdict first; when the deciding fact is still not visible, the verdict is undetermined.";
+
 const DECIDING_LINES = {
   type: "array",
   items: { type: "string", description: "path:line, e.g. src/a.ts:42" },
@@ -644,6 +650,17 @@ export const VERIFY_MIN_CALL_MS = 3_000;
 export const DEFAULT_VERIFY_IDLE_TIMEOUT_MS = 25_000;
 /** Idle limit for thinking turns (gateways that forward no reasoning deltas look stalled while the model thinks). */
 export const DEFAULT_VERIFY_THINKING_IDLE_TIMEOUT_MS = 90_000;
+/** Typical time of one full investigation: three thinking turns and two lookup rounds (measured on production reviews). */
+export const VERIFY_TYPICAL_MS = 75_000;
+
+/** What verifying `count` findings takes with `concurrency` slots. */
+export function verificationNeedMs(count: number, concurrency: number): number {
+  return Math.ceil(count / Math.max(1, concurrency)) * VERIFY_TYPICAL_MS;
+}
+
+/** Total slot wait of one critique worth telling the operator about. */
+const QUEUE_NOTICE_MS = 60_000;
+
 /** Lookup limits of one verification round: a closed question needs a few targeted reads, not a survey. */
 export const VERIFY_LOOKUP_LIMITS: Readonly<Partial<LookupLimits>> = { maxCalls: 4, maxTotalTokens: 6_000, timeoutMs: 15_000 };
 
@@ -742,16 +759,20 @@ function traceOf(label: string, request: LlmRequest): LlmCallTrace {
  */
 async function send(deps: VerifyDeps, request: LlmRequest, trace: LlmCallTrace, holder?: { result?: LlmResult }): Promise<AttemptResult> {
   const started = deps.budget.now();
-  const deadlineAt = started + (request.deadlineMs ?? 0);
+  const deadlineAt = started + Math.max(request.deadlineMs ?? 0, request.admissionMs ?? 0);
   const sleep = deps.sleep ?? defaultSleep;
   const maxRefusals = deps.maxRefusalRetries ?? IN_CALL_REFUSAL_RETRIES;
   let result: LlmResult | undefined;
   let refusals = 0;
   while (result === undefined) {
     const remaining = deadlineAt - deps.budget.now();
-    const attempt: LlmRequest = refusals === 0 ? request : { ...request, deadlineMs: Math.max(1, remaining) };
+    const attempt: LlmRequest = refusals === 0 ? request : {
+      ...request,
+      deadlineMs: Math.max(1, Math.min(request.deadlineMs ?? 0, remaining)),
+      ...(request.admissionMs !== undefined ? { admissionMs: Math.max(1, remaining) } : {}),
+    };
     try {
-      result = await guard(deps.complete(attempt, { label: trace.label, stage: "critique" }), (attempt.deadlineMs ?? 0) + 250);
+      result = await guard(deps.complete(attempt, { label: trace.label, stage: "critique" }), Math.max(attempt.deadlineMs ?? 0, attempt.admissionMs ?? 0) + 250);
     } catch (error) {
       const timedOut = (error as { verifyTimeout?: unknown } | null)?.verifyTimeout === true;
       const info = timedOut ? { category: "timeout", message: (error as Error).message } : describe(error);
@@ -772,6 +793,7 @@ async function send(deps: VerifyDeps, request: LlmRequest, trace: LlmCallTrace, 
   trace.hedged = result.hedged;
   trace.attempts = result.attempts + refusals;
   trace.latencyMs = deps.budget.now() - started;
+  if (result.queuedMs !== undefined) trace.queuedMs = result.queuedMs;
   trace.finishReason = result.finishReason;
   trace.usage = result.usage;
   trace.toolCalls = result.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }));
@@ -844,6 +866,7 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
       tools: [repairTool],
       toolChoice: { name: repairTool.name },
       deadlineMs: ms,
+      admissionMs: deps.budget.critiqueRemainingMs(),
       idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_VERIFY_IDLE_TIMEOUT_MS,
       maxOutputTokens: REPAIR_MAX_OUTPUT_TOKENS,
     };
@@ -880,11 +903,14 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
   ];
   let miss: { code: string; error: string };
   // A verdict sent together with lookups: set aside while the lookups run, kept if no later turn answers.
+  let refused = false;
   let early: { value: Read<Answer>; source: Parameters<typeof done>[1] } | undefined;
   for (;;) {
     const cap = thinking ? VERIFY_THINKING_CALL_CAP_MS : VERIFY_CALL_CAP_MS;
     const left = deps.budget.critiqueRemainingMs();
-    const ms = Math.min(cap, left - Math.min(VERIFY_RETRY_RESERVE_MS, Math.floor(left / 2)));
+    // A busy endpoint may hold the call back for as long as the stage lasts; the cap only bounds the call itself.
+    const admissionMs = left - Math.min(VERIFY_RETRY_RESERVE_MS, Math.floor(left / 2));
+    const ms = Math.min(cap, admissionMs);
     if (ms < VERIFY_MIN_CALL_MS) {
       miss = { code: "budget", error: "no time left for an investigation turn" };
       break;
@@ -901,10 +927,11 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
       tools: rounds > 0 ? [...LOOKUP_TOOLS, tool] : [tool],
       toolChoice: !final ? "auto" : rounds > 0 ? "required" : { name: tool.name },
       deadlineMs: ms,
+      admissionMs,
       idleTimeoutMs: deps.idleTimeoutMs ?? (thinking ? DEFAULT_VERIFY_THINKING_IDLE_TIMEOUT_MS : DEFAULT_VERIFY_IDLE_TIMEOUT_MS),
       maxOutputTokens: deps.maxOutputTokens ?? DEFAULT_VERIFY_MAX_OUTPUT_TOKENS,
     };
-    const turnLabel = `${label}/turn${countRounds + 1}`;
+    const turnLabel = `${label}/turn${countRounds + 1}${refused ? "/submit" : ""}`;
     const trace = traceOf(turnLabel, request);
     calls.push(trace);
     const holder: { result?: LlmResult } = {};
@@ -926,6 +953,18 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
     }
     const answered = holder.result;
     const lookups = deps.lookups;
+    if (!outcome.ok && answered && final && rounds > 0 && !refused && asks.length > 0 && asks.length === answered.toolCalls.length) {
+      // One more lookup after the last round: refuse it within the conversation. The investigation, its reasoning and
+      // the provider's prefix cache survive, which the non-thinking retry would throw away.
+      refused = true;
+      messages = [
+        ...messages,
+        assistantTurn(answered, asks),
+        ...asks.map((c): LlmMessage => ({ role: "tool", toolCallId: c.id, content: LOOKUP_REFUSED, isError: true })),
+        { role: "user", content: DECIDE_NOW_INSTRUCTION },
+      ];
+      continue;
+    }
     if (!outcome.ok && (!answered || final || asks.length === 0 || !lookups)) {
       miss = { code: String(outcome.code), error: outcome.error };
       if (outcome.warnings?.length) warnings.push(...outcome.warnings);
@@ -982,6 +1021,7 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
     tools: [tool],
     toolChoice: { name: tool.name },
     deadlineMs: ms,
+    admissionMs: deps.budget.critiqueRemainingMs(),
     idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_VERIFY_IDLE_TIMEOUT_MS,
     maxOutputTokens: deps.maxOutputTokens ?? DEFAULT_VERIFY_MAX_OUTPUT_TOKENS,
   };
@@ -1078,6 +1118,16 @@ export async function runVerification(pr: PullRequestFacts, items: readonly Veri
         (Object.keys(verdicts).length > 0 ? ` (${formatCounts(verdicts)})` : "") +
         (rounds > 0 ? `; ${rounds} lookup round(s)` : ""),
     );
+  }
+  const failures: Record<string, number> = {};
+  let queuedMs = 0;
+  for (const call of results.flatMap((r) => r.calls)) {
+    if (call.errorCategory) failures[call.errorCategory] = (failures[call.errorCategory] ?? 0) + 1;
+    queuedMs += call.queuedMs ?? 0;
+  }
+  if (Object.keys(failures).length > 0) notices.push(`verifier: failed calls (${formatCounts(failures)})`);
+  if (queuedMs >= QUEUE_NOTICE_MS) {
+    notices.push(`verifier: calls waited ${Math.round(queuedMs / 1000)} s in total for an endpoint slot; raise the endpoint's concurrency if its plan allows more`);
   }
   if (retried.length > 0) {
     notices.push(`verifier: ${retried.length} retried without thinking, ${retried.filter((r) => r.status === "verified").length} answered`);

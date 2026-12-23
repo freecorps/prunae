@@ -1,3 +1,4 @@
+import { governedStream } from "../ember/llm.ts";
 import { laneCapacity } from "../ember/endpoints.ts";
 import { SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -300,6 +301,33 @@ describe("llmPool priority lanes", () => {
     expect(await take(true)).toBeNull();
     await run("llm:releaseLease", { id: first }, shard);
     expect(await take(false)).toBeTruthy();
+  });
+
+  describe("waiting for an endpoint slot", () => {
+    /** Runs one call against an endpoint whose slots free up after `busyMs`; the provider answers after `answerMs`. */
+    const attempt = (limits: { deadlineMs: number; admissionMs?: number }, busyMs: number, answerMs = 0) => {
+      const started = Date.now();
+      const ctx = { runMutation: async (_fn: unknown, args: Record<string, unknown>) => ("ttl" in args ? (Date.now() - started >= busyMs ? "lease" : null) : null) };
+      const fetch = async () => {
+        await new Promise((resolve) => setTimeout(resolve, answerMs));
+        return sseCompletion("ok");
+      };
+      return governedStream(ctx as never, "endpoint" as never, { endpoint: { provider: "opendesign", baseUrl: LLM_HOST }, fetch }, {
+        model: "m", messages: [{ role: "user", content: "hi" }], reasoningMode: "none", ...limits,
+      });
+    };
+
+    it("counts against the deadline of a call without an admission time", async () => {
+      await expect(attempt({ deadlineMs: 80 }, 400)).rejects.toMatchObject({ category: "timeout", message: expect.stringContaining("capacity wait") });
+    });
+
+    it("leaves the deadline whole when the call has its own admission time", async () => {
+      const result = await attempt({ deadlineMs: 200, admissionMs: 5_000 }, 300);
+      expect(result.text).toBe("ok");
+      expect(result.queuedMs).toBeGreaterThanOrEqual(300);
+      await expect(attempt({ deadlineMs: 50, admissionMs: 5_000 }, 0, 400)).rejects.toMatchObject({ message: expect.stringContaining("exceeded its 50ms") });
+      await expect(attempt({ deadlineMs: 50, admissionMs: 120 }, 1_000)).rejects.toMatchObject({ message: expect.stringContaining("capacity wait") });
+    });
   });
 
   it("coalesces concurrent refusals and ignores isolated slow streams", async () => {

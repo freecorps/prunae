@@ -58,6 +58,11 @@ export interface LlmRequest {
   firstEventTimeoutMs?: number;
   /** Hard wall-clock deadline for the whole call, hedge included. */
   deadlineMs?: number;
+  /**
+   * Time left for waiting for an endpoint slot and running, together. With it, a full endpoint delays the call without
+   * eating into `deadlineMs`, which then bounds the run alone. Read by the slot governor (`governedStream`), not here.
+   */
+  admissionMs?: number;
   /** Caller cancellation; aborting rejects with the signal's reason. */
   signal?: AbortSignal;
   /** Incremental output from the winning stream. */
@@ -74,6 +79,8 @@ export interface LlmResult extends LlmCompletion {
   /** Number of HTTP requests made (1, or 2 when hedged). */
   attempts: number;
   latencyMs: number;
+  /** Time spent waiting for an endpoint slot before the call started (not in `latencyMs`). */
+  queuedMs?: number;
   /** Time from the call starting to the winning stream's first SSE event. */
   firstEventMs: number;
   provider: LlmEndpointConfig["provider"];
