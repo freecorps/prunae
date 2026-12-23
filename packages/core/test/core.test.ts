@@ -2,6 +2,36 @@ import { describe, expect, it } from "vitest";
 import { estimateUsage, parseUnifiedDiff } from "../src/index.ts";
 
 describe("parseUnifiedDiff", () => {
+  it("keeps header-like edits inside the hunk and advances both coordinates", () => {
+    const [file] = parseUnifiedDiff([
+      "diff --git a/script.sql b/script.sql",
+      "--- a/script.sql",
+      "+++ b/script.sql",
+      "@@ -5,2 +7,2 @@",
+      "--- obsolete",
+      "+++ new",
+      " SELECT 1;",
+    ].join("\n"));
+    expect(file).toMatchObject({ oldPath: "script.sql", newPath: "script.sql", additions: 1, deletions: 1 });
+    expect(file?.hunks[0]?.lines).toEqual([
+      { kind: "del", content: "-- obsolete", oldLine: 5, newLine: null },
+      { kind: "add", content: "++ new", oldLine: null, newLine: 7 },
+      { kind: "context", content: "SELECT 1;", oldLine: 6, newLine: 8 },
+    ]);
+  });
+
+  it("decodes quoted paths even for binary files and pure renames", () => {
+    const files = parseUnifiedDiff([
+      'diff --git "a/ol\\303\\241.png" "b/ol\\303\\241.png"',
+      "GIT binary patch",
+      'diff --git a/old.ts "b/a/new\\tfile.ts"',
+      "rename from old.ts",
+      'rename to "a/new\\tfile.ts"',
+    ].join("\n"));
+    expect(files[0]).toMatchObject({ oldPath: "olá.png", newPath: "olá.png", isBinary: true });
+    expect(files[1]).toMatchObject({ oldPath: "old.ts", newPath: "a/new\tfile.ts", status: "renamed" });
+  });
+
   it("parses modified and added files with accurate line numbers", () => {
     const sample = [
       "diff --git a/src/auth.ts b/src/auth.ts",

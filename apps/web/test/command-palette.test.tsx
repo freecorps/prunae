@@ -15,9 +15,10 @@ describe("⌘K command palette", () => {
     expect(within(dialog).getByPlaceholderText("Type a command or search…")).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole("option", { name: /Costs & Models/ }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Costs & Models" })).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(window.location.hash).toBe("#/costs");
+    // The first visit loads the Costs & Models chunk on demand.
+    expect(await screen.findByRole("heading", { level: 1, name: "Costs & Models" }, { timeout: 5_000 })).toBeTruthy();
   });
 
   it("opens with Ctrl+K and from the sidebar search button, and filters commands", async () => {

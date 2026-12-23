@@ -2,9 +2,27 @@ import type { DiffFile, DiffHunk, DiffLine } from "./types.ts";
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
+const GIT_ESCAPES: Record<string, string> = {
+  a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r", '"': '"', "\\": "\\",
+};
+
+function gitPath(raw: string): string {
+  if (!raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  // Git quotes non-ASCII bytes in octal. Decode each run together as UTF-8.
+  return raw.slice(1, -1).replace(/(?:\\[0-3][0-7]{2})+|\\[abtnvfr"\\]/g, escape => {
+    if (escape.length === 2) return GIT_ESCAPES[escape[1]!]!;
+    const bytes = escape.replace(/\\([0-3][0-7]{2})/g, (_, octal: string) =>
+      "%" + parseInt(octal, 8).toString(16).padStart(2, "0"));
+    try {
+      return decodeURIComponent(bytes);
+    } catch {
+      return escape; // Preserve non-UTF-8 filenames without aborting the review.
+    }
+  });
+}
+
 function stripPrefix(raw: string): string {
-  if (raw === "/dev/null") return raw;
-  return raw.replace(/^[ab]\//, "");
+  return gitPath(raw).replace(/^[ab]\//, "");
 }
 
 /**
@@ -22,9 +40,9 @@ export function parseUnifiedDiff(diffText: string): DiffFile[] {
 
   for (const line of rawLines) {
     if (line.startsWith("diff --git ")) {
-      const match = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
-      const oldPath = match?.[1] ?? "";
-      const newPath = match?.[2] ?? "";
+      const match = /^diff --git ("a\/(?:[^"\\]|\\.)*"|a\/.+) ("b\/(?:[^"\\]|\\.)*"|b\/.+)$/.exec(line);
+      const oldPath = stripPrefix(match?.[1] ?? "");
+      const newPath = stripPrefix(match?.[2] ?? "");
       currentFile = {
         oldPath,
         newPath,
@@ -51,26 +69,27 @@ export function parseUnifiedDiff(diffText: string): DiffFile[] {
     }
     if (line.startsWith("rename from ")) {
       currentFile.status = "renamed";
-      currentFile.oldPath = line.slice("rename from ".length);
+      currentFile.oldPath = gitPath(line.slice("rename from ".length));
       continue;
     }
     if (line.startsWith("rename to ")) {
       currentFile.status = "renamed";
-      currentFile.newPath = line.slice("rename to ".length);
+      currentFile.newPath = gitPath(line.slice("rename to ".length));
       continue;
     }
     if (line.startsWith("Binary files ") || line === "GIT binary patch") {
       currentFile.isBinary = true;
       continue;
     }
-    if (line.startsWith("--- ")) {
-      const p = stripPrefix(line.slice(4));
+    // Git appends a tab to space-containing paths. Inside a hunk these markers are edits.
+    if (!currentHunk && line.startsWith("--- ")) {
+      const p = stripPrefix(line.slice(4).replace(/\t$/, ""));
       if (p === "/dev/null") currentFile.status = "added";
       else currentFile.oldPath = p;
       continue;
     }
-    if (line.startsWith("+++ ")) {
-      const p = stripPrefix(line.slice(4));
+    if (!currentHunk && line.startsWith("+++ ")) {
+      const p = stripPrefix(line.slice(4).replace(/\t$/, ""));
       if (p === "/dev/null") currentFile.status = "deleted";
       else currentFile.newPath = p;
       continue;
