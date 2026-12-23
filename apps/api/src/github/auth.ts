@@ -41,6 +41,7 @@ export interface InstallationToken {
 }
 
 export class GitHubAuthError extends Error {
+  /** HTTP status; `0` for network errors, `undefined` when there is no status to report. */
   readonly status: number | undefined;
 
   constructor(message: string, status?: number) {
@@ -297,7 +298,7 @@ export async function exchangeInstallationToken(
       headers: githubHeaders(options.appJwt),
     });
   } catch {
-    throw new GitHubAuthError(`Network error requesting a token for GitHub installation ${id}`);
+    throw new GitHubAuthError(`Network error requesting a token for GitHub installation ${id}`, 0);
   }
 
   if (!response.ok) {

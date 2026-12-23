@@ -9,6 +9,7 @@ import { enqueueLaneAction } from "./llm";
 import { intentDiff, verifyIntent } from "../src/review/intent.ts";
 import { orgKeyOfShard, partInputKey, prepareTraceKey } from "../src/review/trace.ts";
 import { bucketOf, githubForRepo } from "./githubAccess";
+import { isTransientGitHubError } from "../src/github/client.ts";
 import { decision, issueSnapshot } from "../src/github/intent.ts";
 import { redactText } from "../src/review/trace.ts";
 
@@ -41,7 +42,7 @@ export function queueIntent(ctx: Pick<MutationCtx, "db" | "scheduler">, review: 
 }
 
 export const refresh = internalMutation({
-  args: { githubRepoId: v.number(), number: v.number(), issue: v.boolean() },
+  args: { githubRepoId: v.number(), number: v.number(), issue: v.boolean(), removed: v.optional(v.boolean()) },
   handler: (ctx, args) => {
     const repo = ctx.db.query("repositories").withIndex("by_github_repo_id", q => q.eq("githubRepoId", args.githubRepoId)).first();
     if (!repo?.enabled) return;
@@ -53,6 +54,8 @@ export const refresh = internalMutation({
     const links = ctx.db.query("intentLinks").withIndex("by_issue", q => q.eq("repoId", repo._id).eq("issueNumber", args.number))
       .order("desc").take(50);
     for (const link of links) {
+      // A deleted or transferred issue must not survive as kept evidence.
+      if (args.removed) ctx.db.delete(link._id);
       const review = ctx.db.get(link.reviewId);
       if (review) queueIntent(ctx, review);
     }
@@ -74,8 +77,8 @@ export const context = internalQuery({
 });
 
 export const save = internalMutation({
-  args: { ...key, issues: v.array(issueSnapshot), unavailable: v.boolean() },
-  handler: (ctx, { reviewId, revision, issues, unavailable }) => {
+  args: { ...key, issues: v.array(issueSnapshot), unavailable: v.boolean(), keep: v.optional(v.boolean()) },
+  handler: (ctx, { reviewId, revision, issues, unavailable, keep }) => {
     const review = ctx.db.get(reviewId);
     if (!review || review.intentRevision !== revision || review.intentStatus !== "pending") return;
     // Superseded or disabled while collecting: nothing will run again for this review, so settle it.
@@ -84,6 +87,12 @@ export const save = internalMutation({
       return;
     }
     const old = ctx.db.query("intentLinks").withIndex("by_pr", q => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber)).collect();
+    // Only this review's own snapshots: an older round's evidence belongs to another head.
+    const kept = unavailable && keep ? old.filter(row => row.reviewId === reviewId && row.snapshot) : [];
+    if (kept.length) {
+      ctx.db.patch(reviewId, { intentStatus: kept.some(row => row.snapshot?.items.length) ? "ready" : "ignored" });
+      return;
+    }
     const repo = ctx.db.get(review.repoId);
     // Issue revisions are scoped to a review (and thus its head). Replayed edits need no model call.
     if (!unavailable && issues.length && old.length === issues.length && issues.every(issue =>
@@ -124,21 +133,24 @@ export const collect = internalAction({
     }
     if (data.review.intentStatus !== "pending") return;
     const { repo, review } = data;
+    let keep = false;
     try {
       const route = await ctx.onShard("global:main").runQuery(internal.installations.resolveRepository, { fullName: repo.fullName });
       const github = route && !route.suspended ? await githubForRepo(ctx, repo) : null;
       const linked = await github?.linkedIssues?.(repo.owner, repo.name, review.prNumber, review.headSha);
-      if (linked) {
+      if (linked === "closed") keep = true;
+      else if (linked) {
         const issues = linked.map(({ number, version, body }) => ({
           number, version, items: acceptanceCriteria(redactText(body)),
         }));
         await ctx.runMutation(internal.intent.save, { ...args, issues, unavailable: false });
         return;
       }
-    } catch {
-      // GitHub errors may contain private issue data.
+    } catch (error) {
+      // GitHub errors may contain private issue data, so only their class is used.
+      keep = isTransientGitHubError(error);
     }
-    await ctx.runMutation(internal.intent.save, { ...args, issues: [], unavailable: true });
+    await ctx.runMutation(internal.intent.save, { ...args, issues: [], unavailable: true, keep });
   },
 });
 

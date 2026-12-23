@@ -1200,3 +1200,106 @@ it("settles intent collection for reviews that are superseded or disabled meanwh
   await run("intent:collect", { reviewId: queued, revision: 2 }, org.shard);
   expect(await status(queued)()).toBe("ignored");
 });
+
+/** An org whose GitHub answers `linkedIssues` through the real client; the first collection stores a `met` decision. */
+async function intentEvidenceOrg(login: string, installationId: number, githubRepoId: number) {
+  const headSha = "f".repeat(40);
+  const org = await setupOrg({ login, installationId, githubRepoId, repo: "svc", files: {}, heads: { 7: headSha },
+    llm: () => toolCall("submit_intent", { results: [
+      { id: "12:1", verdict: "met", path: "auth.ts", line: 1, quote: "revokeSessions()", reason: "Direct call" },
+    ] }) });
+  const remote = { status: 200, state: "OPEN", head: headSha, body: "- [ ] Revoke sessions" };
+  org.runtime({ github: () => {
+    const client = new GitHubClient({ auth: { token: "test" }, sleep: async () => undefined, fetch: async (input, init) => {
+      const path = new URL(input).pathname;
+      if (path === "/graphql") {
+        if (remote.status !== 200) return json({ message: "failed" }, remote.status);
+        return json({ data: { repository: { pullRequest: { state: remote.state, headRefOid: remote.head,
+          closingIssuesReferences: { nodes: [{ number: 12, repository: { nameWithOwner: org.fullName } }] } } } } });
+      }
+      if (path.endsWith("/issues/12")) return json({ number: 12, updated_at: "v1", body: remote.body,
+        repository_url: "https://api.github.com/repos/" + org.fullName });
+      return org.github.fetch(input, init);
+    } });
+    client.getPullRequestDiff = async () => "diff --git a/auth.ts b/auth.ts\n--- a/auth.ts\n+++ b/auth.ts\n@@ -0,0 +1 @@\n+revokeSessions()";
+    return client;
+  } });
+  await ok("mutation", "profiles:setOrgDefaults", { values: { "intent.enabled": true } }, org.shard);
+  const seed = async () => {
+    const reviewId = await seedReview(org, { prNumber: 7, headSha });
+    const read = () => ok("query", "reviews:get", { reviewId }, org.shard);
+    let revision = 1;
+    return {
+      reviewId,
+      settled: () => waitFor(read, r => r.review.intentRevision === revision && r.review.intentStatus !== "pending"),
+      met: () => waitFor(read, r => r.intent?.[0]?.status === "met"),
+      /** Delivers a webhook and returns the review once its collection settled. */
+      async after(event: "issues" | "pull_request", action: string) {
+        revision++;
+        await deliver(event, { action, repository: repoPayload(githubRepoId, org.fullName), installation: { id: installationId },
+          ...(event === "issues" ? { issue: { number: 12 } } : { pull_request: { number: 7 } }) });
+        return this.settled();
+      },
+    };
+  };
+  return { org, remote, seed };
+}
+
+it("keeps intent evidence when the issue or PR is edited after merge, until the issue is deleted", async () => {
+  const { org, remote, seed } = await intentEvidenceOrg("IntentMerged", 9751, 9752);
+  const review = await seed();
+  await review.met();
+  remote.state = "MERGED";
+  remote.body = "- [x] Revoke sessions";
+  for (const event of ["issues", "pull_request"] as const) {
+    const kept = await review.after(event, "edited");
+    expect(kept.review.intentStatus).toBe("ready");
+    expect(kept.intent).toMatchObject([{ id: "12:1", text: "Revoke sessions", status: "met", path: "auth.ts" }]);
+  }
+  expect(org.llm.calls).toHaveLength(1);
+
+  // A newer round has no evidence of its own; the older round's must not be promoted.
+  const newer = await seed();
+  const fresh = await newer.settled();
+  expect(fresh.review.intentStatus).toBe("unavailable");
+  expect(fresh.intent).toBeUndefined();
+
+  remote.state = "OPEN";
+  await newer.after("issues", "edited");
+  await newer.met();
+  remote.state = "MERGED";
+  const deleted = await newer.after("issues", "deleted");
+  expect(deleted.review.intentStatus).toBe("unavailable");
+  // A later edit has no stored text to bring back.
+  const later = await newer.after("pull_request", "edited");
+  expect(later.review.intentStatus).toBe("unavailable");
+  expect(later.intent).toBeUndefined();
+});
+
+it("keeps intent evidence through a transient GitHub failure and removes it on lost access or a moved head", async () => {
+  const { org, remote, seed } = await intentEvidenceOrg("IntentTransient", 9753, 9754);
+  const review = await seed();
+  await review.met();
+  for (const status of [502, 429]) {
+    remote.status = status;
+    const kept = await review.after("issues", "edited");
+    expect(kept.review.intentStatus).toBe("ready");
+    expect(kept.intent).toMatchObject([{ id: "12:1", status: "met" }]);
+  }
+  expect(org.llm.calls).toHaveLength(1);
+
+  remote.status = 403;
+  expect((await review.after("issues", "edited")).review.intentStatus).toBe("unavailable");
+  // The snapshot itself is gone: a transient failure now has nothing to restore.
+  remote.status = 502;
+  const lost = await review.after("issues", "edited");
+  expect(lost.review.intentStatus).toBe("unavailable");
+  expect(lost.intent).toBeUndefined();
+
+  remote.status = 200;
+  await review.after("issues", "edited");
+  await review.met();
+  remote.state = "MERGED";
+  remote.head = "a".repeat(40);
+  expect((await review.after("issues", "edited")).review.intentStatus).toBe("unavailable");
+});
