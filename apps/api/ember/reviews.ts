@@ -1,5 +1,6 @@
 import { countFindings } from "../src/overview/pulse.ts";
 import { refreshPulse } from "./overview";
+import { withLiveUsage } from "./rollups";
 import { v } from "@freecorps/ember-server";
 import { WorkflowManager } from "@freecorps/ember-workflows";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -26,6 +27,7 @@ export const ACTIVE_REVIEW_STATUSES: readonly ReviewStatus[] = [
 
 const TERMINAL_REVIEW_STATUSES: readonly ReviewStatus[] = ["completed", "failed", "canceled"];
 
+/** Like `listRecent`, carries a review's usage once it has ended; `get` has the running totals. */
 export const listByRepo = query({
   shard: { org: fromAuth("org") },
   args: { repoId: v.id("repositories") },
@@ -137,7 +139,7 @@ export const get = query({
       .query("findings")
       .withIndex("by_review", (q) => q.eq("reviewId", reviewId))
       .collect();
-    return { review, parts, findings };
+    return { review: withLiveUsage(ctx, review), parts, findings };
   },
 });
 

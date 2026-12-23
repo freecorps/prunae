@@ -5,8 +5,9 @@
 import { v } from "@freecorps/ember-server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalQuery, type QueryCtx } from "./_generated/server";
+import { withLiveUsage } from "./rollups";
 import { ruleStatus } from "./rules";
-import { summarizeEndpoint } from "./usage";
+import { summarizeEndpoints } from "./usage";
 
 const SEVERITY_RANK: Readonly<Record<Doc<"findings">["severity"], number>> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
 
@@ -73,7 +74,7 @@ export const listReviews = internalQuery({
         .collect()
         .sort((a, b) => b.startedAt - a.startedAt)
         .slice(0, take);
-      return { reviews: reviews.map((r) => reviewSummary(r, repo.fullName)) };
+      return { reviews: reviews.map((r) => reviewSummary(withLiveUsage(ctx, r), repo.fullName)) };
     }
     const names = new Map<Id<"repositories">, string>();
     const reviews = ctx.db.query("reviews").withIndex("by_started").order("desc").take(take);
@@ -84,7 +85,7 @@ export const listReviews = internalQuery({
           name = ctx.db.get(r.repoId)?.fullName ?? "";
           names.set(r.repoId, name);
         }
-        return reviewSummary(r, name);
+        return reviewSummary(withLiveUsage(ctx, r), name);
       }),
     };
   },
@@ -114,7 +115,7 @@ export const getReview = internalQuery({
       .withIndex("by_review", (q) => q.eq("reviewId", review._id))
       .collect()
       .map((c) => ({ status: c.status, decision: c.decision ?? null, reasons: c.reasons, advisories: c.advisories.length, checks: c.checks }));
-    return { review: reviewSummary(review, repo?.fullName ?? ""), parts, findings, checks };
+    return { review: reviewSummary(withLiveUsage(ctx, review), repo?.fullName ?? ""), parts, findings, checks };
   },
 });
 
@@ -184,8 +185,7 @@ export const usageSummary = internalQuery({
     const endpoints = ctx.db.query("llmEndpoints").collect();
     return {
       now: new Date(ctx.now).toISOString(),
-      endpoints: endpoints.map((endpoint) => {
-        const s = summarizeEndpoint(ctx, endpoint, ctx.now);
+      endpoints: summarizeEndpoints(ctx, endpoints, ctx.now).map((s, i) => {
         const window = (w: typeof s.fiveHour) => ({
           start: new Date(w.start).toISOString(),
           end: new Date(w.end).toISOString(),
@@ -201,7 +201,7 @@ export const usageSummary = internalQuery({
           name: s.name,
           provider: s.provider,
           ...(s.planId !== undefined ? { planId: s.planId } : {}),
-          enabled: endpoint.enabled,
+          enabled: endpoints[i]!.enabled,
           maxConcurrency: s.maxConcurrency,
           fiveHour: window(s.fiveHour),
           sevenDay: window(s.sevenDay),

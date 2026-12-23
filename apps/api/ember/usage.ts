@@ -1,14 +1,17 @@
 /**
  * Usage ledger (`usageLedger`, per-org shard): one row per completed LLM call, plus the reactive meters built on it.
  *
- * - `record` inserts a row and (by default) rolls its tokens and cost up onto the matching `reviews` row.
+ * - `record` inserts a row (which moves the hourly rollup, `rollups.ts`) and by default adds its tokens and cost to the
+ *   review it belongs to.
  * - `summaryByEndpoint` reports a rolling 5-hour window and a 7-day window per endpoint. The 7-day window is aligned
  *   to the endpoint's `planStartedAt` (the plan's weekly allowance cycle) when set, otherwise it is a rolling 7 days.
+ *   Whole hours come from the rollup; ledger rows are read only for the hours a window cuts.
  * - `byReview` breaks one review's spend down by pipeline stage.
  */
 import { v } from "@freecorps/ember-server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalMutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { addReviewUsage, ensureBackfill, HOUR_MS, hourOf, ledgerReady } from "./rollups";
 
 export const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -71,8 +74,9 @@ export function emptyTotals(): UsageTotals {
   };
 }
 
-export function addToTotals(totals: UsageTotals, row: Doc<"usageLedger">): UsageTotals {
-  totals.calls += 1;
+/** Adds one ledger row, or the sums of an hour's `calls`. */
+export function addToTotals(totals: UsageTotals, row: Omit<UsageTotals, "calls">, calls = 1): UsageTotals {
+  totals.calls += calls;
   totals.inputTokens += row.inputTokens;
   totals.cachedInputTokens += row.cachedInputTokens;
   totals.outputTokens += row.outputTokens;
@@ -82,8 +86,12 @@ export function addToTotals(totals: UsageTotals, row: Doc<"usageLedger">): Usage
   return totals;
 }
 
-/** Inserts a ledger row and optionally rolls it up onto its review. Shared by `record` and other mutations. */
+/**
+ * Inserts a ledger row and optionally adds it to its review. Shared by `record` and other mutations, and the only place
+ * that inserts one: a row without `hour` is missing from the hourly rollup until a backfill stamps it.
+ */
 export function recordUsage(ctx: MutationCtx, input: UsageRecordInput): Id<"usageLedger"> {
+  const createdAt = input.createdAt ?? ctx.now;
   const row = {
     ...(input.endpointId !== undefined ? { endpointId: input.endpointId } : {}),
     ...(input.reviewId !== undefined ? { reviewId: input.reviewId } : {}),
@@ -96,22 +104,21 @@ export function recordUsage(ctx: MutationCtx, input: UsageRecordInput): Id<"usag
     estimatedUsd: nonNegative(input.estimatedUsd),
     estimatedPlanCredits: nonNegative(input.estimatedPlanCredits),
     durationMs: nonNegative(input.durationMs),
-    createdAt: input.createdAt ?? ctx.now,
+    createdAt,
+    hour: hourOf(createdAt),
   };
   const id = ctx.db.insert("usageLedger", row);
 
+  ensureBackfill(ctx);
   if (input.reviewId !== undefined && input.rollupReview !== false) {
-    const review = ctx.db.get(input.reviewId);
-    if (review) {
-      ctx.db.patch(review._id, {
-        totalInputTokens: review.totalInputTokens + row.inputTokens,
-        totalCachedTokens: review.totalCachedTokens + row.cachedInputTokens,
-        totalOutputTokens: review.totalOutputTokens + row.outputTokens,
-        totalReasoningTokens: review.totalReasoningTokens + row.reasoningTokens,
-        estimatedUsd: review.estimatedUsd + row.estimatedUsd,
-        estimatedPlanCredits: review.estimatedPlanCredits + row.estimatedPlanCredits,
-      });
-    }
+    addReviewUsage(ctx, input.reviewId, {
+      totalInputTokens: row.inputTokens,
+      totalCachedTokens: row.cachedInputTokens,
+      totalOutputTokens: row.outputTokens,
+      totalReasoningTokens: row.reasoningTokens,
+      estimatedUsd: row.estimatedUsd,
+      estimatedPlanCredits: row.estimatedPlanCredits,
+    });
   }
   return id;
 }
@@ -148,12 +155,12 @@ export function fiveHourWindow(now: number): UsageWindow {
   return { start: now - FIVE_HOURS_MS, end: now };
 }
 
-function endpointRowsSince(ctx: QueryCtx, endpointId: Id<"llmEndpoints">, since: number, until: number) {
-  return ctx.db
-    .query("usageLedger")
-    .withIndex("by_endpoint_time", (q) => q.eq("endpointId", endpointId).gte("createdAt", since).lte("createdAt", until))
-    .collect();
-}
+/** Ledger rows one query may read for the hours its windows cut. A busier hour than what is left counts whole. */
+const EDGE_ROWS = 8_000;
+/** Ledger rows one query may read, newest first, while the rollup is not ready. */
+const SCAN_ROWS = 8_000;
+/** The same for `hourlySpend`, whose caller also reads reviews. */
+const SPEND_SCAN_ROWS = 4_000;
 
 export interface EndpointUsageSummary {
   endpointId: Id<"llmEndpoints">;
@@ -165,30 +172,119 @@ export interface EndpointUsageSummary {
   now: number;
   fiveHour: UsageWindow & UsageTotals;
   sevenDay: UsageWindow & UsageTotals & { aligned: boolean };
+  /** Older calls are missing: the rollup is still being built and the raw scan hit its bound. */
+  partial?: true;
 }
 
-export function summarizeEndpoint(ctx: QueryCtx, endpoint: Doc<"llmEndpoints">, now: number): EndpointUsageSummary {
-  const five = fiveHourWindow(now);
-  const seven = sevenDayWindow(now, endpoint.planStartedAt);
-  // Only calls that already happened count, even in an aligned window that ends in the future.
-  const rows = endpointRowsSince(ctx, endpoint._id, Math.min(five.start, seven.start), now);
-  const fiveTotals = emptyTotals();
-  const sevenTotals = emptyTotals();
-  for (const row of rows) {
-    if (row.createdAt >= five.start) addToTotals(fiveTotals, row);
-    if (row.createdAt >= seven.start && row.createdAt < seven.end) addToTotals(sevenTotals, row);
-  }
-  return {
-    endpointId: endpoint._id,
-    name: endpoint.name,
-    provider: endpoint.provider,
-    ...(endpoint.planId !== undefined ? { planId: endpoint.planId } : {}),
-    ...(endpoint.planStartedAt !== undefined ? { planStartedAt: endpoint.planStartedAt } : {}),
-    maxConcurrency: endpoint.maxConcurrency,
-    now,
-    fiveHour: { ...five, ...fiveTotals },
-    sevenDay: { ...seven, ...sevenTotals },
+/** Both windows of each endpoint. Only calls that already happened count, even in an aligned window that ends later. */
+export function summarizeEndpoints(ctx: QueryCtx, endpoints: readonly Doc<"llmEndpoints">[], now: number): EndpointUsageSummary[] {
+  const totals = ledgerReady(ctx) ? rollupTotals(ctx, now) : scanTotals(ctx, now, Math.floor(SCAN_ROWS / Math.max(1, endpoints.length)));
+  return endpoints.map((endpoint) => {
+    const five = fiveHourWindow(now);
+    const seven = sevenDayWindow(now, endpoint.planStartedAt);
+    const [fiveTotals, sevenTotals, partial] = totals(endpoint._id, five.start, seven.start);
+    return {
+      endpointId: endpoint._id,
+      name: endpoint.name,
+      provider: endpoint.provider,
+      ...(endpoint.planId !== undefined ? { planId: endpoint.planId } : {}),
+      ...(endpoint.planStartedAt !== undefined ? { planStartedAt: endpoint.planStartedAt } : {}),
+      maxConcurrency: endpoint.maxConcurrency,
+      now,
+      fiveHour: { ...five, ...fiveTotals },
+      sevenDay: { ...seven, ...sevenTotals },
+      ...(partial ? { partial } : {}),
+    };
+  });
+}
+
+/** Totals of `[fiveStart, now]` and `[sevenStart, now]` of one endpoint, and whether rows were left out. */
+type WindowTotals = (endpointId: Id<"llmEndpoints">, fiveStart: number, sevenStart: number) => [UsageTotals, UsageTotals, boolean];
+
+function endpointRows(ctx: QueryCtx, endpointId: Id<"llmEndpoints">, from: number, to: number) {
+  return ctx.db
+    .query("usageLedger")
+    .withIndex("by_endpoint_time", (q) => q.eq("endpointId", endpointId).gte("createdAt", from).lte("createdAt", to))
+    .order("desc");
+}
+
+function rollupTotals(ctx: QueryCtx, now: number): WindowTotals {
+  const currentHour = hourOf(now);
+  // No window starts more than 7 days ago, and one scan covers every endpoint.
+  const hours = ctx.db
+    .aggregate("usageLedger", "by_hour")
+    .range((q) => q.gte("hour", hourOf(now - SEVEN_DAYS_MS)).lte("hour", currentHour));
+  let edgeRows = EDGE_ROWS;
+
+  return (endpointId, fiveStart, sevenStart) => {
+    // `now` cuts its hour only when a call is dated after it (a pinned clock).
+    const later = ctx.db
+      .query("usageLedger")
+      .withIndex("by_endpoint_time", (q) => q.eq("endpointId", endpointId).gt("createdAt", now).lt("createdAt", currentHour + HOUR_MS))
+      .first();
+    const sumFrom = (start: number) => {
+      const totals = emptyTotals();
+      for (const { group: [hour, id], count, sum } of hours) {
+        if (id !== endpointId || hour === undefined || hour + HOUR_MS <= start) continue;
+        const cut = hour < start || (hour === currentHour && later !== null);
+        if (!cut || count > edgeRows) {
+          addToTotals(totals, sum, count);
+          continue;
+        }
+        edgeRows -= count;
+        const rows = endpointRows(ctx, endpointId, Math.max(hour, start), Math.min(hour + HOUR_MS, now)).collect();
+        for (const row of rows) if (row.createdAt < hour + HOUR_MS) addToTotals(totals, row);
+      }
+      return totals;
+    };
+    return [sumFrom(fiveStart), sumFrom(sevenStart), false];
   };
+}
+
+function scanTotals(ctx: QueryCtx, now: number, limit: number): WindowTotals {
+  return (endpointId, fiveStart, sevenStart) => {
+    const five = emptyTotals();
+    const seven = emptyTotals();
+    const rows = endpointRows(ctx, endpointId, Math.min(fiveStart, sevenStart), now).take(limit);
+    for (const row of rows) {
+      if (row.createdAt >= fiveStart) addToTotals(five, row);
+      if (row.createdAt >= sevenStart) addToTotals(seven, row);
+    }
+    return [five, seven, rows.length === limit];
+  };
+}
+
+export interface HourSpend {
+  createdAt: number;
+  estimatedUsd: number;
+  estimatedPlanCredits: number;
+}
+
+/**
+ * Spend of the given endpoints since `since`, one entry per hour dated at its start. The hour in progress is as of the
+ * last finished review (`currentHourSpend`), so a subscriber does not re-run on every call.
+ */
+export function hourlySpend(ctx: QueryCtx, endpointIds: readonly Id<"llmEndpoints">[], since: number, now: number): { spend: HourSpend[]; partial: boolean } {
+  if (!ledgerReady(ctx)) {
+    const limit = Math.floor(SPEND_SCAN_ROWS / Math.max(1, endpointIds.length));
+    const scans = endpointIds.map((id) => endpointRows(ctx, id, since, now).take(limit));
+    return { spend: scans.flat(), partial: scans.some((rows) => rows.length === limit) };
+  }
+  const known = new Set(endpointIds);
+  const currentHour = hourOf(ctx.now);
+  const spend: HourSpend[] = ctx.db
+    .aggregate("usageLedger", "by_hour")
+    .range((q) => q.gte("hour", since).lt("hour", Math.min(currentHour, now + 1)))
+    .flatMap(({ group: [hour, id], sum }) =>
+      hour !== undefined && id && known.has(id)
+        ? [{ createdAt: hour, estimatedUsd: sum.estimatedUsd, estimatedPlanCredits: sum.estimatedPlanCredits }]
+        : [],
+    );
+  const current = ctx.db.query("currentHourSpend").first();
+  if (current?.hour === currentHour && currentHour <= now) {
+    for (const { endpointId, ...cost } of current.endpoints) if (known.has(endpointId)) spend.push({ createdAt: currentHour, ...cost });
+  }
+  return { spend, partial: false };
 }
 
 /**
@@ -204,7 +300,7 @@ export const summaryByEndpoint = query({
       endpointId !== undefined
         ? [ctx.db.get(endpointId)].filter((e): e is Doc<"llmEndpoints"> => e !== null)
         : ctx.db.query("llmEndpoints").collect();
-    return endpoints.map((endpoint) => summarizeEndpoint(ctx, endpoint, at));
+    return summarizeEndpoints(ctx, endpoints, at);
   },
 });
 

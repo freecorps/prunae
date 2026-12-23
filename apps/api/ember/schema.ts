@@ -125,7 +125,7 @@ const vChatCitation = v.object({
  * - Global routing tables (`installations`, `repoDirectory`, `webhookDeliveries`) live on `global:main`
  *   so unauthenticated GitHub webhooks can resolve `installationId` / `owner/name` -> `org:<key>` deterministically.
  * - All tenant review data (`repositories`, `llmEndpoints`, `reviews`, `reviewParts`, `findings`,
- *   `learnedRules`, `usageLedger`) lives in the organization's isolated SQLite Durable Object shard (`org:<key>`).
+ *   `learnedRules`, `usageLedger` and its rollups) lives in the organization's isolated SQLite Durable Object shard (`org:<key>`).
  * - Large blobs (raw diffs, file snapshots, full LLM traces) live in R2 via Ember files; DO rows store keys only.
  */
 export default defineSchema({
@@ -256,6 +256,8 @@ export default defineSchema({
       estimatedPlanCredits: v.number(),
       pulseCounts: v.optional(v.object({ posted: v.number(), accepted: v.number(), rejected: v.number() })),
       startedAt: v.number(),
+      /** UTC day of `startedAt`, stamped by `triggers.ts`. Absent only on rows the rollup backfill has not reached. */
+      startedDay: v.optional(v.number()),
       completedAt: v.optional(v.number()),
       error: v.optional(v.string()),
       /** Follow-up round (`synchronize`): the most recent completed review of the PR when this one was enqueued. */
@@ -273,7 +275,20 @@ export default defineSchema({
       .index("by_merge", ["repoId", "mergeCommitSha"])
       .index("by_correction", ["correctionPending"])
       .index("by_status", ["status"])
-      .index("by_started", ["startedAt"]),
+      .index("by_started", ["startedAt"])
+      // Changes only when a review starts or its cost does, so status and file-count updates do not reach its readers.
+      .aggregate("cost_by_day", { by: ["startedDay", "repoId"], sum: ["estimatedUsd"] }),
+
+    /** Usage of a review in flight, folded onto its `reviews` row (and deleted) when it ends. See `rollups.ts`. */
+    reviewUsage: defineTable({
+      reviewId: v.id("reviews"),
+      totalInputTokens: v.number(),
+      totalCachedTokens: v.number(),
+      totalOutputTokens: v.number(),
+      totalReasoningTokens: v.number(),
+      estimatedUsd: v.number(),
+      estimatedPlanCredits: v.number(),
+    }).index("by_review", ["reviewId"]),
 
     reviewParts: defineTable({
       reviewId: v.id("reviews"),
@@ -656,9 +671,28 @@ export default defineSchema({
       estimatedPlanCredits: v.number(),
       durationMs: v.number(),
       createdAt: v.number(),
+      /** Start of the UTC hour of `createdAt`. Absent only on rows the rollup backfill has not reached. */
+      hour: v.optional(v.number()),
     })
       .index("by_endpoint_time", ["endpointId", "createdAt"])
-      .index("by_review", ["reviewId"]),
+      .index("by_review", ["reviewId"])
+      .aggregate("by_hour", {
+        by: ["hour", "endpointId"],
+        sum: ["inputTokens", "cachedInputTokens", "outputTokens", "reasoningTokens", "estimatedUsd", "estimatedPlanCredits"],
+      }),
+
+    /** Spend of the hour in progress as of the last finished review (one row): what `overview:pulse` shows for it. */
+    currentHourSpend: defineTable({
+      hour: v.number(),
+      endpoints: v.array(v.object({ endpointId: v.id("llmEndpoints"), estimatedUsd: v.number(), estimatedPlanCredits: v.number() })),
+    }),
+
+    /** Progress of `rollups:backfill` (one row while it runs, none otherwise). */
+    rollupBackfill: defineTable({
+      table: v.union(v.literal("reviews"), v.literal("usageLedger")),
+      cursor: v.union(v.string(), v.null()),
+      updatedAt: v.number(),
+    }),
 
     /**
      * Per-org workspace configuration (one row per org shard): model roles & reasoning preferences, and the org layer

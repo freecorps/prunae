@@ -7,9 +7,10 @@
   "durable_objects": {
     "bindings": [
       { "name": "SHARD", "class_name": "Shard" },
-      { "name": "SYSTEM", "class_name": "System" }
+      { "name": "SYSTEM", "class_name": "System" },
+      { "name": "SCRATCH", "class_name": "Scratch" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard", "System"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard", "System", "Scratch"] }],
   "r2_buckets": [{ "binding": "EMBER_FILES", "bucket_name": "ember-prunae-test-files" }]
 }
