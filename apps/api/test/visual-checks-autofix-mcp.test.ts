@@ -331,7 +331,7 @@ async function setupOrg(options: OrgOptions) {
 
 type Org = Awaited<ReturnType<typeof setupOrg>>;
 
-async function seedReview(org: Org, fields: { prNumber: number; headSha: string; r2DiffKey?: string; verdict?: string; findingsPosted?: number }) {
+async function seedReview(org: Org, fields: { prNumber: number; headSha: string; r2DiffKey?: string; verdict?: string; findingsPosted?: number; intentRevision?: number }) {
   const now = Date.now();
   return insert(org.shard, "reviews", {
     repoId: org.repoId,
@@ -356,6 +356,7 @@ async function seedReview(org: Org, fields: { prNumber: number; headSha: string;
     startedAt: now - 60_000,
     completedAt: now - 30_000,
     ...(fields.r2DiffKey !== undefined ? { r2DiffKey: fields.r2DiffKey } : {}),
+    ...(fields.intentRevision !== undefined ? { intentRevision: fields.intentRevision, intentStatus: "pending" } : {}),
   });
 }
 
@@ -1131,4 +1132,48 @@ it("refreshes private intent criteria on edits and invalidates them on lost acce
   version++;
   await edit();
   await waitFor(read, r => r.intentRevision === 4 && r.intentStatus === "ready");
+});
+
+it("settles intent collection for reviews that are superseded or disabled meanwhile", async () => {
+  const org = await setupOrg({ login: "IntentSettle", installationId: 9721, githubRepoId: 9722, repo: "svc", files: {}, heads: {} });
+  // Polled rather than resolved from outside: workerd rejects settling one Durable Object's promise from another.
+  const held = new Set<number>();
+  org.runtime({ github: () => {
+    const client = new GitHubClient({ auth: { token: "test" }, fetch: org.github.fetch });
+    client.linkedIssues = async (_owner, _repo, _number, headSha) => {
+      const pr = headSha.startsWith("a") ? 7 : headSha.startsWith("c") ? 8 : 0;
+      if (pr) {
+        held.add(pr);
+        while (held.has(pr)) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return [{ number: 12, version: "1", body: "- [ ] Revoke sessions" }];
+    };
+    return client;
+  } });
+  const toggle = (enabled: boolean) => ok("mutation", "profiles:setOrgDefaults", { values: { "intent.enabled": enabled } }, org.shard);
+  const status = (reviewId: string) => async () => (await ok("query", "reviews:get", { reviewId }, org.shard)).review.intentStatus;
+  const collecting = (pr: number) => waitFor(async () => held.has(pr), Boolean);
+
+  // A newer round completes while the older one is still collecting.
+  await toggle(true);
+  const older = await seedReview(org, { prNumber: 7, headSha: "a".repeat(40) });
+  await collecting(7);
+  const newer = await seedReview(org, { prNumber: 7, headSha: "b".repeat(40) });
+  held.delete(7);
+  await waitFor(status(older), s => s === "ignored", 5_000);
+  await waitFor(status(newer), s => s === "ready", 5_000);
+
+  // The feature is switched off mid-collection.
+  const disabled = await seedReview(org, { prNumber: 8, headSha: "c".repeat(40) });
+  await collecting(8);
+  await toggle(false);
+  held.delete(8);
+  await waitFor(status(disabled), s => s === "ignored", 5_000);
+
+  // The feature is switched off before collection starts; a stale revision must not settle the review.
+  const queued = await seedReview(org, { prNumber: 9, headSha: "d".repeat(40), intentRevision: 2 });
+  await run("intent:collect", { reviewId: queued, revision: 1 }, org.shard);
+  expect(await status(queued)()).toBe("pending");
+  await run("intent:collect", { reviewId: queued, revision: 2 }, org.shard);
+  expect(await status(queued)()).toBe("ignored");
 });

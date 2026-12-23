@@ -61,7 +61,12 @@ export const save = internalMutation({
   args: { ...key, issues: v.array(issueSnapshot), unavailable: v.boolean() },
   handler: (ctx, { reviewId, revision, issues, unavailable }) => {
     const review = ctx.db.get(reviewId);
-    if (!review || review.intentRevision !== revision || review.intentStatus !== "pending" || !intentRepo(ctx.db, review)) return;
+    if (!review || review.intentRevision !== revision || review.intentStatus !== "pending") return;
+    // Superseded or disabled while collecting: nothing will run again for this review, so settle it.
+    if (!intentRepo(ctx.db, review)) {
+      ctx.db.patch(reviewId, { intentStatus: "ignored" });
+      return;
+    }
     const old = ctx.db.query("intentLinks").withIndex("by_pr", q => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber)).collect();
     const link = { reviewId, repoId: review.repoId, prNumber: review.prNumber };
     for (const row of old) ctx.db.delete(row._id);
@@ -81,7 +86,12 @@ export const collect = internalAction({
   args: key,
   handler: async (ctx, args): Promise<void> => {
     const data = await ctx.runQuery(internal.intent.context, args);
-    if (!data || data.review.intentStatus !== "pending") return;
+    if (!data) {
+      // `save` drops stale revisions and settles a review that stopped being eligible before collection began.
+      await ctx.runMutation(internal.intent.save, { ...args, issues: [], unavailable: true });
+      return;
+    }
+    if (data.review.intentStatus !== "pending") return;
     const { repo, review } = data;
     try {
       const route = await ctx.onShard("global:main").runQuery(internal.installations.resolveRepository, { fullName: repo.fullName });
