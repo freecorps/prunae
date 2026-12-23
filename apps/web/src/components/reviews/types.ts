@@ -146,6 +146,16 @@ export interface ReviewDiagnostics {
 }
 
 export interface ReviewDetail {
+  ci?: {
+    runId: number;
+    attempt: number;
+    testFile?: string;
+    jobId?: number;
+    step?: number;
+    state: "completed" | "partial" | "unavailable";
+    kind: "compiler" | "test" | "infrastructure" | "job";
+    location?: { path: string; line: number };
+  }[];
   review: ReviewRow;
   parts: ReviewPartRow[];
   findings: FindingRow[];

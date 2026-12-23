@@ -668,6 +668,7 @@ type HttpMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 type QueryValue = string | number | boolean | undefined;
 
 interface RequestSpec {
+  manualRedirect?: boolean;
   method: HttpMethod;
   /** Absolute URL. */
   url: string;
@@ -760,6 +761,7 @@ export class GitHubClient {
     const body = spec.body === undefined ? undefined : JSON.stringify(spec.body);
     const request = async (token: string): Promise<Response> => {
       const init: RequestInit = { method: spec.method, headers: this.#headers(spec, token) };
+      if (spec.manualRedirect) init.redirect = "manual";
       if (body !== undefined) init.body = body;
       try {
         return await this.#fetch(spec.url, init);
@@ -1006,6 +1008,49 @@ export class GitHubClient {
       return c.isRequired === false || (checkId !== undefined && c.databaseId === checkId && c.status === "IN_PROGRESS")
         || c.state === "SUCCESS" || (c.status === "COMPLETED" && c.conclusion === "SUCCESS");
     });
+  }
+
+  async failedWorkflowJob(owner: string, repo: string, runId: number, attempt: number) {
+    const path = `${repoPath(owner, repo)}/actions/runs/${runId}/attempts/${attempt}/jobs`;
+    const page = asObject(await this.#get(path, { per_page: 100 }), "workflow jobs");
+    for (const raw of asArray(page.jobs, "jobs")) {
+      const job = asObject(raw, "job");
+      if (!["failure", "timed_out"].includes(optStr(job, "conclusion") ?? "")) continue;
+      const steps = Array.isArray(job.steps) ? job.steps.map(s => asObject(s, "step")) : [];
+      const failed = steps.find(s => s.conclusion === "failure" || s.conclusion === "timed_out");
+      return { id: num(job, "id"), step: failed ? num(failed, "number") : null };
+    }
+    return null;
+  }
+
+  /** GitHub returns a short-lived URL. Never forward the installation token to storage. */
+  async jobLog(owner: string, repo: string, jobId: number): Promise<string> {
+    const url = this.#url(`${repoPath(owner, repo)}/actions/jobs/${jobId}/logs`);
+    const response = await this.#attempt({ method: "GET", url, idempotent: true, manualRedirect: true });
+    if (response.status !== 302) throw invalid("job log unavailable");
+    const target = new URL(response.headers.get("location") ?? "");
+    if (target.protocol !== "https:" || target.username || target.password || target.port ||
+        !/\.(?:blob\.core\.windows\.net|actions\.githubusercontent\.com)$/.test(target.hostname)) {
+      throw invalid("unexpected job log location");
+    }
+    const log = await this.#fetch(target.href, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+    if (!log.ok || !log.body) throw invalid("job log unavailable");
+    const reader = log.body.getReader();
+    const decoder = new TextDecoder();
+    let remaining = 512 * 1024;
+    let tail = "";
+    try {
+      while (remaining > 0) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = value.subarray(0, remaining);
+        remaining -= chunk.length;
+        tail = (tail + decoder.decode(chunk, { stream: true })).slice(-64 * 1024);
+      }
+      return tail + decoder.decode();
+    } finally {
+      await reader.cancel();
+    }
   }
 
   async getPullRequest(owner: string, repo: string, pullNumber: number): Promise<PullRequest> {
