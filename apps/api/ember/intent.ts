@@ -34,10 +34,17 @@ export function intentRepo(db: DatabaseReader, review: Doc<"reviews">) {
   return enabled && latest(db, repo, review.prNumber)?._id === review._id ? repo : null;
 }
 
+/** `issueNumber` of the link that marks a collection in flight: which issues it will find is not known yet. */
+const COLLECTING = 0;
+
 export function queueIntent(ctx: Pick<MutationCtx, "db" | "scheduler">, review: Doc<"reviews">) {
   if (!intentRepo(ctx.db, review)) return;
   const revision = (review.intentRevision ?? 0) + 1;
   ctx.db.patch(review._id, { intentRevision: revision, intentStatus: "pending" });
+  const own = ctx.db.query("intentLinks").withIndex("by_review", q => q.eq("reviewId", review._id)).collect();
+  if (!own.some(row => row.issueNumber === COLLECTING)) {
+    ctx.db.insert("intentLinks", { reviewId: review._id, repoId: review.repoId, prNumber: review.prNumber, issueNumber: COLLECTING });
+  }
   ctx.scheduler.runAfter(0, internal.intent.collect, { reviewId: review._id, revision });
 }
 
@@ -51,12 +58,14 @@ export const refresh = internalMutation({
       if (review) queueIntent(ctx, review);
       return;
     }
-    const links = ctx.db.query("intentLinks").withIndex("by_issue", q => q.eq("repoId", repo._id).eq("issueNumber", args.number))
-      .order("desc").take(50);
-    for (const link of links) {
-      // A deleted or transferred issue must not survive as kept evidence.
-      if (args.removed) ctx.db.delete(link._id);
-      const review = ctx.db.get(link.reviewId);
+    const linked = (issueNumber: number) => ctx.db.query("intentLinks")
+      .withIndex("by_issue", q => q.eq("repoId", repo._id).eq("issueNumber", issueNumber)).order("desc").take(50);
+    const links = linked(args.number);
+    // A deleted or transferred issue must not survive as kept evidence.
+    if (args.removed) for (const link of links) ctx.db.delete(link._id);
+    // A collection in flight may have read GitHub before this edit, so it starts over too.
+    for (const reviewId of new Set([...links, ...linked(COLLECTING)].map(link => link.reviewId))) {
+      const review = ctx.db.get(reviewId);
       if (review) queueIntent(ctx, review);
     }
   },
@@ -81,6 +90,9 @@ export const save = internalMutation({
   handler: (ctx, { reviewId, revision, issues, unavailable, keep }) => {
     const review = ctx.db.get(reviewId);
     if (!review || review.intentRevision !== revision || review.intentStatus !== "pending") return;
+    const marker = ctx.db.query("intentLinks").withIndex("by_review", q => q.eq("reviewId", reviewId)).collect()
+      .find(row => row.issueNumber === COLLECTING);
+    if (marker) ctx.db.delete(marker._id);
     // Superseded or disabled while collecting: nothing will run again for this review, so settle it.
     if (!intentRepo(ctx.db, review)) {
       ctx.db.patch(reviewId, { intentStatus: "ignored" });
@@ -105,7 +117,7 @@ export const save = internalMutation({
     for (const row of old) ctx.db.delete(row._id);
     // Retain only routing metadata on a transient failure, so a later edit can recover.
     if (unavailable) {
-      for (const row of old) ctx.db.insert("intentLinks", { ...link, issueNumber: row.issueNumber });
+      for (const row of old) if (row.issueNumber !== COLLECTING) ctx.db.insert("intentLinks", { ...link, issueNumber: row.issueNumber });
     }
     for (const snapshot of issues) {
       ctx.db.insert("intentLinks", { ...link, issueNumber: snapshot.number, snapshot });

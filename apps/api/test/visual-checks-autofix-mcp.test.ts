@@ -1303,3 +1303,36 @@ it("keeps intent evidence through a transient GitHub failure and removes it on l
   remote.head = "a".repeat(40);
   expect((await review.after("issues", "edited")).review.intentStatus).toBe("unavailable");
 });
+
+it("keeps an issue edit that arrives while the first intent collection is in flight", async () => {
+  const org = await setupOrg({ login: "IntentRace", installationId: 9741, githubRepoId: 9742, repo: "svc", files: {}, heads: {} });
+  let body = "- [ ] Old criterion";
+  let hold = true;
+  let holding = false;
+  org.runtime({ github: () => {
+    const client = new GitHubClient({ auth: { token: "test" }, fetch: org.github.fetch });
+    client.linkedIssues = async () => {
+      const read = body;
+      holding = true;
+      // Polled: workerd rejects settling one Durable Object's promise from another.
+      while (hold) await new Promise(resolve => setTimeout(resolve, 10));
+      return [{ number: 12, version: read, body: read }];
+    };
+    return client;
+  } });
+  await ok("mutation", "profiles:setOrgDefaults", { values: { "intent.enabled": true } }, org.shard);
+  const reviewId = await seedReview(org, { prNumber: 7, headSha: "a".repeat(40) });
+  await waitFor(async () => holding, Boolean);
+  body = "- [ ] New criterion";
+  const edited = await deliver("issues", { action: "edited", repository: repoPayload(org.githubRepoId, org.fullName),
+    installation: { id: org.installationId }, issue: { number: 12 } });
+  expect(edited.body.dispatch.kind).toBe("intent");
+  hold = false;
+  const result = await waitFor(() => ok("query", "reviews:get", { reviewId }, org.shard), r => r.review.intentStatus === "ready", 5_000);
+  expect(result.intent.map((c: { text: string }) => c.text)).toEqual(["New criterion"]);
+  expect(result.review.intentRevision).toBe(2);
+  // Settled reviews follow only their own issues again.
+  await deliver("issues", { action: "edited", repository: repoPayload(org.githubRepoId, org.fullName),
+    installation: { id: org.installationId }, issue: { number: 99 } });
+  expect((await ok("query", "reviews:get", { reviewId }, org.shard)).review.intentRevision).toBe(2);
+});
