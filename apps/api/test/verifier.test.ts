@@ -182,6 +182,48 @@ describe("per-finding verifier loop", () => {
     expect(outcome.notices).toContain("verifier: 1 retried without thinking, 1 answered");
   });
 
+  it("refuses a lookup asked for after the last round within the conversation, keeping reasoning and cache", async () => {
+    const llm = scripted((meta) =>
+      meta.label === "verify/0/turn2/submit" ? verdict(CONFIRMED) : tools(call("find_usages", { symbol: "total" }, `look_${meta.label.slice(-1)}`)),
+    );
+    const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", reasoningEffort: "high", rounds: 1, lookups });
+    expect(llm.labels()).toEqual(["verify/0/turn1", "verify/0/turn2", "verify/0/turn2/submit"]);
+    const last = llm.call("verify/0/turn2")!;
+    const refused = llm.call("verify/0/turn2/submit")!;
+    expect(refused).toMatchObject({ reasoningMode: "thinking", tools: last.tools, toolChoice: "required" });
+    expect(refused.messages.slice(0, last.messages.length)).toEqual(last.messages);
+    expect(refused.messages.slice(last.messages.length)).toMatchObject([{ role: "assistant" }, { role: "tool", toolCallId: "look_2", isError: true }, { role: "user" }]);
+    expect(outcome.results[0]).toMatchObject({ status: "verified", retried: false, lookupRounds: 1 });
+  });
+
+  it("refuses only once: a model that keeps asking goes to the retry without thinking", async () => {
+    const llm = scripted((meta) => (meta.label.endsWith("/retry") ? verdict(CONFIRMED) : tools(call("find_usages", { symbol: "total" }))));
+    const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", reasoningEffort: "high", rounds: 1, lookups });
+    expect(llm.labels()).toEqual(["verify/0/turn1", "verify/0/turn2", "verify/0/turn2/submit", "verify/0/retry"]);
+    expect(outcome.results[0]).toMatchObject({ status: "verified", retried: true });
+  });
+
+  it("lets a call wait for a slot as long as the stage lasts, apart from the time it may run", async () => {
+    const llm = scripted(() => ({ ...verdict(CONFIRMED), queuedMs: 70_000 }));
+    const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", reasoningEffort: "high", rounds: 0 });
+    const sent = llm.call("verify/0/turn1")!;
+    expect(sent.deadlineMs).toBe(90_000);
+    expect(sent.admissionMs).toBeGreaterThan(280_000);
+    expect(sent.admissionMs).toBeLessThanOrEqual(285_000);
+    expect(outcome.results[0]!.calls[0]).toMatchObject({ ok: true, queuedMs: 70_000 });
+    expect(outcome.notices.join()).toContain("waited 70 s in total for an endpoint slot");
+  });
+
+  it("names the causes of failed calls in the notices", async () => {
+    const llm = scripted((meta) => {
+      if (meta.label.endsWith("/turn1")) throw Object.assign(new LlmError("timeout", "LLM call exceeded its 90000ms deadline"), { queuedMs: 61_000 });
+      return verdict(CONFIRMED);
+    });
+    const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", rounds: 0 });
+    expect(outcome.notices).toContain("verifier: failed calls (1 timeout)");
+    expect(outcome.notices.join()).toContain("waited 61 s in total for an endpoint slot");
+  });
+
   it("waits for a slot when the plan refuses a call, instead of dropping the verdict", async () => {
     let refused = 0;
     const llm = scripted((meta) => {

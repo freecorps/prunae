@@ -140,9 +140,13 @@ function admissionEndpoint(ctx: MutationCtx, endpoint: Doc<"llmEndpoints">, trie
 export async function governedStream(
   ctx: ActionCtx, endpointId: Id<"llmEndpoints">, options: LlmClientOptions, request: LlmRequest, chat = false,
 ): Promise<LlmResult> {
-  const until = Date.now() + (request.deadlineMs ?? 600_000);
-  const acquire = () => ctx.runMutation(internal.llm.acquireLease, { endpointId, chat, ttl: Math.max(1, until - Date.now()) + 5_000 });
+  const queuedAt = Date.now();
+  const runMs = request.deadlineMs ?? 600_000;
+  // `admissionMs` gives the wait for a slot its own time: a busy endpoint then delays a call instead of failing it.
+  const until = queuedAt + Math.max(runMs, request.admissionMs ?? 0);
+  const acquire = () => ctx.runMutation(internal.llm.acquireLease, { endpointId, chat, ttl: Math.max(1, Math.min(runMs, until - Date.now())) + 5_000 });
   const leases: Id<"llmLeases">[] = [];
+  let admittedAt: number | undefined;
   let hedge: Promise<boolean> | undefined;
   const tryHedge = () => hedge = acquire().then(id => {
     if (id) leases.push(id);
@@ -162,13 +166,18 @@ export async function governedStream(
         delay = Math.min(delay * 2, 250);
       }
     }
-    const deadlineMs = until - Date.now();
+    admittedAt = Date.now();
+    const queuedMs = admittedAt - queuedAt;
+    const deadlineMs = Math.min(runMs, until - Date.now());
     if (deadlineMs <= 0) throw new LlmError("timeout", "No time left after endpoint admission");
-    const result = await streamLlm({ ...options, tryHedge }, { ...request, deadlineMs });
+    const result: LlmResult = { ...await streamLlm({ ...options, tryHedge }, { ...request, deadlineMs }), queuedMs };
     if (result.hedged && result.firstEventMs >= 15_000) await report(true);
     return result;
   } catch (error) {
-    if (isLlmError(error) && error.category === "concurrency_limit") await report(false);
+    if (isLlmError(error)) {
+      error.queuedMs = (admittedAt ?? Date.now()) - queuedAt;
+      if (error.category === "concurrency_limit") await report(false);
+    }
     throw error;
   } finally {
     if (hedge) await hedge;

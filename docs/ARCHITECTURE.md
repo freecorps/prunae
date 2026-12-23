@@ -96,6 +96,12 @@ prepare (fetch diff + PR metadata + store diff in R2 + filter/chunk into parts +
   get at most two minutes each. A verifier turn gets at most 90 seconds with thinking and 45 without, and each
   verifier task keeps up to 15 seconds (at most half of what is left) for its non-thinking retry. A non-thinking stream idle for 25 seconds is aborted; a
   thinking stream gets 90 seconds, because some gateways forward no reasoning deltas.
+- A verifier call that waits for an endpoint slot (`admissionMs`) does not spend its own time limit: a busy endpoint
+  delays it, up to the end of the stage, and the 90 or 45 seconds start when it is admitted. The trace records the
+  wait as `queuedMs`, and a critique whose calls waited a minute or more in total says so in the diagnostics.
+- The critique's budget grows with its drafts: 75 seconds for each wave of drafts that fits the review lane, between
+  the stage budget and twice that, never past the shared cutoff. Drafts left unverified would cost more, because
+  the next push then reviews the whole pull request again.
 - Side passes keep the same fallback reserve as a thinking turn, so a failed side pass can still run its fast
   non-thinking pass before the parts deadline.
 - A thinking call that has not emitted a first stream event within `hedgeAfterSeconds` fires a hedged duplicate; first
@@ -189,7 +195,8 @@ the output cap on reasoning can't turn a failed answer into "nothing to report":
 - **Verifier answers.** Each draft gets its own verifier task (`src/review/critique.ts`). `submit_verdict` is parsed
   strictly: `confirmed` needs all three rubric booleans and at least one `deciding_lines` entry, or it is read as
   `undetermined`. A turn that answers prose gets one repair call; a call that fails, times out, ends at `length`
-  or stays unparseable is retried once without thinking, with the lookup results gathered so far inlined. A draft
+  or stays unparseable is retried once without thinking, with the lookup results gathered so far inlined. A lookup
+  asked for after the last round is refused once within the conversation, so the thinking verifier still decides. A draft
   that still has no answer is never posted inline: high or critical drafts with confidence of at least 0.7 are
   listed under "Needs a human look", and a review with drafts left without any answer never approves. Each
   answer (verdict, rubric, deciding lines, calls, lookups) is stored on the finding row (`findings.verifier`) and in

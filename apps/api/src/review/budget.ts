@@ -108,15 +108,22 @@ export class BudgetTracker {
     this.#now = now;
   }
 
-  /** Anchor one stage at admission. Never renew the grace period across stages. */
-  static forStage(plan: ReviewBudgetPlan, now: () => number): BudgetTracker {
+  /**
+   * Anchor one stage at admission. Never renew the grace period across stages. `critiqueNeedMs` is what the critique
+   * is expected to take: a review with many drafts gets up to twice its share, still inside the review's cutoff (its
+   * budget plus the grace, from creation).
+   */
+  static forStage(plan: ReviewBudgetPlan, now: () => number, critiqueNeedMs = 0): BudgetTracker {
     const delay = Math.min(STAGE_WAIT_GRACE_MS, Math.max(0, now() - plan.startedAt));
+    const critiqueMs = plan.critiqueDeadlineAt - plan.startedAt;
+    const room = STAGE_WAIT_GRACE_MS + plan.hardDeadlineAt - (plan.critiqueDeadlineAt + delay);
+    const extra = Math.max(0, Math.min(critiqueNeedMs - critiqueMs, critiqueMs, room));
     return new BudgetTracker({
       ...plan,
       startedAt: plan.startedAt + delay,
       partsDeadlineAt: plan.partsDeadlineAt + delay,
-      critiqueDeadlineAt: plan.critiqueDeadlineAt + delay,
-      hardDeadlineAt: plan.hardDeadlineAt + delay,
+      critiqueDeadlineAt: plan.critiqueDeadlineAt + delay + extra,
+      hardDeadlineAt: plan.hardDeadlineAt + delay + extra,
     }, now);
   }
 

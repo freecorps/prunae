@@ -99,6 +99,7 @@ import {
   runVerification,
   surroundingExcerpt,
   VERIFY_LOOKUP_LIMITS,
+  verificationNeedMs,
   type VerificationOutcome,
   type VerificationResult,
   type VerifyItem,
@@ -1428,7 +1429,9 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
   const record = await loadPrepareRecord(ctx, bucket, reviewId);
   const profile = profileOf(context, record);
   const models = requireModels(context, profile);
-  const budget = BudgetTracker.forStage(plan, now);
+  // The critique holds one review-lane slot; its verifications never run more calls at once than the lane allows.
+  const concurrency = laneCapacity(models.critiqueEndpoint, now()).review;
+  const budget = BudgetTracker.forStage(plan, now, verificationNeedMs(drafts.length, concurrency));
   const diffFiles = filesByPath(await readDiffFiles(bucket, context.review.r2DiffKey));
 
   // Only exact replacements of a previously reported line (or of one line of a short reported range) in a directly
@@ -1583,8 +1586,7 @@ async function critiqueReview(ctx: ActionCtx, reviewId: Id<"reviews">, plan: Rev
         },
         now,
       ),
-    // The critique holds one review-lane slot; its verifications never run more calls at once than the lane allows.
-    concurrency: laneCapacity(models.critiqueEndpoint, now()).review,
+    concurrency,
     ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
   });
   outcome.notices.push(...notices);

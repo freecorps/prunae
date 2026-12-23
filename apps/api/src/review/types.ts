@@ -62,6 +62,8 @@ export interface LlmCallTrace {
   hedged: boolean;
   attempts: number;
   latencyMs: number;
+  /** Part of `latencyMs` spent waiting for an endpoint slot. */
+  queuedMs?: number;
   finishReason?: LlmFinishReason;
   usage?: TokenUsage;
   /** Tool calls the model made, with raw arguments. */
