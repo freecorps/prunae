@@ -505,7 +505,7 @@ describe("workspace settings", () => {
     expect(within(card).queryByRole("button", { name: "Override Review model" })).toBeNull();
     expect(within(card).getByRole("button", { name: "Reset Review model to inherited" })).toBeTruthy();
     // Cost keys are dashboard-only under the default guard.
-    expect(within(card).getAllByText("Dashboard only")).toHaveLength(COST_SETTING_KEYS.length);
+    expect(within(card).getAllByText("Dashboard only")).toHaveLength(COST_SETTING_KEYS.length + 1);
 
     const save = within(card).getByRole("button", { name: "Save" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
@@ -529,7 +529,7 @@ describe("workspace settings", () => {
         name: "Everything",
       }),
     );
-    await waitFor(() => expect(within(card).queryAllByText("Dashboard only")).toHaveLength(0));
+    await waitFor(() => expect(within(card).queryAllByText("Dashboard only")).toHaveLength(1));
     fireEvent.click(save);
     expect(await screen.findByText("Review defaults saved")).toBeTruthy();
     // The saved layer is the new baseline.

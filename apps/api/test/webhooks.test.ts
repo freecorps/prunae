@@ -558,3 +558,34 @@ describe("@prunae mention parser", () => {
     expect(isPrunaeBot(null)).toBe(false);
   });
 });
+
+describe("workflow_run ingestion", () => {
+  it("requires an opted-in repo and one current PR, and orders attempts independently of delivery", async () => {
+    const base = { installationId: 9211, repoId: 9212, fullName: "CiPilot/api", number: 17, headSha: "a".repeat(40) };
+    const shard = "org:cipilot";
+    await deliver("installation", installationCreated(base.installationId, "CiPilot", [repo(base.repoId, base.fullName)]));
+    await deliver("pull_request", pullRequestEvent("opened", base));
+    const pr = { number: base.number, head: { sha: base.headSha }, base: { repo: { id: base.repoId } } };
+    const event = {
+      action: "completed", repository: repo(base.repoId, base.fullName), installation: { id: base.installationId },
+      workflow_run: { id: 50669020650, workflow_id: 5, run_attempt: 1, event: "pull_request",
+        head_sha: base.headSha, conclusion: "failure", pull_requests: [pr] },
+    };
+    const send = (patch = {}) => deliver("workflow_run", { ...event, workflow_run: { ...event.workflow_run, ...patch } });
+    expect((await send()).body.dispatch.status).toBe("disabled");
+    await runAsMember("profiles:setOrgDefaults", { values: { "ci.enabled": true } }, shard);
+    for (const patch of [{ pull_requests: [] }, { pull_requests: [pr, pr] }, { event: "push" }, { head_sha: "b".repeat(40) }]) {
+      expect((await send(patch)).body.dispatch.kind).toBe("ignored");
+    }
+    const first = await send();
+    expect(first.body.dispatch.status).toBe("recorded");
+    expect((await deliver("workflow_run", event, first.deliveryId)).body.duplicate).toBe(true);
+    expect((await send()).body.dispatch.status).toBe("stale");
+    expect((await send({ run_attempt: 2, conclusion: "success" })).body.dispatch.status).toBe("recorded");
+    expect((await send()).body.dispatch.status).toBe("stale");
+    await deliver("pull_request", pullRequestEvent("synchronize", { ...base, headSha: "b".repeat(40) }));
+    expect((await send({ run_attempt: 3 })).body.dispatch.status).toBe("unmatched");
+    expect(await rows(shard, "ciRuns")).toMatchObject([{ attempt: 2, conclusion: "success" }]);
+    expect(await rows("global:main", "ciRuns")).toEqual([]);
+  });
+});

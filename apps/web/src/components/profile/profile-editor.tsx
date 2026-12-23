@@ -153,7 +153,7 @@ function SettingRow({
             {locked ? (
               <span
                 className="inline-flex text-muted-foreground"
-                title="Dashboard only: .prunae.yaml cannot change this (repoFileOverrides: behavior)"
+                title="Dashboard only: .prunae.yaml cannot change this setting"
               >
                 <Lock className="size-3" aria-hidden="true" />
                 <span className="sr-only">Dashboard only</span>

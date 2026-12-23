@@ -235,6 +235,18 @@ export default defineSchema({
       updatedAt: v.number(),
     }).index("by_name", ["name"]),
 
+    ciRuns: defineTable({
+      repoId: v.id("repositories"),
+      installationId: v.number(),
+      prNumber: v.number(),
+      headSha: v.string(),
+      workflowId: v.number(),
+      runId: v.number(),
+      attempt: v.number(),
+      conclusion: v.union(v.literal("failure"), v.literal("timed_out"), v.literal("startup_failure"), v.literal("success")),
+      receivedAt: v.number(),
+    }).index("by_workflow", ["repoId", "prNumber", "headSha", "workflowId"]),
+
     reviews: defineTable({
       repoId: v.id("repositories"),
       prNumber: v.number(),

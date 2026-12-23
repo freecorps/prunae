@@ -396,8 +396,8 @@ describe("repositories view", () => {
     expect(within(sheet).getByText(/from the balanced preset/)).toBeTruthy();
     expect(within(sheet).getByLabelText("Review model: deepseek-v4.1-flash (inherited)")).toBeTruthy();
     expect(within(sheet).getByLabelText("Max inline comments: 30 (inherited)")).toBeTruthy();
-    // The cost settings (models, reasoning, time budget, generation samples) stay dashboard-only.
-    expect(within(sheet).getAllByText("Dashboard only")).toHaveLength(7);
+    // The seven cost settings and CI log access stay dashboard-only.
+    expect(within(sheet).getAllByText("Dashboard only")).toHaveLength(8);
     const effective = within(sheet).getByRole("region", { name: "Effective config" });
     expect(effective.textContent).toContain("deepseek-v4.1-flash");
     expect(effective.textContent).toContain("**/__snapshots__/**");
@@ -416,6 +416,7 @@ describe("repositories view", () => {
     expect(yaml).toContain("review:\n  level: balanced\n  comments:\n    max_inline: 4\n");
     expect(yaml).toContain('    ignore: ["**/__snapshots__/**"]');
     expect(yaml).not.toContain("models:");
+    expect(yaml).not.toContain("ci:");
 
     fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
     expect(await screen.findByText("Review profile saved for freecorps/prunae")).toBeTruthy();
