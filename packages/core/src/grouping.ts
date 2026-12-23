@@ -128,8 +128,8 @@ export interface DedupeOptions {
   /** Titles at least this similar are the same defect when the categories also match. Default 0.25. */
   sameCategoryThreshold?: number;
   /**
-   * Also compare explanations and replacements of findings on the same lines (`explainsSameDefect`). For verified
-   * findings only: merging drafts this way before verification could drop one nobody checked. Default false.
+   * Also compare explanations and replacements of findings on the same lines (`explainsSameDefect`). Applies only
+   * when both are graded `proven`: a draft nobody confirmed is never dropped for its wording. Default false.
    */
   compareText?: boolean;
 }
@@ -153,8 +153,9 @@ function textTokens(f: GroupableFinding): Set<string> {
   return new Set(words.filter((w) => w.length > 2 && !PROSE_STOPWORDS.has(w)).map((w) => (w.length > 4 ? w.replace(/(?:ing|ed|es|s)$/, "") : w)));
 }
 
-/** Whether two findings of one file on the same lines propose the same replacement or explain the same failure. */
+/** Whether two confirmed findings of one file on the same lines propose the same replacement or explain the same failure. */
 function explainsSameDefect(a: GroupableFinding, b: GroupableFinding): boolean {
+  if (a.critiqueGrade !== "proven" || b.critiqueGrade !== "proven") return false;
   // Explicit root causes that differ (two leaked secrets of one line) stay apart, however alike their texts are.
   if (a.groupKey && b.groupKey && a.groupKey !== b.groupKey) return false;
   const [as, ae] = rangeOf(a);
