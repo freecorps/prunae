@@ -975,6 +975,28 @@ describe("critique and publication building blocks", () => {
     expect(again.verdict).toMatchObject({ verdict: "comment", total: 1 });
   });
 
+  it("posts one comment for a defect two passes explained in other words", () => {
+    const at = { severity: "high" as const, confidence: 0.9, critiqueGrade: "proven" as const };
+    const file = parseUnifiedDiff(INVOICE_DIFF)[0]!;
+    const line = file.hunks[0]!.lines.find((l) => l.kind === "add")!.newLine!;
+    const suggestion = "  const minutes: number = Math.floor(seconds / 60);";
+    const plan = planPublication({
+      findings: [
+        { ...at, path: file.newPath, line, id: "a", category: "api-contract", title: "Function does not typecheck: number assigned to string", body: "tsc rejects it.", suggestion },
+        { ...at, path: file.newPath, line, id: "b", confidence: 0.7, category: "correctness", title: "Type annotation on minutes fails strict build", body: "The build breaks.", suggestion },
+      ],
+      files: parseUnifiedDiff(INVOICE_DIFF),
+      filesChanged: 1,
+      filesReviewed: 1,
+      filesSkipped: 0,
+      filesExcluded: 0,
+      skippedFiles: [],
+    });
+    expect(plan.comments.map((c) => c.findingIds)).toEqual([["a"]]);
+    expect(plan.duplicates).toEqual([{ keptId: "a", droppedId: "b" }]);
+    expect(plan.updates.find((u) => u.findingId === "b")).toMatchObject({ status: "dismissed" });
+  });
+
   it("plans a clean review as an approval and pairs comment ids per path", () => {
     const plan = planPublication({
       findings: [],

@@ -74,6 +74,57 @@ describe("dedupeFindings", () => {
   });
 });
 
+describe("dedupeFindings with compareText", () => {
+  // As posted on pilot PR #109: two defects on one line, each reported twice in other words.
+  const proven = (overrides: Parameters<typeof finding>[0]) => finding({ critiqueGrade: "proven", ...overrides });
+  const typeA = proven({
+    id: "typeA", line: 6, severity: "high", category: "api-contract", title: "Function does not typecheck: number assigned to string",
+    body: "The `minutes` binding is annotated `string` but `Math.floor(seconds / 60)` yields a `number`, so `bun run typecheck` over `packages/core` fails with a TS2322 error on this line and the package cannot be built or tested.\n\n**Suggested fix** Change the annotation to `number`.",
+  });
+  const typeB = proven({
+    id: "typeB", line: 6, title: "Type annotation on minutes fails strict TypeScript build",
+    body: "`Math.floor(seconds / 60)` returns a number, but the line declares `const minutes: string`. With strict typecheck (`bun run typecheck` as required by AGENTS.md), `pilotDuration` fails to compile, so the new module breaks the build.\n\n**Suggested fix** Declare `minutes` as a number.",
+  });
+  const hoursA = proven({
+    id: "hoursA", line: 6, severity: "low", category: "api-contract", title: "Duration over 60 minutes is reported in raw minutes only",
+    body: "For an input such as 7_200_000 ms (two hours), `pilotDuration` returns `120m 0s` instead of `2h 0m 0s`, so any caller formatting long reviews, chunks or",
+  });
+  const hoursB = proven({
+    id: "hoursB", line: 6, severity: "low", confidence: 0.5, title: "Minutes are not capped so long durations never roll into hours or days",
+    body: 'For any input at or above 3600000 ms the function returns an unbounded minute count such as "60m 0s" or "1440m 0s" rather than hours or days, and the',
+  });
+  const merge = (...findings: GroupableFinding[]) => dedupeFindings(findings, { compareText: true });
+
+  it("merges reworded repeats and keeps the two defects of the line apart", () => {
+    const { findings, duplicates } = merge(typeB, hoursB, typeA, hoursA);
+    expect(findings.map((f) => f.id)).toEqual(["typeA", "hoursA"]);
+    expect(duplicates).toEqual([{ keptId: "typeA", droppedId: "typeB" }, { keptId: "hoursA", droppedId: "hoursB" }]);
+    // Before verification only titles are compared, so every draft is still checked.
+    expect(dedupeFindings([typeA, typeB, hoursA, hoursB]).findings).toHaveLength(4);
+  });
+
+  it("merges the same replacement of the same lines, whatever the texts say", () => {
+    const a = proven({ title: "Retry loop spins forever", body: "The counter is reset.", suggestion: "  attempts += 1;\n" });
+    const b = proven({ title: "Limit has no effect", body: "Nothing reaches the maximum.", suggestion: "  attempts += 1;" });
+    expect(merge(a, b).findings).toHaveLength(1);
+    expect(merge(a, { ...b, suggestion: "  attempts += 2;" }).findings).toHaveLength(2);
+    expect(merge(a, { ...b, endLine: 11 }).findings).toHaveLength(2);
+    expect(merge({ ...a, suggestion: "" }, { ...b, suggestion: "" }).findings).toHaveLength(2);
+  });
+
+  it("never drops a finding the verifier did not confirm for its wording", () => {
+    const { critiqueGrade: _, ...ungraded } = typeB;
+    expect(merge(typeA, ungraded).findings).toHaveLength(2);
+    expect(merge(typeA, { ...typeB, critiqueGrade: "likely" }).findings).toHaveLength(2);
+    expect(merge({ ...typeA, critiqueGrade: "likely" }, typeB).findings).toHaveLength(2);
+  });
+
+  it("never merges by text across lines or across explicit root causes", () => {
+    expect(merge(typeA, { ...typeB, line: 7 }).findings).toHaveLength(2);
+    expect(merge({ ...typeA, groupKey: "secret:one" }, { ...typeB, groupKey: "secret:two" }).findings).toHaveLength(2);
+  });
+});
+
 describe("groupFindings", () => {
   it("groups one root cause across locations with the strongest occurrence as primary and lists Also at", () => {
     const a = finding({ id: "a", path: "src/orders.ts", line: 12, title: "Missing await on `saveOrder()`", severity: "medium" });

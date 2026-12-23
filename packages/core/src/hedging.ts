@@ -82,7 +82,7 @@ function clauses(text: string): string[] {
 }
 
 /** Removes the `**Suggested fix** …` tail Prunae appends: a fix is advice by nature. */
-function withoutFix(body: string): string {
+export function withoutFix(body: string): string {
   const at = body.search(/\*\*\s*suggested\s+fix\s*\*\*/i);
   return at === -1 ? body : body.slice(0, at);
 }
