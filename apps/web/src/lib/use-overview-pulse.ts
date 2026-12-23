@@ -35,6 +35,8 @@ export interface OrgPulse {
   days: PulseDay[];
   current: PulseWindow;
   previous: PulseWindow;
+  /** The server is still totalling older calls, so spend can read low. */
+  spendPartial?: true;
 }
 
 export const PULSE_REF = makeFunctionReference<"query", Record<string, never>, OrgPulse>("overview:pulse");

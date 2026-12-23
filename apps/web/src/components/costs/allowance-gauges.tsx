@@ -44,7 +44,7 @@ export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
               className="ml-auto inline-flex cursor-help items-center gap-1 rounded text-[11.5px] whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <Info className="size-3 shrink-0" aria-hidden="true" />
-              Estimated from Prunae usage ledger
+              {usage?.partial ? "Still totalling older calls" : "Estimated from Prunae usage ledger"}
             </button>
           </TooltipTrigger>
           <TooltipContent className="max-w-64 text-[12px]">
