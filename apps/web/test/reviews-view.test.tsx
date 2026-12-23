@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { dropExplanation } from "../src/components/reviews/format.ts";
 import * as reviewsData from "../src/lib/use-reviews-data.ts";
 import { PREVIEW_SESSION } from "../src/lib/session.ts";
 import { LIVE_SESSION, renderApp, useCleanPage } from "./helpers.tsx";
@@ -247,7 +248,14 @@ describe("reviews view", () => {
     expect(within(detail()).getByRole("region", { name: "High findings" })).toBeTruthy();
     expect(within(detail()).getByRole("region", { name: "Medium findings" })).toBeTruthy();
     expect(within(detail()).queryByRole("region", { name: "Info findings" })).toBeNull();
-    expect(detail().textContent).toContain("1 draft dropped by the verifier");
+
+    // The dropped draft stays folded until asked for, then says what was claimed and why it was dropped.
+    expect(within(detail()).queryByRole("list", { name: "Dropped drafts" })).toBeNull();
+    fireEvent.click(within(detail()).getByRole("button", { name: "1 draft dropped by the verifier" }));
+    const drops = within(detail()).getByRole("list", { name: "Dropped drafts" });
+    expect(drops.textContent).toContain("packages/workflows/src/step.ts:96");
+    expect(drops.textContent).toContain("Refuted: The doc comment on runStep already says it journals the result.");
+    expect(drops.textContent).toContain("Decided by packages/workflows/src/step.ts:88");
 
     const trigger = within(critical).getByRole("button", { name: /Journal cursor is read before the eviction fence/ });
     expect(trigger.textContent).toContain("packages/workflows/src/journal.ts:212–219");
@@ -326,6 +334,31 @@ describe("reviews view", () => {
 
     expect(await screen.findByText(/No reviews yet/)).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Reviews" })).toBeNull();
+  });
+});
+
+describe("dropped draft explanations", () => {
+  const verifier = {
+    verdict: "confirmed",
+    reachable: true,
+    actionable: true,
+    decidingLines: [],
+    reason: "It fails.",
+  } as const;
+  const explain = (over: object) => dropExplanation({ verifier: { ...verifier, decidingLines: [], ...over } });
+
+  it("names what the verifier decided, with its reason", () => {
+    expect(explain({ verdict: "refuted" })).toEqual({ label: "Refuted", reason: "It fails." });
+    expect(explain({ reachable: false })).toEqual({ label: "Not reachable", reason: "It fails." });
+    expect(explain({ actionable: false })).toEqual({ label: "Not actionable", reason: "It fails." });
+  });
+
+  it("never shows a reason that contradicts the drop, and admits when none was recorded", () => {
+    expect(explain({})).toEqual({ label: "The file it calls missing exists" });
+    expect(explain({ verdict: "undetermined", reachable: false })).toEqual({
+      label: "The file it calls missing exists",
+    });
+    expect(dropExplanation({})).toEqual({ label: "No reason recorded" });
   });
 });
 

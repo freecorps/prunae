@@ -204,6 +204,18 @@ export function groupFindings(findings: readonly FindingRow[]): { severity: Seve
   })).filter((section) => section.groups.length > 0);
 }
 
+/** Why the verifier dropped a draft (`critiqueGrade: "dismissed"`): what it decided, and its own words when they explain it. */
+export function dropExplanation({ verifier }: Pick<FindingRow, "verifier">): { label: string; reason?: string } {
+  if (!verifier) return { label: "No reason recorded" };
+  const reason = verifier.reason ? { reason: verifier.reason } : {};
+  if (verifier.verdict === "refuted") return { label: "Refuted", ...reason };
+  if (verifier.verdict === "confirmed" && !verifier.reachable) return { label: "Not reachable", ...reason };
+  if (verifier.verdict === "confirmed" && !verifier.actionable) return { label: "Not actionable", ...reason };
+  // Any other verdict keeps a draft from being graded `dismissed`, so the file check overruled it: the verifier's
+  // reason argues the opposite and is left out.
+  return { label: "The file it calls missing exists" };
+}
+
 export function findingLocation(finding: Pick<FindingRow, "path" | "line" | "endLine">): string {
   return finding.endLine && finding.endLine !== finding.line
     ? `${finding.path}:${finding.line}–${finding.endLine}`

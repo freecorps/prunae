@@ -323,8 +323,15 @@ export function createPreviewState(now: number): PreviewState {
       category: "naming",
       confidence: 0.4,
       title: "Speculative refactor of `runStep` naming",
-      body: "Dropped in critique: not supported by the diff.",
+      body: "`runStep` also records the step, so its name hides a write.",
       critiqueGrade: "dismissed",
+      verifier: {
+        verdict: "refuted",
+        reachable: false,
+        actionable: false,
+        decidingLines: ["packages/workflows/src/step.ts:88"],
+        reason: "The doc comment on `runStep` already says it journals the result.",
+      },
       status: "dismissed",
     },
   ];

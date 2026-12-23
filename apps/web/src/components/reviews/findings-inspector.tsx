@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import {
+  dropExplanation,
   findingLocation,
   githubCommentUrl,
   groupFindings,
@@ -29,7 +30,7 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
   const dismissed = groupFindings(detail.findings.filter((f) => f.status === "dismissed")).flatMap(
     (section) => section.groups,
   );
-  const dropped = detail.findings.filter((f) => f.critiqueGrade === "dismissed").length;
+  const dropped = detail.findings.filter((f) => f.critiqueGrade === "dismissed");
   const [given, setGiven] = useState<Record<string, FindingFeedback>>({});
 
   const send = async (finding: FindingRow, feedback: FindingFeedback) => {
@@ -51,7 +52,7 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
     }
   };
 
-  if (sections.length === 0 && !dismissed.length && !dropped) {
+  if (sections.length === 0 && !dismissed.length && !dropped.length) {
     return (
       <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-[12.5px] text-muted-foreground">
         {isRunning(detail.review.status)
@@ -104,12 +105,63 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
           </ul>
         </section>
       ) : null}
-      {dropped > 0 ? (
-        <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
-          {dropped} {dropped === 1 ? "draft" : "drafts"} dropped by the verifier
-        </p>
-      ) : null}
+      {dropped.length > 0 ? <DroppedDrafts drafts={dropped} /> : null}
     </div>
+  );
+}
+
+/** Drafts the verifier dropped, folded away: they never reached the PR, but a wrong drop must be possible to spot. */
+function DroppedDrafts({ drafts }: { drafts: readonly FindingRow[] }) {
+  return (
+    <Collapsible className="group/dropped">
+      <CollapsibleTrigger className="-mx-1.5 flex min-h-8 items-center gap-1.5 rounded px-1.5 font-mono text-[11px] text-muted-foreground tabular-nums outline-none transition-colors duration-100 hover:text-foreground focus-visible:bg-accent/60">
+        <ChevronRight
+          aria-hidden="true"
+          className="size-3.5 shrink-0 transition-transform duration-150 ease-[var(--ease-out-strong)] group-data-[state=open]/dropped:rotate-90 motion-reduce:transition-none"
+        />
+        {drafts.length} {drafts.length === 1 ? "draft" : "drafts"} dropped by the verifier
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul aria-label="Dropped drafts" className="mt-2 divide-y overflow-hidden rounded-lg border bg-muted/20">
+          {drafts.map((draft) => {
+            const { label, reason } = dropExplanation(draft);
+            const lines = reason ? (draft.verifier?.decidingLines ?? []) : [];
+            return (
+              <li key={draft.id} className="space-y-2 px-3 py-3 wrap-anywhere">
+                <div>
+                  <p className="text-sm leading-snug font-medium">
+                    <InlineCode text={draft.title} />
+                  </p>
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                    <span>{findingLocation(draft)}</span>
+                    <span>{draft.category}</span>
+                    <span className="inline-flex items-center gap-1">
+                      <SeverityMark severity={draft.severity} />
+                      {SEVERITY_LABEL[draft.severity]}
+                    </span>
+                  </p>
+                </div>
+                <p className="text-[12.5px] leading-relaxed text-muted-foreground">
+                  <InlineCode text={draft.body} />
+                </p>
+                <p className="text-[12.5px] leading-relaxed">
+                  <span className="font-medium">{label}</span>
+                  {reason ? (
+                    <>
+                      {": "}
+                      <InlineCode text={reason} />
+                    </>
+                  ) : null}
+                </p>
+                {lines.length > 0 ? (
+                  <p className="font-mono text-[11px] text-muted-foreground">Decided by {lines.join(", ")}</p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
