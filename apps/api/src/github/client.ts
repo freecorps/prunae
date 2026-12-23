@@ -1065,7 +1065,8 @@ export class GitHubClient {
         !/\.(?:blob\.core\.windows\.net|actions\.githubusercontent\.com)$/.test(target.hostname)) {
       throw invalid("unexpected job log location");
     }
-    const log = await this.#fetch(target.href, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+    // Workers reject `redirect: "error"`. With "manual" a second redirect is a 3xx, refused below.
+    const log = await this.#fetch(target.href, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
     if (!log.ok || !log.body) throw invalid("job log unavailable");
     const reader = log.body.getReader();
     const decoder = new TextDecoder();
