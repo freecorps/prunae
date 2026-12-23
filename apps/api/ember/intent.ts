@@ -9,6 +9,7 @@ import { enqueueLaneAction } from "./llm";
 import { intentDiff, verifyIntent } from "../src/review/intent.ts";
 import { orgKeyOfShard, partInputKey, prepareTraceKey } from "../src/review/trace.ts";
 import { bucketOf, githubForRepo } from "./githubAccess";
+import { isTransientGitHubError } from "../src/github/client.ts";
 import { decision, issueSnapshot } from "../src/github/intent.ts";
 import { redactText } from "../src/review/trace.ts";
 
@@ -33,15 +34,22 @@ export function intentRepo(db: DatabaseReader, review: Doc<"reviews">) {
   return enabled && latest(db, repo, review.prNumber)?._id === review._id ? repo : null;
 }
 
+/** `issueNumber` of the link that marks a collection in flight: which issues it will find is not known yet. */
+const COLLECTING = 0;
+
 export function queueIntent(ctx: Pick<MutationCtx, "db" | "scheduler">, review: Doc<"reviews">) {
   if (!intentRepo(ctx.db, review)) return;
   const revision = (review.intentRevision ?? 0) + 1;
   ctx.db.patch(review._id, { intentRevision: revision, intentStatus: "pending" });
+  const own = ctx.db.query("intentLinks").withIndex("by_review", q => q.eq("reviewId", review._id)).collect();
+  if (!own.some(row => row.issueNumber === COLLECTING)) {
+    ctx.db.insert("intentLinks", { reviewId: review._id, repoId: review.repoId, prNumber: review.prNumber, issueNumber: COLLECTING });
+  }
   ctx.scheduler.runAfter(0, internal.intent.collect, { reviewId: review._id, revision });
 }
 
 export const refresh = internalMutation({
-  args: { githubRepoId: v.number(), number: v.number(), issue: v.boolean() },
+  args: { githubRepoId: v.number(), number: v.number(), issue: v.boolean(), removed: v.optional(v.boolean()) },
   handler: (ctx, args) => {
     const repo = ctx.db.query("repositories").withIndex("by_github_repo_id", q => q.eq("githubRepoId", args.githubRepoId)).first();
     if (!repo?.enabled) return;
@@ -50,10 +58,14 @@ export const refresh = internalMutation({
       if (review) queueIntent(ctx, review);
       return;
     }
-    const links = ctx.db.query("intentLinks").withIndex("by_issue", q => q.eq("repoId", repo._id).eq("issueNumber", args.number))
-      .order("desc").take(50);
-    for (const link of links) {
-      const review = ctx.db.get(link.reviewId);
+    const linked = (issueNumber: number) => ctx.db.query("intentLinks")
+      .withIndex("by_issue", q => q.eq("repoId", repo._id).eq("issueNumber", issueNumber)).order("desc").take(50);
+    const links = linked(args.number);
+    // A deleted or transferred issue must not survive as kept evidence.
+    if (args.removed) for (const link of links) ctx.db.delete(link._id);
+    // A collection in flight may have read GitHub before this edit, so it starts over too.
+    for (const reviewId of new Set([...links, ...linked(COLLECTING)].map(link => link.reviewId))) {
+      const review = ctx.db.get(reviewId);
       if (review) queueIntent(ctx, review);
     }
   },
@@ -74,16 +86,25 @@ export const context = internalQuery({
 });
 
 export const save = internalMutation({
-  args: { ...key, issues: v.array(issueSnapshot), unavailable: v.boolean() },
-  handler: (ctx, { reviewId, revision, issues, unavailable }) => {
+  args: { ...key, issues: v.array(issueSnapshot), unavailable: v.boolean(), keep: v.optional(v.boolean()) },
+  handler: (ctx, { reviewId, revision, issues, unavailable, keep }) => {
     const review = ctx.db.get(reviewId);
     if (!review || review.intentRevision !== revision || review.intentStatus !== "pending") return;
+    const marker = ctx.db.query("intentLinks").withIndex("by_review", q => q.eq("reviewId", reviewId)).collect()
+      .find(row => row.issueNumber === COLLECTING);
+    if (marker) ctx.db.delete(marker._id);
     // Superseded or disabled while collecting: nothing will run again for this review, so settle it.
     if (!intentRepo(ctx.db, review)) {
       ctx.db.patch(reviewId, { intentStatus: "ignored" });
       return;
     }
     const old = ctx.db.query("intentLinks").withIndex("by_pr", q => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber)).collect();
+    // Only this review's own snapshots: an older round's evidence belongs to another head.
+    const kept = unavailable && keep ? old.filter(row => row.reviewId === reviewId && row.snapshot) : [];
+    if (kept.length) {
+      ctx.db.patch(reviewId, { intentStatus: kept.some(row => row.snapshot?.items.length) ? "ready" : "ignored" });
+      return;
+    }
     const repo = ctx.db.get(review.repoId);
     // Issue revisions are scoped to a review (and thus its head). Replayed edits need no model call.
     if (!unavailable && issues.length && old.length === issues.length && issues.every(issue =>
@@ -96,7 +117,7 @@ export const save = internalMutation({
     for (const row of old) ctx.db.delete(row._id);
     // Retain only routing metadata on a transient failure, so a later edit can recover.
     if (unavailable) {
-      for (const row of old) ctx.db.insert("intentLinks", { ...link, issueNumber: row.issueNumber });
+      for (const row of old) if (row.issueNumber !== COLLECTING) ctx.db.insert("intentLinks", { ...link, issueNumber: row.issueNumber });
     }
     for (const snapshot of issues) {
       ctx.db.insert("intentLinks", { ...link, issueNumber: snapshot.number, snapshot });
@@ -124,21 +145,24 @@ export const collect = internalAction({
     }
     if (data.review.intentStatus !== "pending") return;
     const { repo, review } = data;
+    let keep = false;
     try {
       const route = await ctx.onShard("global:main").runQuery(internal.installations.resolveRepository, { fullName: repo.fullName });
       const github = route && !route.suspended ? await githubForRepo(ctx, repo) : null;
       const linked = await github?.linkedIssues?.(repo.owner, repo.name, review.prNumber, review.headSha);
-      if (linked) {
+      if (linked === "closed") keep = true;
+      else if (linked) {
         const issues = linked.map(({ number, version, body }) => ({
           number, version, items: acceptanceCriteria(redactText(body)),
         }));
         await ctx.runMutation(internal.intent.save, { ...args, issues, unavailable: false });
         return;
       }
-    } catch {
-      // GitHub errors may contain private issue data.
+    } catch (error) {
+      // GitHub errors may contain private issue data, so only their class is used.
+      keep = isTransientGitHubError(error);
     }
-    await ctx.runMutation(internal.intent.save, { ...args, issues: [], unavailable: true });
+    await ctx.runMutation(internal.intent.save, { ...args, issues: [], unavailable: true, keep });
   },
 });
 

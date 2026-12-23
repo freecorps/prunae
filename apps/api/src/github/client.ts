@@ -16,6 +16,7 @@ import {
   GITHUB_API_BASE_URL,
   GITHUB_API_VERSION,
   GITHUB_USER_AGENT,
+  GitHubAuthError,
   type Clock,
   type FetchLike,
   type InstallationId,
@@ -130,6 +131,12 @@ export class GitHubApiError extends Error {
   get isRateLimit(): boolean {
     return this.code === "rate_limited" || this.code === "secondary_rate_limited";
   }
+}
+
+/** GitHub was overloaded, rate limited or unreachable: the failure says nothing about our access. */
+export function isTransientGitHubError(error: unknown): boolean {
+  if (error instanceof GitHubAuthError) return error.status === 0 || error.status === 429 || (error.status ?? 0) >= 500;
+  return error instanceof GitHubApiError && (error.isRateLimit || error.code === "server_error" || error.code === "network_error");
 }
 
 /** Removes anything resembling a credential from text that may end up in an error message or log. */
@@ -1010,6 +1017,7 @@ export class GitHubClient {
     });
   }
 
+  /** `null` when the PR moved past `head`; `"closed"` when it was closed or merged at `head`. */
   async linkedIssues(owner: string, repo: string, number: number, head: string) {
     const data = await this.graphql(`query Intent($owner:String!, $repo:String!, $number:Int!) {
       repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
@@ -1017,7 +1025,8 @@ export class GitHubClient {
       } }
     }`, { owner, repo, number });
     const pr = asObject(asObject(data.repository, "repository").pullRequest, "pullRequest");
-    if (pr.state !== "OPEN" || pr.headRefOid !== head) return null;
+    if (pr.headRefOid !== head) return null;
+    if (pr.state !== "OPEN") return "closed" as const;
     const refs = asArray(asObject(pr.closingIssuesReferences, "links").nodes, "issues");
     if (refs.length > 5) throw invalid("too many linked issues");
     const issues = [];

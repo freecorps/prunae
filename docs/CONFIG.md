@@ -236,6 +236,9 @@ Only same-repository issues are read. More than five links or missing access mak
 Each issue contributes up to ten checklist items or lines under Acceptance criteria or Requirements
 (including Portuguese headings), each at most 400 characters. Issue edits and PR description edits
 refresh the latest completed review when it is still the latest round. No criteria means no decision.
+Evidence already stored for that review is kept once its PR is closed or merged at the reviewed head, and
+through rate limits, network errors and GitHub 5xx responses. Lost access, or deleting or transferring the
+issue, still removes it.
 
 The dashboard's Acceptance criteria table is private to the organization. After a review completes,
 one background verification call evaluates up to 12 criteria against the full current PR diff, including

@@ -644,7 +644,7 @@ async function dispatch(ctx: ActionCtx, event: string, action: string, payload: 
       return { kind: "ignored", reason: "repository_unavailable" };
     }
     await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.intent.refresh, {
-      githubRepoId: repo.githubRepoId, number, issue,
+      githubRepoId: repo.githubRepoId, number, issue, ...(issue && action !== "edited" ? { removed: true } : {}),
     });
     return { kind: "intent" };
   }
