@@ -67,7 +67,8 @@ function ThemedToaster() {
 }
 
 function AuthGate({ enableLanding }: { enableLanding: boolean }) {
-  const { status, activeOrg } = useSession();
+  const { status, user, activeOrg } = useSession();
+  const workspaceKey = JSON.stringify([user?.id, activeOrg?.id]);
 
   // Clear any `#/signin` hash once authenticated so a subsequent sign-out returns to the landing page.
   useEffect(() => {
@@ -92,7 +93,7 @@ function AuthGate({ enableLanding }: { enableLanding: boolean }) {
           <SignedOutGate enableLanding={enableLanding} />
         ) : (
           <WorkspaceBoundary>
-            <Workspace key={activeOrg?.id} />
+            <Workspace key={workspaceKey} workspaceKey={workspaceKey} />
           </WorkspaceBoundary>
         )}
       </motion.div>
@@ -253,10 +254,26 @@ function BootScreen() {
   );
 }
 
-function Workspace() {
+function Workspace({ workspaceKey }: { workspaceKey: string }) {
   const [view, setView] = useHashView();
-  // Repositories → "Reviews" narrows the Reviews list to that repository.
-  const [repoFilter, setRepoFilter] = useState<string | null>(null);
+  const filterKey = `prunae:reviews:repo:${workspaceKey}`;
+  const [repoFilter, setRepoFilterState] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(filterKey);
+    } catch {
+      return null;
+    }
+  });
+  function setRepoFilter(repo: string | null) {
+    setRepoFilterState(repo);
+    try {
+      if (repo === null) sessionStorage.removeItem(filterKey);
+      else sessionStorage.setItem(filterKey, repo);
+    } catch {
+      // Keep filtering in memory when the browser blocks storage.
+    }
+  }
+
   // Data providers live with the workspace (not the views), so preview edits survive moving between views.
   return (
     <ReviewsDataProvider>

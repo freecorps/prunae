@@ -19,6 +19,7 @@ export function useCleanPage(): void {
   beforeEach(() => {
     MotionGlobalConfig.skipAnimations = true;
     localStorage.clear();
+    sessionStorage.clear();
     window.history.replaceState(null, "", "/");
     vi.spyOn(window, "open").mockImplementation(() => null);
   });
