@@ -199,6 +199,16 @@ export default defineSchema({
       expiresAt: v.number(),
     }).index("by_endpoint", ["endpointId"]),
 
+    /** A review stage on the LLM lane, until it settles. Its watch restarts it when `aliveAt` stops moving. */
+    stageRuns: defineTable({
+      reviewId: v.id("reviews"),
+      workflowId: v.string(),
+      event: v.string(), // where the workflow waits for the result
+      workId: v.string(), // the lane item of the current attempt
+      attempt: v.number(),
+      aliveAt: v.optional(v.number()),
+    }),
+
     llmEndpoints: defineTable({
       name: v.string(),
       provider: v.union(

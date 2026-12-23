@@ -28,6 +28,7 @@ import { streamLlm, type LlmClientOptions, type LlmResult, type LlmRequest } fro
 import { isLlmError, LlmError, type LlmErrorCategory } from "../src/llm/errors.ts";
 import { endpointForAttempt, exhaustedUntil } from "../src/llm/failover.ts";
 import { REFERENCE_PRICING, creditMultiplier, modelPricing, type LlmEndpointConfig } from "../src/llm/presets.ts";
+import { SlotLine } from "../src/llm/slotLine.ts";
 import type { LlmFinishReason, LlmToolCall, ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { getReviewRuntime } from "../src/review/runtime.ts";
 
@@ -100,6 +101,8 @@ export const reportPressure = internalMutation({
   },
 });
 
+const INACTIVE_ENDPOINT = "Inactive LLM endpoint";
+
 /** A pool item can run multiple model calls. Admit each transport on the actual endpoint's shard. */
 export const acquireLease = internalMutation({
   args: { endpointId: v.id("llmEndpoints"), chat: v.boolean(), ttl: v.number(), reviewId: v.optional(v.id("reviews")) },
@@ -107,7 +110,7 @@ export const acquireLease = internalMutation({
     // Canceling a review's workflow does not stop a stage that is already running: refuse its next call here.
     if (reviewId && ctx.db.get(reviewId)?.status === "canceled") return "canceled";
     const endpoint = ctx.db.get(endpointId);
-    if (!endpoint?.enabled) throw new EmberError("ValidationError", "Inactive LLM endpoint");
+    if (!endpoint?.enabled) throw new EmberError("ValidationError", INACTIVE_ENDPOINT);
     const caps = laneCaps(endpoint, ctx.now);
     let total = 0;
     let low = 0;
@@ -138,6 +141,11 @@ function admissionEndpoint(ctx: MutationCtx, endpoint: Doc<"llmEndpoints">, trie
   return admitted;
 }
 
+const slotLine = new SlotLine();
+/** The head of the line asks the shard again after 25 ms, then twice as long each time, up to this. */
+const MAX_ASK_MS = 1_000;
+/** How long asking for a slot may keep failing (a shard restarting in a deploy) before the call fails with it. */
+const ASK_FAULT_MS = 60_000;
 
 export async function governedStream(
   ctx: ActionCtx, endpointId: Id<"llmEndpoints">, options: LlmClientOptions, request: LlmRequest, chat = false, reviewId?: Id<"reviews">,
@@ -157,21 +165,58 @@ export async function governedStream(
     leases.push(id);
     return true;
   }).catch(() => false);
+  const line = `${endpointId}:${chat}`;
+  let faultSince: number | undefined;
+  /** One question to the shard: whether this call has its slot now. */
+  const ask = async (): Promise<boolean> => {
+    let id: Awaited<ReturnType<typeof acquire>>;
+    try {
+      id = await acquire();
+    } catch (error) {
+      faultSince ??= Date.now();
+      if (String(error).includes(INACTIVE_ENDPOINT) || Date.now() - faultSince >= ASK_FAULT_MS) throw error;
+      return false;
+    }
+    faultSince = undefined;
+    if (id === "canceled") throw new LlmError("bad_request", "Review canceled", { code: "review_canceled" });
+    if (id) leases.push(id);
+    return id !== null;
+  };
+  const checkWait = (): number => {
+    if (request.signal?.aborted) throw request.signal.reason;
+    const left = until - Date.now();
+    if (left <= 0) throw new LlmError("timeout", "Endpoint capacity wait exceeded the call deadline");
+    return left;
+  };
+  /** Asks at once when nobody waits; otherwise takes a place in the isolate's line, whose head asks for a slot. */
+  const waitForSlot = async (): Promise<void> => {
+    checkWait();
+    if (!slotLine.busy(line, Date.now()) && await ask()) return;
+    const ticket = slotLine.join(line, Date.now());
+    try {
+      let backoff = 25;
+      let askAt = Date.now();
+      let freed = slotLine.freed(line);
+      for (;;) {
+        const left = checkWait();
+        const now = Date.now();
+        const place = slotLine.place(ticket, now);
+        if (place === 0 && (now >= askAt || slotLine.freed(line) !== freed)) {
+          freed = slotLine.freed(line);
+          if (await ask()) return;
+          askAt = Date.now() + (faultSince === undefined ? backoff : MAX_ASK_MS);
+          backoff = Math.min(backoff * 2, MAX_ASK_MS);
+        }
+        const sleepMs = place === 0 ? Math.min(SlotLine.tickMs(0), Math.max(1, askAt - Date.now())) : SlotLine.tickMs(place);
+        await new Promise(resolve => setTimeout(resolve, Math.min(left, sleepMs)));
+      }
+    } finally {
+      slotLine.leave(ticket);
+    }
+  };
   const report = (slow: boolean) => ctx.runMutation(internal.llm.reportPressure, { endpointId, slow }).catch(() => null);
   try {
-    let delay = 25;
-    while (!leases.length) {
-      if (request.signal?.aborted) throw request.signal.reason;
-      const left = until - Date.now();
-      if (left <= 0) throw new LlmError("timeout", "Endpoint capacity wait exceeded the call deadline");
-      const id = await acquire();
-      if (id === "canceled") throw new LlmError("bad_request", "Review canceled", { code: "review_canceled" });
-      if (id) leases.push(id);
-      else {
-        await new Promise(resolve => setTimeout(resolve, Math.min(left, delay)));
-        delay = Math.min(delay * 2, 250);
-      }
-    }
+    await waitForSlot();
     admittedAt = Date.now();
     const queuedMs = admittedAt - queuedAt;
     const deadlineMs = Math.min(runMs, until - Date.now());
@@ -188,6 +233,7 @@ export async function governedStream(
   } finally {
     if (hedge) await hedge;
     await Promise.all(leases.map(id => ctx.runMutation(internal.llm.releaseLease, { id }).catch(() => null)));
+    if (leases.length) slotLine.free(line);
   }
 }
 
@@ -532,6 +578,12 @@ export function enqueueLaneAction<F extends LaneActionRef>(ctx: MutationCtx, inp
 /** Cancels a lane item (`enqueueLaneAction().workId`); its `onComplete` gets `{ kind: "canceled" }`. False if finished. */
 export function cancelLaneItem(ctx: MutationCtx, workId: string): boolean {
   return llmPool.cancel(ctx, workId);
+}
+
+/** Whether a lane item still waits for its slot, runs, or is over (finished or unknown). */
+export function laneItemState(ctx: MutationCtx, workId: string): "pending" | "running" | "over" {
+  const state = llmPool.status(ctx, workId)?.state;
+  return state === "pending" || state === "running" ? state : "over";
 }
 
 export interface ScheduleCompletionInput {

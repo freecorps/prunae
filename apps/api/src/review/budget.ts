@@ -5,6 +5,12 @@
  */
 
 export const STAGE_WAIT_GRACE_MS = 10 * 60_000;
+/** A running stage reports this often that it is alive. */
+export const STAGE_BEAT_MS = 20_000;
+/** Without a report for this long the invocation that ran the stage is gone. */
+export const STAGE_SILENT_MS = 90_000;
+/** Times a stage may run: a second one replaces an invocation that died, a third would not fit the review's cutoff. */
+export const STAGE_MAX_ATTEMPTS = 2;
 /** A repair call converts text it is handed; it never needs long. */
 export const REPAIR_CALL_CAP_MS = 60_000;
 

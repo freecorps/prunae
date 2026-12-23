@@ -71,6 +71,8 @@ export interface ReviewRuntime {
   now?: () => number;
   /** Overrides on top of the repository's `timeBudgetSeconds`. */
   budget?: Partial<BudgetSettings>;
+  /** How often a running stage reports that it is alive, and how long its silence may last. */
+  stageWatch?: { beatMs: number; silentMs: number };
   lookupLimits?: Partial<LookupLimits>;
   chunk?: ChunkOptions;
   filter?: FilterOptions;
