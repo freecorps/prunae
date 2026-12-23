@@ -93,25 +93,25 @@ export interface PlanPreset {
   /** Concurrent in-flight calls the plan allows. */
   concurrency: number;
   /**
-   * Estimated plan credits per rolling 5-hour window and per 7-day cycle. OpenDesign Cloud does not publish exact
-   * quotas, so these scale with the plan tier and every gauge says it is an estimate.
+   * Coding Plan credits per 7-day cycle and, on the plan that has one, per rolling 5-hour window
+   * (open-design.ai/model-credits, 2026-12). What Prunae used of them is still an estimate.
    */
-  allowance: { fiveHour: number; sevenDay: number };
+  allowance: { fiveHour?: number; sevenDay: number };
 }
 
 export const OPENDESIGN_PLANS: readonly PlanPreset[] = [
-  { id: "go", label: "Go", concurrency: 10, allowance: { fiveHour: 6, sevenDay: 60 } },
-  { id: "plus", label: "Plus", concurrency: 20, allowance: { fiveHour: 12, sevenDay: 120 } },
-  { id: "pro", label: "Pro", concurrency: 30, allowance: { fiveHour: 18, sevenDay: 180 } },
-  { id: "max", label: "Max", concurrency: 50, allowance: { fiveHour: 30, sevenDay: 300 } },
+  { id: "go", label: "Go", concurrency: 10, allowance: { fiveHour: 18, sevenDay: 55 } },
+  { id: "plus", label: "Plus", concurrency: 20, allowance: { sevenDay: 74 } },
+  { id: "pro", label: "Pro", concurrency: 30, allowance: { sevenDay: 107 } },
+  { id: "max", label: "Max", concurrency: 50, allowance: { sevenDay: 178 } },
 ];
 
 /** OpenDesign Cloud credit multipliers by model (the API's `creditMultiplier`). */
 export const OPENDESIGN_MULTIPLIERS: Readonly<Record<string, number>> = {
   "deepseek-v4.1-flash-eco": 0.27,
   "deepseek-v4.1-flash": 0.5,
-  "deepseek-v4.1-flash-eco-1214": 0.27,
-  "deepseek-v4.1-flash-1214": 0.5,
+  "deepseek-v4.1-flash-eco-1214": 1,
+  "deepseek-v4.1-flash-1214": 0.42,
 };
 
 export function providerPreset(id: ProviderId): ProviderPreset {
@@ -465,7 +465,9 @@ export function allowanceGauges(endpoint: EndpointRow, usage: EndpointUsage | un
     plan.allowance.sevenDay,
   );
   return [
-    gauge("fiveHour", "5-hour window", "Rolling 5 hours", usage?.fiveHour, plan.allowance.fiveHour),
+    ...(plan.allowance.fiveHour !== undefined
+      ? [gauge("fiveHour", "5-hour window", "Rolling 5 hours", usage?.fiveHour, plan.allowance.fiveHour)]
+      : []),
     seven?.aligned ? { ...sevenGauge, resetsAt: seven.end } : sevenGauge,
   ];
 }

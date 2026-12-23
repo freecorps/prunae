@@ -53,6 +53,11 @@ export interface ModelProfile {
    * Closed questions (per-finding verification, checks) keep their configured reasoning.
    */
   openEndedThinking?: boolean;
+  /**
+   * The provider caches prompt prefixes by itself, but only once a call that sent them has ended: parallel calls that
+   * share a long prefix are worth staggering (`coordinatePrefixes`).
+   */
+  automaticPrefixCache?: boolean;
 }
 
 export interface ModelRule extends ModelProfile {
@@ -100,6 +105,12 @@ export const OPENDESIGN_PLANS: Readonly<Record<OpenDesignPlan, PlanInfo>> = {
  */
 export const DEEPSEEK_THINKING_RESERVE_TOKENS = 8_192;
 export const DEEPSEEK_MAX_OUTPUT_TOKENS = 65_536;
+
+/**
+ * DeepSeek's peak price for V4.1 Flash. OpenDesign values usage at it at every hour, for every variant of the model:
+ * the per-call amounts of its usage page match these rates (checked 2026-12-23), not the off-peak ones, which are half.
+ */
+const DEEPSEEK_FLASH_PRICING: ModelPricing = { inputUsdPerMillion: 0.3, cachedInputUsdPerMillion: 0.006, outputUsdPerMillion: 1.2 };
 
 const OPENAI_STYLE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high"];
 const ADAPTIVE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high", "xhigh", "max"];
@@ -190,28 +201,24 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
     defaultReasoningLevels: OPENAI_STYLE_LEVELS,
     defaultMaxOutputTokens: 32_000,
     models: [
-      // Dated snapshots (`-1214`, …) bill like their base model. The non-eco 1214 snapshot caps output at 32k tokens.
-      { match: "deepseek-v4.1-flash-1214", maxOutputTokens: 32_000 },
-      {
-        match: "deepseek-v4.1-flash-eco*",
-        creditMultiplier: 0.27,
-        pricing: { inputUsdPerMillion: 0.14, cachedInputUsdPerMillion: 0.014, outputUsdPerMillion: 0.28 },
-      },
-      {
-        match: "deepseek-v4.1-flash*",
-        creditMultiplier: 0.5,
-        pricing: { inputUsdPerMillion: 0.28, cachedInputUsdPerMillion: 0.028, outputUsdPerMillion: 0.42 },
-      },
+      // Multipliers: open-design.ai/model-credits (2026-12). They are promotional and change. The page does not list
+      // `-eco-1214`, and a plan's balance fell by about its full price, without Eco's discount: it counts as 1.
+      // The 1214 snapshot also caps output at 32k tokens.
+      { match: "deepseek-v4.1-flash-1214", creditMultiplier: 0.42, maxOutputTokens: 32_000 },
+      { match: "deepseek-v4.1-flash-eco-1214", creditMultiplier: 1 },
+      { match: "deepseek-v4.1-flash-eco*", creditMultiplier: 0.27 },
+      { match: "deepseek-v4.1-flash*", creditMultiplier: 0.5 },
       // DeepSeek is either thinking or not: any thinking request maps to "high". Its reasoning tokens count against
       // `max_tokens`, so a thinking call gets room for the chain of thought on top of the answer. On open-ended review
       // prompts it reasons until any cap and never answers, so those turns run without thinking.
       {
         match: "deepseek-*",
         reasoningLevels: ["none", "high"],
-        pricing: { inputUsdPerMillion: 0.28, cachedInputUsdPerMillion: 0.028, outputUsdPerMillion: 0.42 },
+        pricing: DEEPSEEK_FLASH_PRICING,
         thinkingReserveTokens: DEEPSEEK_THINKING_RESERVE_TOKENS,
         maxOutputTokens: DEEPSEEK_MAX_OUTPUT_TOKENS,
         openEndedThinking: false,
+        automaticPrefixCache: true,
       },
     ],
     plans: OPENDESIGN_PLANS,
@@ -298,6 +305,7 @@ export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
         thinkingReserveTokens: DEEPSEEK_THINKING_RESERVE_TOKENS,
         maxOutputTokens: DEEPSEEK_MAX_OUTPUT_TOKENS,
         openEndedThinking: false,
+        automaticPrefixCache: true,
       },
     ],
   },
@@ -354,6 +362,7 @@ export interface ResolvedModelProfile {
   thinkingReserveTokens?: number;
   maxOutputTokens?: number;
   openEndedThinking?: boolean;
+  automaticPrefixCache?: boolean;
 }
 
 export function effectiveProtocol(endpoint: Pick<LlmEndpointConfig, "provider" | "protocol">): LlmProtocol {
@@ -380,6 +389,7 @@ export function resolveModelProfile(
   let thinkingReserveTokens: number | undefined;
   let maxOutputTokens: number | undefined;
   let openEndedThinking: boolean | undefined;
+  let automaticPrefixCache: boolean | undefined;
   for (const rule of rules) {
     if (!matchModel(rule.match, model) && !matchModel(rule.match, bare)) continue;
     creditMultiplier ??= rule.creditMultiplier;
@@ -389,6 +399,7 @@ export function resolveModelProfile(
     thinkingReserveTokens ??= rule.thinkingReserveTokens;
     maxOutputTokens ??= rule.maxOutputTokens;
     openEndedThinking ??= rule.openEndedThinking;
+    automaticPrefixCache ??= rule.automaticPrefixCache;
   }
   if (protocol === "anthropic-messages") anthropicThinking ??= { disable: "disabled", enable: "adaptive" };
 
@@ -401,6 +412,7 @@ export function resolveModelProfile(
   if (thinkingReserveTokens !== undefined) profile.thinkingReserveTokens = thinkingReserveTokens;
   if (maxOutputTokens !== undefined) profile.maxOutputTokens = maxOutputTokens;
   if (openEndedThinking !== undefined) profile.openEndedThinking = openEndedThinking;
+  if (automaticPrefixCache !== undefined) profile.automaticPrefixCache = automaticPrefixCache;
   return profile;
 }
 

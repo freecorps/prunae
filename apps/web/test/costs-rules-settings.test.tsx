@@ -196,25 +196,21 @@ describe("costs & models: endpoint dialog", () => {
 describe("costs & models: allowance and spend", () => {
   useCleanPage();
 
-  it("formats the rolling 5h window and the plan-aligned 7d cycle with lane concurrency", async () => {
+  it("formats the plan-aligned 7d cycle with lane concurrency", async () => {
     openView("costs");
     const panel = await screen.findByRole("region", { name: "OpenDesign Cloud · Pro allowance" });
     expect(panel.textContent).toContain("Estimated from Prunae usage ledger");
     expect(panel.textContent).toContain("Pro plan");
 
-    const five = within(panel).getByTestId("gauge-fiveHour");
-    expect(five.textContent).toContain("5-hour window");
-    expect(five.textContent).toContain("Rolling 5 hours");
-    expect(five.textContent).toContain("38%");
-    expect(five.textContent).toContain("6.84 cr / 18.0 cr");
-    expect(five.textContent).toContain("$13.68 · 214 calls");
-    const fiveMeter = within(panel).getByRole("meter", { name: "5-hour window allowance" });
-    expect(fiveMeter.getAttribute("aria-valuetext")).toBe("6.84 cr of 18.0 cr (38%)");
+    // Only the Go plan has a 5-hour window.
+    expect(within(panel).queryByTestId("gauge-fiveHour")).toBeNull();
+    const meter = within(panel).getByRole("meter", { name: "7-day cycle allowance" });
+    expect(meter.getAttribute("aria-valuetext")).toBe("71.2 cr of 107.0 cr (67%)");
 
     const seven = within(panel).getByTestId("gauge-sevenDay");
     expect(seven.textContent).toContain("7-day cycle");
-    expect(seven.textContent).toContain("40%");
-    expect(seven.textContent).toContain("71.2 cr / 180.0 cr");
+    expect(seven.textContent).toContain("67%");
+    expect(seven.textContent).toContain("71.2 cr / 107.0 cr");
     expect(seven.textContent).toContain("resets in 3d 18h");
     expect(seven.textContent).toContain("Aligned to plan start");
     expect(seven.textContent).toContain("$142.40 · 2,310 calls");
@@ -265,7 +261,7 @@ describe("costs & models: allowance and spend", () => {
   it("computes gauges and countdowns from ledger windows", () => {
     const now = Date.UTC(2026, 11, 16, 12);
     const endpoint = {
-      planId: "max",
+      planId: "go",
       lanes: { chat: 50, review: 48, background: 48 },
     } as unknown as EndpointRow;
     const totals = { calls: 3, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningTokens: 0 };
@@ -279,13 +275,13 @@ describe("costs & models: allowance and spend", () => {
         aligned: true,
         ...totals,
         estimatedUsd: 3,
-        estimatedPlanCredits: 1.5,
+        estimatedPlanCredits: 0.55,
       },
     });
     // Over the limit clamps to a full gauge; the aligned cycle resets at its end.
     expect(five?.ratio).toBe(1);
     expect(five?.resetsAt).toBeUndefined();
-    expect(seven?.ratio).toBeCloseTo(0.005);
+    expect(seven?.ratio).toBeCloseTo(0.01);
     expect(seven?.resetsAt).toBe(now + 6 * DAY);
     expect(allowanceGauges({ ...endpoint, planId: undefined } as unknown as EndpointRow, undefined)).toEqual([]);
 

@@ -143,9 +143,17 @@ with one checklist drawn from the defect families of our labelled review data (`
   pack and diff. Pass-specific claims, prior findings and checklists follow that prefix. Direct Anthropic requests
   mark the system and shared material with ephemeral cache breakpoints. Proxies and other providers keep their
   existing request shapes. The ledger estimates cache write premiums separately from raw input and cache hits.
-  Within a part and endpoint, matching Anthropic passes let one call begin first. Peers start when it receives
-  its first event or finishes, or after 20% of their deadline (at most three seconds). This wait counts against
-  their deadline. Reuse remains provider-dependent, so measure spend and cache hits together.
+  Within a part and endpoint, matching passes let one call begin first (`coordinatePrefixes`). On Anthropic, peers
+  start when it receives its first event. DeepSeek writes its automatic cache as a call ends, so there peers wait for
+  the first call to finish, when they share at least 16,000 characters. Either wait ends early if that call fails and
+  after 20% of the peer's deadline (at most three and six seconds), and it counts against that deadline. Reuse
+  remains provider-dependent, so measure spend and cache hits together.
+- **Refused lookups stay in the conversation.** The last turn of a pass keeps the lookup tools, because a shorter tool
+  list rewrites the head of the prompt and misses the cache. A model that asks for another lookup there gets it back
+  as refused (`/turn<n>/submit`). Only if it asks again is the turn sent with `submit_review` alone
+  (`/turn<n>/submit-only`), which pays for the whole prompt once more.
+- **Interrupted calls count.** A call cut off after its stream started never delivers its usage report but is still
+  billed. The ledger records an estimate from the text sent and received (4 characters per token, no cache hits).
 - **Context budget.** The pipeline targets 50% to 100% of the configured pack limit for supplementary references and
   tests, based on estimated diff tokens, file count and hunk count. Split, oversized and sensitive parts retain the
   full target. Instructions and enclosing scopes can use the full limit. Pack diagnostics report the target,

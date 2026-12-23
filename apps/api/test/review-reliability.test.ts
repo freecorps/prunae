@@ -259,7 +259,7 @@ describe("generation passes of a part", () => {
     expect(outcome).toMatchObject({ status: "degraded", path: "degraded", findings: [expect.objectContaining({ title: FINDING.title })] });
   });
 
-  it("resends the last turn with submit_review alone when the model still asks for a lookup there", async () => {
+  it("refuses a lookup asked for on the last turn within the same conversation, keeping the prefix cache", async () => {
     let n = 0;
     const llm = scripted((meta) => {
       if (meta.label.endsWith("/turn2/submit")) return tool("submit_review", { findings: [FINDING] });
@@ -273,8 +273,35 @@ describe("generation passes of a part", () => {
       generation: passes({ lookupRounds: 1 }),
     });
     expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/logic/turn2", "part-0/logic/turn2/submit"]);
+    const last = llm.call("part-0/logic/turn2")!;
+    const refused = llm.call("part-0/logic/turn2/submit")!;
+    expect(refused.tools).toEqual(last.tools);
+    expect(refused.toolChoice).toEqual(last.toolChoice);
+    expect(refused.messages.slice(0, last.messages.length)).toEqual(last.messages);
+    expect(refused.messages.slice(last.messages.length)).toMatchObject([
+      { role: "assistant", toolCalls: [{ id: "lk2" }] },
+      { role: "tool", toolCallId: "lk2", isError: true },
+      { role: "user", content: expect.stringContaining("submit_review") },
+    ]);
+    expect(outcome).toMatchObject({ status: "completed", lookupCalls: 1 });
+  });
+
+  it("resends the last turn with submit_review alone when the model asks for a lookup again after the refusal", async () => {
+    let n = 0;
+    const llm = scripted((meta) => {
+      if (meta.label.endsWith("/turn2/submit-only")) return tool("submit_review", { findings: [FINDING] });
+      n++;
+      return reply({ toolCalls: [{ id: `lk${n}`, name: "read_file", arguments: JSON.stringify({ path: "src/tax.ts" }) }], finishReason: "tool_calls" });
+    });
+    const outcome = await runReviewPart(part, {
+      ...partDeps(llm.complete),
+      reasoningEffort: "none",
+      lookups: async (calls) => lookupRound(calls),
+      generation: passes({ lookupRounds: 1 }),
+    });
+    expect(llm.labels()).toEqual(["part-0/logic/turn1", "part-0/logic/turn2", "part-0/logic/turn2/submit", "part-0/logic/turn2/submit-only"]);
     expect(llm.call("part-0/logic/turn2")!.tools?.map((t) => t.name)).toContain("read_file");
-    const resent = llm.call("part-0/logic/turn2/submit")!;
+    const resent = llm.call("part-0/logic/turn2/submit-only")!;
     expect(resent.tools?.map((t) => t.name)).toEqual(["submit_review"]);
     expect(resent.messages).toEqual(llm.call("part-0/logic/turn2")!.messages);
     expect(outcome).toMatchObject({ status: "completed", lookupCalls: 1 });

@@ -244,7 +244,7 @@ function OverviewContent() {
   const openDesignEndpoint = costsData.endpoints.find(
     (e) => e.enabled && e.provider === "opendesign" && e.planId !== undefined,
   );
-  const fiveHourGauge = openDesignEndpoint
+  const planGauge = openDesignEndpoint
     ? allowanceGauges(openDesignEndpoint, costsData.usage[openDesignEndpoint.id])[0]
     : undefined;
   const pulse = pulseState.pulse;
@@ -283,7 +283,7 @@ function OverviewContent() {
       {pulseState.status === "error" && !preview ? (
         <p className="text-[12px] text-muted-foreground">Activity unavailable: {pulseState.error}</p>
       ) : null}
-      <KpiStrip pulse={pulse} allowance={fiveHourGauge} now={now} loading={pulseState.status === "loading"} />
+      <KpiStrip pulse={pulse} allowance={planGauge} now={now} loading={pulseState.status === "loading"} />
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
         <NeedsAttention reviews={attentionReviews(reviewsData.reviews, now)} pendingRules={pendingRules} now={now} />
         <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-1">

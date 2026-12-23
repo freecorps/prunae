@@ -87,7 +87,7 @@ import { coordinatePrefixes } from "../src/llm/client.ts";
 import { isLlmError, LlmError } from "../src/llm/errors.ts";
 import { activeEndpoint, exhaustedUntil, nextUsable } from "../src/llm/failover.ts";
 import { openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
-import type { ReasoningLevel } from "../src/llm/types.ts";
+import type { ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { resolveRoleReasoning } from "../src/review/roleReasoning.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings, STAGE_WAIT_GRACE_MS, type ReviewBudgetPlan } from "../src/review/budget.ts";
 import {
@@ -484,13 +484,15 @@ function completer(
   });
   let current = { endpoint: start, options: optionsFor(start), coordinate: coordinatePrefixes() };
   const spent = new Set<string>();
-  const run = async (request: Parameters<CompleteFn>[0], label: string) => {
+  /** `sentTo` always names the endpoint of the latest attempt: `current` may move on while a call is in flight. */
+  const run = async (request: Parameters<CompleteFn>[0], label: string, sentTo: { endpoint: Doc<"llmEndpoints"> }) => {
     for (;;) {
       const using = current;
+      sentTo.endpoint = using.endpoint;
       try {
         const result = await using.coordinate(using.options, request, (options, req) =>
           governedStream(ctx, using.endpoint._id, options, req));
-        return { result, endpoint: using.endpoint };
+        return result;
       } catch (error) {
         if (!isLlmError(error) || error.category !== "quota_exhausted") throw error;
         spent.add(using.endpoint._id);
@@ -509,28 +511,38 @@ function completer(
       }
     }
   };
-  return async (request, meta) => {
-    const { result, endpoint } = await run(request, meta.label);
-    const model = result.model ?? request.model;
-    const cost = estimateCallCost(endpoint, model, result.usage);
+  const record = async (endpoint: Doc<"llmEndpoints">, model: string, usage: TokenUsage, durationMs: number, meta: Parameters<CompleteFn>[1]) => {
+    const cost = estimateCallCost(endpoint, model, usage);
     try {
       await ctx.runMutation(internal.usage.record, {
         endpointId: endpoint._id,
         reviewId,
         stage: meta.stage,
         model,
-        inputTokens: result.usage.inputTokens,
-        cachedInputTokens: result.usage.cachedInputTokens,
-        outputTokens: result.usage.outputTokens,
-        reasoningTokens: result.usage.reasoningTokens,
+        inputTokens: usage.inputTokens,
+        cachedInputTokens: usage.cachedInputTokens,
+        outputTokens: usage.outputTokens,
+        reasoningTokens: usage.reasoningTokens,
         estimatedUsd: cost.estimatedUsd,
         estimatedPlanCredits: cost.estimatedPlanCredits,
-        durationMs: result.latencyMs,
+        durationMs,
       });
     } catch (error) {
       console.error(`prunae: usage record for ${meta.label} failed: ${describe(error)}`);
     }
-    return result;
+  };
+  return async (request, meta) => {
+    const started = now();
+    const sentTo = { endpoint: current.endpoint };
+    try {
+      const result = await run(request, meta.label, sentTo);
+      await record(sentTo.endpoint, result.model ?? request.model, result.usage, result.latencyMs, meta);
+      return result;
+    } catch (error) {
+      // A call cut off mid-stream is billed too: record what it is estimated to have used.
+      if (isLlmError(error) && error.usage) await record(sentTo.endpoint, request.model, error.usage, now() - started, meta);
+      throw error;
+    }
   };
 }
 

@@ -580,8 +580,8 @@ describe("usage ledger", () => {
     );
     await waitFor(() => poolStatus(shard), (s) => idle(s) && s.stats.totals.succeeded === 3);
 
-    // Preset pricing for deepseek-v4.1-flash: (600·0.28 + 400·0.028 + 200·0.42) / 1e6 = 0.0002632 USD; credits ×0.5; costScale ×2.
-    const presetPrice = ((600 * 0.28 + 400 * 0.028 + 200 * 0.42) / 1_000_000) * 2;
+    // Preset pricing for deepseek-v4.1-flash: (600·0.3 + 400·0.006 + 200·1.2) / 1e6 = 0.0004224 USD; credits ×0.5; costScale ×2.
+    const presetPrice = ((600 * 0.3 + 400 * 0.006 + 200 * 1.2) / 1_000_000) * 2;
     // Explicit pricing: (600·2 + 400·0.5 + 200·8) / 1e6 = 0.003 USD; the SSE stream reports the model it ran.
     const explicit = 0.003 * 2;
 
