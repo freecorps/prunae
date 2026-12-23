@@ -6,10 +6,25 @@ export type CiEvidence = {
   location?: { path: string; line: number };
 };
 
+const RUNNER_FAILURE = /^(?:error: )?(?:(?:the )?(?:(?:self-)?hosted )?runner(?:: .{1,160}?)? (?:(?:has )?lost communication|is offline)|(?:(?:the server|github) )?(?:has )?lost communication with the runner|failed to acquire (?:a )?runner)\b/i;
+// The phrase opens the message or closes an error chain ("write /x: no space left on device").
+const DISK_FULL = /(?:^|(?<!ENOSPC)[:\]] )(?:(?:npm (?:err!|error) )?(?:nospc |error )?ENOSPC[:,] )?no space left on device(?=$|[.,:;]| [:(@[])/i;
+// Test reporters, optionally behind a workspace prefix ("core test: ✓ title").
+const TEST_REPORT = /[✓✔√×✗✘❯●○↓]|(?:^|: )\s*(?:(?:PASS|FAIL|(?:not )?ok)\b|\((?:pass|fail|skip|todo)\)|-{1,3} |=== |# Subtest|\d+\) )/;
+
+// Logs also carry test titles and assertions that quote these phrases; only the message itself counts.
+function isRunnerFailure(row: string): boolean {
+  const message = row.trim()
+    .replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s*/, "")
+    .replace(/^(?:##\[error\]|::error(?: .*?)?::)\s*/, "")
+    .replace(/(?<!\w)(?:'[^']*(?:'|$)|"[^"]*(?:"|$)|`[^`]*(?:`|$))/g, '""');
+  return RUNNER_FAILURE.test(message) || (DISK_FULL.test(message) && !TEST_REPORT.test(message));
+}
+
 // Only promote locations confirmed by the diff. No raw messages or environment values leave the parser.
 export function diagnoseCi(log: string, diff: string): CiEvidence {
   const clean = log.replace(/\x1b\[[0-9;]*m/g, "").replaceAll("\\", "/");
-  if (/runner (?:has )?lost communication|lost communication with the runner|no space left on device|failed to acquire (?:a )?runner|runner is offline|hosted runner:[^\n]{1,160} lost communication with the server/i.test(clean)) {
+  if (clean.split("\n").some(isRunnerFailure)) {
     return { kind: "infrastructure" };
   }
   const files = parseUnifiedDiff(diff);

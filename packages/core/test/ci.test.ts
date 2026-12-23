@@ -44,4 +44,51 @@ describe("CI evidence", () => {
       .toEqual({ kind: "test" });
     expect(diagnoseCi("prunae-web build: error: Failed to resolve vite command", diff)).toEqual({ kind: "job" });
   });
+
+  it.each([
+    "✓ retries when runner is offline",
+    "   ✓ test/disk.test.ts > handles 'no space left on device' 3ms",
+    "prunae-core test: ✓ disk > reports ENOSPC: no space left on device",
+    "(pass) disk > write /x: no space left on device [0.10ms]",
+    "ok 12 - maps error: no space left on device",
+    "  - explains failure: no space left on device",
+    "PASS test/runner.test.ts > runner has lost communication",
+    "    handles ENOSPC: no space left on device",
+    "AssertionError: expected 'ENOSPC: no space left on device, write' to be undefined",
+    "##[error]Error: expected \"The runner has lost communication\" to equal \"\"",
+    "const message = `failed to acquire runner`;",
+  ])("does not mistake a quoted runner failure for a real one: %s", (line) => {
+    const log = [line, "##[error]src/app.ts(2,1): error TS2304: Cannot find name 'broken'."]
+      .map(row => `2026-12-23T18:00:00.0000000Z ${row}`).join("\r\n");
+    const { kind, location } = diagnoseCi(log, diff);
+    expect(kind).not.toBe("infrastructure");
+    expect(location).toEqual({ path: "src/app.ts", line: 2 });
+  });
+
+  it.each([
+    "##[error]The self-hosted runner: build-01 lost communication with the server. Verify the machine is running.",
+    "::error title=Runner::The hosted runner: GitHub Actions 1 lost communication with the server.",
+    "Lost communication with the runner",
+    "The runner is offline.",
+    "##[error]Failed to acquire a runner for this job",
+    "##[error]No space left on device : '/home/runner/runners/2.330.0/_diag/Worker.log'",
+    "Unhandled exception. System.IO.IOException: No space left on device : '/home/runner/x.log'",
+    "npm error nospc ENOSPC: no space left on device, write",
+    "Error: ENOSPC: no space left on device, write",
+    "ERROR: failed to solve: write /var/lib/docker/x: no space left on device",
+    "fatal: cannot create directory at 'src/app': No space left on device",
+    "OSError: [Errno 28] No space left on device: '/tmp/x'",
+    "error: could not write output: No space left on device (os error 28)",
+  ])("recognises an emitted runner failure: %s", (line) => {
+    const log = `src/app.ts(2,1): error TS2304\n2026-12-23T18:00:00.0000000Z ${line}\r\n`;
+    expect(diagnoseCi(log, diff)).toEqual({ kind: "infrastructure" });
+  });
+
+  it("scans hostile log lines in linear time", () => {
+    const started = performance.now();
+    for (const part of ["'", " '\"`", "runner: ", "::error ", ": ", "no space left on device", "0"]) {
+      expect(diagnoseCi(part.repeat(200_000), diff).kind).toBe("job");
+    }
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
 });
