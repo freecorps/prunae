@@ -146,6 +146,15 @@ export interface ReviewDiagnostics {
 }
 
 export interface ReviewDetail {
+  intent?: {
+    id: string;
+    issue: number;
+    line: number;
+    text: string;
+    status: "met" | "contradicted" | "inconclusive";
+    path?: string;
+    codeLine?: number;
+  }[];
   ci?: {
     runId: number;
     attempt: number;

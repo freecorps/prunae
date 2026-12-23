@@ -236,3 +236,17 @@ Only same-repository issues are read. More than five links or missing access mak
 Each issue contributes up to ten checklist items or lines under Acceptance criteria or Requirements
 (including Portuguese headings), each at most 400 characters. Issue edits and PR description edits
 refresh the latest completed review when it is still the latest round. No criteria means no decision.
+
+The dashboard's Acceptance criteria table is private to the organization. After a review completes,
+one background verification call evaluates up to 12 criteria against the full current PR diff, including
+earlier commits on incremental rounds. It uses up to four saved Context Packs (6,000 characters each).
+A diff over 80,000 characters is skipped. Review exclusions, default file filters, common credential
+paths, documentation and files with detected secrets are omitted from the diff sent to the model. Excess criteria and missing evidence stay inconclusive.
+Issue edit webhooks refresh at most 50 linked PRs. Decisions are scoped to the review head and issue
+versions. An unchanged edit can reuse completed evidence.
+
+The configured critique model takes precedence over the review model. Enabling this feature sends
+redacted criteria, code and context to the configured endpoint and records usage under the intent stage.
+The model must quote an added implementation line exactly. Test-only references cannot support a
+decision. Treat the result as a suggestion for human review. It never changes the PR verdict, posts
+a GitHub comment or blocks the main review.
