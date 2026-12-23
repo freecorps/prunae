@@ -67,10 +67,21 @@ export interface ModelRolesProps {
  * Which endpoint and model each pipeline role runs on. Fetches live `/models` from each connected endpoint and lets
  * the user either pick from the list or switch into a custom model ID input.
  */
-export function ModelRoles({ roles, endpoints, onChange }: ModelRolesProps) {
+export function ModelRoles(props: ModelRolesProps) {
   const { session, client, activeOrg } = useSession();
   const live =
     session?.mode === "live" && client !== null && activeOrg !== null && !activeOrg.id.startsWith("personal_");
+  const shard = live ? activeOrg.shard : null;
+  return <ModelRolesTable key={shard} {...props} client={client} shard={shard} />;
+}
+
+function ModelRolesTable({
+  roles,
+  endpoints,
+  onChange,
+  client,
+  shard,
+}: ModelRolesProps & { client: ReturnType<typeof useSession>["client"]; shard: string | null }) {
   const [catalogByEndpoint, setCatalogByEndpoint] = useState<Record<string, ModelCatalogState>>({});
 
   const activeEndpointIds = useMemo(() => {
@@ -83,7 +94,7 @@ export function ModelRoles({ roles, endpoints, onChange }: ModelRolesProps) {
 
   const fetchModels = useCallback(
     async (endpointId: string, announce = false) => {
-      if (!live || !client || !activeOrg) return;
+      if (!client || !shard) return;
       setCatalogByEndpoint((prev) => ({
         ...prev,
         [endpointId]: {
@@ -93,7 +104,7 @@ export function ModelRoles({ roles, endpoints, onChange }: ModelRolesProps) {
         },
       }));
       try {
-        const res = await client.action(LIST_MODELS_REF, { endpointId }, { shard: activeOrg.shard });
+        const res = await client.action(LIST_MODELS_REF, { endpointId }, { shard });
         setCatalogByEndpoint((prev) => ({
           ...prev,
           [endpointId]: {
@@ -119,44 +130,19 @@ export function ModelRoles({ roles, endpoints, onChange }: ModelRolesProps) {
         if (announce) toast.error("Could not list models", { description: message });
       }
     },
-    [activeOrg, client, live],
+    [client, shard],
   );
 
+  // Requests belong to this shard, even when roles change before the response arrives.
   const requestedRef = useRef<Set<string>>(new Set());
-
   useEffect(() => {
-    if (!live || !client || !activeOrg) return;
-    const missing = activeEndpointIds.filter((id) => !requestedRef.current.has(id));
-    if (missing.length === 0) return;
-    let cancelled = false;
-    for (const id of missing) {
+    if (!shard) return;
+    for (const id of activeEndpointIds) {
+      if (requestedRef.current.has(id)) continue;
       requestedRef.current.add(id);
-      void client
-        .action(LIST_MODELS_REF, { endpointId: id }, { shard: activeOrg.shard })
-        .then((res) => {
-          if (cancelled) return;
-          setCatalogByEndpoint((prev) => ({
-            ...prev,
-            [id]: {
-              loading: false,
-              models: res.models,
-              source: res.source,
-              ...(res.error ? { error: res.error } : {}),
-            },
-          }));
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setCatalogByEndpoint((prev) => ({
-            ...prev,
-            [id]: { loading: false, models: [], source: "fallback" },
-          }));
-        });
+      void fetchModels(id);
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [activeEndpointIds, activeOrg, client, live]);
+  }, [activeEndpointIds, fetchModels, shard]);
 
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
@@ -181,7 +167,7 @@ export function ModelRoles({ roles, endpoints, onChange }: ModelRolesProps) {
                 endpoint={endpoint}
                 endpoints={endpoints}
                 catalog={catalog}
-                canRefresh={Boolean(live && endpoint?.enabled)}
+                canRefresh={Boolean(shard && endpoint?.enabled)}
                 onRefresh={() => {
                   if (endpoint) void fetchModels(endpoint.id, true);
                 }}
