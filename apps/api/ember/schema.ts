@@ -1,4 +1,4 @@
-import { issueSnapshot } from "../src/github/intent.ts";
+import { decision, issueSnapshot } from "../src/github/intent.ts";
 import { ciDiagnosis } from "../src/github/ciDiagnosis.ts";
 import { vBacktestConfig } from "../src/quality/config.ts";
 import { vFindingVerifier } from "../src/review/verifierRow.ts";
@@ -243,6 +243,7 @@ export default defineSchema({
       issueNumber: v.number(),
       prNumber: v.number(),
       snapshot: v.optional(issueSnapshot),
+      decisions: v.optional(v.array(decision)),
     }).index("by_pr", ["repoId", "prNumber"]).index("by_review", ["reviewId"]).index("by_issue", ["repoId", "issueNumber"]),
 
     ciRuns: defineTable({

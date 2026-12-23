@@ -1,3 +1,4 @@
+import { intentSummary } from "./intent";
 import { ciEnabled, currentHead } from "./ci";
 import { countFindings } from "../src/overview/pulse.ts";
 import { refreshPulse } from "./overview";
@@ -146,7 +147,8 @@ export const get = query({
         .eq("prNumber", review.prNumber).eq("headSha", review.headSha)).take(100)
         .flatMap(run => run.diagnosis ? [{ runId: run.runId, attempt: run.attempt, ...run.diagnosis }] : [])
       : [];
-    return { review: withLiveUsage(ctx, review), parts, findings, ...(ci.length ? { ci } : {}) };
+    const intent = intentSummary(ctx.db, review);
+    return { review: withLiveUsage(ctx, review), parts, findings, ...(intent.length ? { intent } : {}), ...(ci.length ? { ci } : {}) };
   },
 });
 

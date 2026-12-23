@@ -99,6 +99,7 @@ export interface LiveFindingDoc {
 }
 
 export interface LiveReviewGet {
+  intent?: ReviewDetail["intent"];
   ci?: ReviewDetail["ci"];
   review: LiveReviewDoc;
   parts: LiveReviewPartDoc[];
@@ -183,6 +184,7 @@ export function toReviewRow(doc: LiveReviewDoc, repoFullName: string): ReviewRow
 
 export function toReviewDetail(value: LiveReviewGet, repoFullName: string): ReviewDetail {
   return {
+    ...(value.intent?.length ? { intent: value.intent } : {}),
     ...(value.ci?.length ? { ci: value.ci } : {}),
     review: toReviewRow(value.review, repoFullName),
     parts: value.parts.map(({ _id, ...part }) => ({ id: _id, ...part })).sort((a, b) => a.partIndex - b.partIndex),

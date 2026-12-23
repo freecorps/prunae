@@ -126,7 +126,7 @@ export interface PremergeSummary {
   error?: string;
 }
 
-function completer(ctx: ActionCtx, endpoint: Doc<"llmEndpoints">, reviewId: Id<"reviews">): CompleteFn {
+export function completer(ctx: ActionCtx, endpoint: Doc<"llmEndpoints">, reviewId: Id<"reviews">, stage = "premerge_checks"): CompleteFn {
   const runtime = getReviewRuntime();
   const apiKey = resolveApiKey(ctx.env, endpoint.secretRef);
   const options = {
@@ -148,7 +148,7 @@ function completer(ctx: ActionCtx, endpoint: Doc<"llmEndpoints">, reviewId: Id<"
       await ctx.runMutation(internal.usage.record, {
         endpointId: endpoint._id,
         reviewId,
-        stage: "premerge_checks",
+        stage,
         model,
         inputTokens: result.usage.inputTokens,
         cachedInputTokens: result.usage.cachedInputTokens,
