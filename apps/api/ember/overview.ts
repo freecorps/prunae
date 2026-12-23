@@ -20,7 +20,7 @@ const MAX_DAYS = 60;
 const DEFAULT_DAYS = 14;
 /** Reviews one dashboard query reads, newest first: with the bounds below, always under Ember's 16,384 documents. */
 const MAX_REVIEWS = 8_000;
-/** Findings `pulse` reads for reviews that have no counters yet. */
+/** `pulse` stops counting reviews that have no counters yet once it has read this many findings. */
 const MAX_LEGACY_FINDINGS = 4_000;
 
 /** Reviews started in `[from, to]`, newest first. */
@@ -54,8 +54,8 @@ export const pulse = query({
     // Reviews start with counters. Rows from before them are counted here until the rollup backfill reaches them.
     let left = MAX_LEGACY_FINDINGS;
     for (const review of reviews) {
-      if (review.pulseCounts || left === 0) continue;
-      const findings = ctx.db.query("findings").withIndex("by_review", (q) => q.eq("reviewId", review._id)).take(left);
+      if (review.pulseCounts || left <= 0) continue;
+      const findings = ctx.db.query("findings").withIndex("by_review", (q) => q.eq("reviewId", review._id)).collect();
       left -= findings.length;
       review.pulseCounts = countFindings(findings);
     }
