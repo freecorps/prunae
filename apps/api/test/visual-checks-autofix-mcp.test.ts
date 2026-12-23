@@ -1103,3 +1103,32 @@ describe("#28 outbound webhooks, weekly digest and MCP", () => {
     expect(getMissing.status).toBe(200);
   });
 });
+
+it("refreshes private intent criteria on edits and invalidates them on lost access", async () => {
+  const headSha = "e".repeat(40);
+  const org = await setupOrg({ login: "IntentPilot", installationId: 9711, githubRepoId: 9712, repo: "svc", files: {}, heads: { 7: headSha } });
+  let version = 1;
+  org.runtime({ github: () => {
+    const client = new GitHubClient({ auth: { token: "test" }, fetch: org.github.fetch });
+    client.linkedIssues = async () => {
+      if (version === 3) throw new Error("denied");
+      return [{ number: 12, version: String(version), body: "- [ ] Revoke sessions " + version }];
+    };
+    return client;
+  } });
+  await ok("mutation", "profiles:setOrgDefaults", { values: { "intent.enabled": true } }, org.shard);
+  const reviewId = await seedReview(org, { prNumber: 7, headSha });
+  const read = async () => (await ok("query", "reviews:get", { reviewId }, org.shard)).review;
+  const edit = () => deliver("issues", { action: "edited", repository: repoPayload(org.githubRepoId, org.fullName),
+    installation: { id: org.installationId }, issue: { number: 12 } });
+  await waitFor(read, r => r.intentStatus === "ready");
+  version++;
+  await edit();
+  await waitFor(read, r => r.intentRevision === 2 && r.intentStatus === "ready");
+  version++;
+  await edit();
+  await waitFor(read, r => r.intentRevision === 3 && r.intentStatus === "unavailable");
+  version++;
+  await edit();
+  await waitFor(read, r => r.intentRevision === 4 && r.intentStatus === "ready");
+});

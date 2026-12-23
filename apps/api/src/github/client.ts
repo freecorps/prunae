@@ -1010,6 +1010,29 @@ export class GitHubClient {
     });
   }
 
+  async linkedIssues(owner: string, repo: string, number: number, head: string) {
+    const data = await this.graphql(`query Intent($owner:String!, $repo:String!, $number:Int!) {
+      repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
+        headRefOid state closingIssuesReferences(first:6) { nodes { number repository { nameWithOwner } } }
+      } }
+    }`, { owner, repo, number });
+    const pr = asObject(asObject(data.repository, "repository").pullRequest, "pullRequest");
+    if (pr.state !== "OPEN" || pr.headRefOid !== head) return null;
+    const refs = asArray(asObject(pr.closingIssuesReferences, "links").nodes, "issues");
+    if (refs.length > 5) throw invalid("too many linked issues");
+    const issues = [];
+    for (const ref of refs) {
+      const issue = asObject(ref, "issue");
+      if (str(asObject(issue.repository, "repository"), "nameWithOwner").toLowerCase() !== `${owner}/${repo}`.toLowerCase()) continue;
+      const id = num(issue, "number");
+      const item = asObject(await this.#get(`${repoPath(owner, repo)}/issues/${seg(id)}`), "issue");
+      if (item.pull_request || num(item, "number") !== id || str(item, "repository_url").toLowerCase() !==
+        this.#url(repoPath(owner, repo)).toLowerCase()) throw invalid("unexpected issue");
+      issues.push({ number: id, version: str(item, "updated_at"), body: optStr(item, "body") ?? "" });
+    }
+    return issues;
+  }
+
   async failedWorkflowJob(owner: string, repo: string, runId: number, attempt: number) {
     const path = `${repoPath(owner, repo)}/actions/runs/${runId}/attempts/${attempt}/jobs`;
     const page = asObject(await this.#get(path, { per_page: 100 }), "workflow jobs");

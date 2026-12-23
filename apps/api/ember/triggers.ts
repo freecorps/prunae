@@ -1,4 +1,13 @@
 import { defineTriggers } from "./_generated/server";
 import { onReviewChange } from "./rollups";
 
-export default defineTriggers({ reviews: onReviewChange });
+import { queueIntent } from "./intent";
+
+export default defineTriggers({
+  reviews(ctx, change) {
+    onReviewChange(ctx, change);
+    if (change.newDoc?.status === "completed" && change.oldDoc?.status !== "completed") {
+      queueIntent(ctx, change.newDoc);
+    }
+  },
+});

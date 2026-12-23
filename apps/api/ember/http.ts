@@ -142,6 +142,7 @@ export type ReviewSkipReason =
   | "pr_closed";
 
 export type WebhookDispatch =
+  | { kind: "intent" }
   | { kind: "ci"; status: string }
   | { kind: "corrections"; recorded: number }
   | { kind: "ignored"; reason: string }
@@ -633,6 +634,20 @@ async function onWorkflowRun(ctx: ActionCtx, action: string, payload: Json): Pro
 }
 
 async function dispatch(ctx: ActionCtx, event: string, action: string, payload: Json): Promise<WebhookDispatch> {
+  if ((event === "issues" && ["edited", "deleted", "transferred"].includes(action)) ||
+      (event === "pull_request" && action === "edited")) {
+    const repo = repoContext(payload);
+    const issue = event === "issues";
+    const number = num(obj(issue ? payload.issue : payload.pull_request), "number");
+    const route = repo && await resolveRoute(ctx, repo);
+    if (!repo || !positiveId(number) || !route || route.suspended || route.githubInstallationId !== repo.installationId) {
+      return { kind: "ignored", reason: "repository_unavailable" };
+    }
+    await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.intent.refresh, {
+      githubRepoId: repo.githubRepoId, number, issue,
+    });
+    return { kind: "intent" };
+  }
   switch (event) {
     case "workflow_run":
       return onWorkflowRun(ctx, action, payload);
