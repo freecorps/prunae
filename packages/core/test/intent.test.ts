@@ -7,3 +7,31 @@ it("extracts source lines without examples or comments", () => {
   expect(acceptanceCriteria(body)).toEqual([{ line: 2, text: "Revoke sessions" }, { line: 7, text: "Bloquear acesso" }]);
   expect(fileMayOverride("intent.enabled", "all")).toBe(false);
 });
+
+it("keeps the section open under deeper headings", () => {
+  const body = ["## Acceptance criteria", "### Login", "- a", "#### Errors", "- b", "### Logout", "- c", "## Notes", "- d"].join("\n");
+  expect(acceptanceCriteria(body)).toEqual([{ line: 3, text: "a" }, { line: 5, text: "b" }, { line: 7, text: "c" }]);
+});
+
+it("ends the section at a same or higher level heading unless it opens another section", () => {
+  expect(acceptanceCriteria("### Requirements\n- a\n### Notes\n- b")).toEqual([{ line: 2, text: "a" }]);
+  expect(acceptanceCriteria("### Requirements\n- a\n# Notes\n- b\n#### Deeper\n- c")).toEqual([{ line: 2, text: "a" }]);
+  expect(acceptanceCriteria("## Requirements\n- a\n## Acceptance criteria\n### Login\n- b\n##\n- c"))
+    .toEqual([{ line: 2, text: "a" }, { line: 5, text: "b" }]);
+});
+
+it("keeps the outer section level when a section title is nested in it", () => {
+  for (const nested of ["### Requirements", "Requirements:"]) {
+    expect(acceptanceCriteria(`## Acceptance criteria\n${nested}\n- a\n### Logout\n- b\n## Notes\n- c`))
+      .toEqual([{ line: 3, text: "a" }, { line: 5, text: "b" }]);
+  }
+});
+
+it("ends a plain text section at any heading", () => {
+  expect(acceptanceCriteria("Requirements:\n- a\n###### Notes\n- b")).toEqual([{ line: 2, text: "a" }]);
+});
+
+it("does not treat an issue reference as a heading", () => {
+  expect(acceptanceCriteria("## Requirements\n- a\n#123 must be closed\n- #124 must be closed"))
+    .toEqual([{ line: 2, text: "a" }, { line: 4, text: "#124 must be closed" }]);
+});
