@@ -223,6 +223,8 @@ after redaction and extraction. Only structured evidence is saved on the org sha
 log storage, or public GitHub comments are involved.
 
 A compiler diagnostic or Actions annotation must match an added line in the PR diff to show a location.
+A package-relative path, as printed by tools run inside a monorepo package, is matched only when a single
+changed file has it.
 Missing coordinates, unavailable diffs or diffs over two million characters yield job-level information.
 Runner outages are reported separately. A location is a lead to verify by rerunning the step, not proof of
 causation. Disable the dashboard setting to stop analysis and hide existing summaries.

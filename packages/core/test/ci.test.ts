@@ -91,4 +91,45 @@ describe("CI evidence", () => {
     }
     expect(performance.now() - started).toBeLessThan(2_000);
   });
+
+  it("locates errors in TypeScript pretty output", () => {
+    const log = "\x1b[96msrc/app.ts\x1b[0m:\x1b[93m2\x1b[0m:\x1b[93m1\x1b[0m - \x1b[91merror\x1b[0m TS2304: secret";
+    expect(diagnoseCi(log, diff)).toEqual({ kind: "compiler", location: { path: "src/app.ts", line: 2 } });
+    expect(diagnoseCi("src/app.ts:1:1 - error TS2304: unrelated", diff)).toEqual({ kind: "compiler" });
+  });
+
+  it("resolves package-relative paths to the only changed file that has them", () => {
+    const api = diff.replaceAll("src/app.ts", "apps/api/src/app.ts");
+    const web = diff.replaceAll("src/app.ts", "apps/web/src/app.ts");
+    const location = { path: "apps/api/src/app.ts", line: 2 };
+    for (const path of ["src/app.ts", "./src/app.ts", "api/src/app.ts"]) {
+      expect(diagnoseCi(`${path}(2,1): error TS2304`, api)).toEqual({ kind: "compiler", location });
+    }
+    expect(diagnoseCi("src/app.ts:2:1 - error TS2304", api).location).toEqual(location);
+    expect(diagnoseCi("::error file=src/app.ts,line=2::failed", api)).toEqual({ kind: "job", location });
+    // Unchanged line, ambiguous suffix, and an exact path that wins over a suffix.
+    expect(diagnoseCi("src/app.ts(1,1): error TS2304", api)).toEqual({ kind: "compiler" });
+    expect(diagnoseCi("src/app.ts(2,1): error TS2304", `${api}\n${web}`)).toEqual({ kind: "compiler" });
+    expect(diagnoseCi("src/app.ts(2,1): error TS2304", `${api}\n${diff}`).location?.path).toBe("src/app.ts");
+  });
+
+  it("does not guess from weak, partial, absolute or parent paths", () => {
+    const api = diff.replaceAll("src/app.ts", "apps/api/src/app.ts");
+    const root = "/home/runner/work/project/project/";
+    for (const path of ["app.ts", "./app.ts", "rc/app.ts", "/src/app.ts", `${root}src/app.ts`, "../src/app.ts", "x/../src/app.ts"]) {
+      expect(diagnoseCi(`${path}(2,1): error TS2304`, api)).toEqual({ kind: "compiler" });
+      expect(diagnoseCi(`::error file=${path},line=2::failed`, api)).toEqual({ kind: "job" });
+    }
+    expect(diagnoseCi("::error file=D:/src/app.ts,line=2::failed", api)).toEqual({ kind: "job" });
+  });
+
+  it("resolves failing test files in packages and Vitest projects", () => {
+    const api = diff.replaceAll("src/app.ts", "apps/api/src/app.test.ts");
+    const web = diff.replaceAll("src/app.ts", "apps/web/src/app.test.ts");
+    const found = { kind: "test", testFile: "apps/api/src/app.test.ts" };
+    expect(diagnoseCi("FAIL src/app.test.ts > secret", api)).toEqual(found);
+    expect(diagnoseCi(" FAIL  |api| src/app.test.ts > secret", api)).toEqual(found);
+    expect(diagnoseCi("FAIL src/app.test.ts > secret", `${api}\n${web}`)).toEqual({ kind: "test" });
+    expect(diagnoseCi("FAIL app.test.ts > secret", api)).toEqual({ kind: "test" });
+  });
 });
