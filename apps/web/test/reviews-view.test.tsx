@@ -338,27 +338,25 @@ describe("reviews view", () => {
 });
 
 describe("dropped draft explanations", () => {
-  const verifier = {
-    verdict: "confirmed",
-    reachable: true,
-    actionable: true,
-    decidingLines: [],
-    reason: "It fails.",
-  } as const;
-  const explain = (over: object) => dropExplanation({ verifier: { ...verifier, decidingLines: [], ...over } });
+  const verifier = { verdict: "confirmed", reachable: true, actionable: true, reason: "It fails." } as const;
+  const lines = ["a.ts:3"];
+  const explain = (over: object) => dropExplanation({ verifier: { ...verifier, decidingLines: lines, ...over } });
 
-  it("names what the verifier decided, with its reason", () => {
-    expect(explain({ verdict: "refuted" })).toEqual({ label: "Refuted", reason: "It fails." });
-    expect(explain({ reachable: false })).toEqual({ label: "Not reachable", reason: "It fails." });
-    expect(explain({ actionable: false })).toEqual({ label: "Not actionable", reason: "It fails." });
+  it("names what the verifier decided, with its reason and lines", () => {
+    expect(explain({ verdict: "refuted" })).toEqual({ label: "Refuted", reason: "It fails.", lines });
+    expect(explain({ reachable: false })).toEqual({ label: "Not reachable", reason: "It fails.", lines });
+    expect(explain({ actionable: false })).toEqual({ label: "Not actionable", reason: "It fails.", lines });
   });
 
-  it("never shows a reason that contradicts the drop, and admits when none was recorded", () => {
-    expect(explain({})).toEqual({ label: "The file it calls missing exists" });
-    expect(explain({ verdict: "undetermined", reachable: false })).toEqual({
-      label: "The file it calls missing exists",
-    });
-    expect(dropExplanation({})).toEqual({ label: "No reason recorded" });
+  it("keeps the deciding lines when the verifier gave no reason", () => {
+    expect(explain({ verdict: "refuted", reason: "" })).toEqual({ label: "Refuted", lines });
+  });
+
+  it("leaves out evidence that did not decide the drop, and admits when none was recorded", () => {
+    const overruled = { label: "The file it calls missing exists", lines: [] };
+    expect(explain({})).toEqual(overruled);
+    expect(explain({ verdict: "undetermined", reachable: false })).toEqual(overruled);
+    expect(dropExplanation({})).toEqual({ label: "No reason recorded", lines: [] });
   });
 });
 

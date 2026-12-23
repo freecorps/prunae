@@ -124,8 +124,7 @@ function DroppedDrafts({ drafts }: { drafts: readonly FindingRow[] }) {
       <CollapsibleContent>
         <ul aria-label="Dropped drafts" className="mt-2 divide-y overflow-hidden rounded-lg border bg-muted/20">
           {drafts.map((draft) => {
-            const { label, reason } = dropExplanation(draft);
-            const lines = reason ? (draft.verifier?.decidingLines ?? []) : [];
+            const { label, reason, lines } = dropExplanation(draft);
             return (
               <li key={draft.id} className="space-y-2 px-3 py-3 wrap-anywhere">
                 <div>
