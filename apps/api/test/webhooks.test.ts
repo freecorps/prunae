@@ -618,7 +618,7 @@ describe("private CI diagnosis", () => {
       if (path.endsWith("/actions/jobs/33/logs") && init.redirect === "manual") {
         return Response.redirect("https://storage.blob.core.windows.net/ci-log", 302);
       }
-      if (path === "/ci-log" && !new Headers(init.headers).has("authorization") && init.redirect === "error") {
+      if (path === "/ci-log" && !new Headers(init.headers).has("authorization") && init.redirect === "manual") {
         return new Response("app.ts(1,3): error TS2304: secret=never-persist-this");
       }
       return new Response(null, { status: 404 });
