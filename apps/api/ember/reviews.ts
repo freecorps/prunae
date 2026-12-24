@@ -1,4 +1,5 @@
 import { intentSummary } from "./intent";
+import { regressionSummary } from "./regressionConsult";
 import { ciEnabled, currentHead } from "./ci";
 import { countFindings } from "../src/overview/pulse.ts";
 import { refreshPulse } from "./overview";
@@ -148,7 +149,8 @@ export const get = query({
         .flatMap(run => run.diagnosis ? [{ runId: run.runId, attempt: run.attempt, ...run.diagnosis }] : [])
       : [];
     const intent = intentSummary(ctx.db, review);
-    return { review: withLiveUsage(ctx, review), parts, findings, ...(intent.length ? { intent } : {}), ...(ci.length ? { ci } : {}) };
+    const regressions = regressionSummary(ctx.db, review);
+    return { review: withLiveUsage(ctx, review), parts, findings, ...(intent.length ? { intent } : {}), ...(regressions ? { regressions } : {}), ...(ci.length ? { ci } : {}) };
   },
 });
 

@@ -19,6 +19,7 @@ import * as overview from "../ember/overview.ts";
 import * as profiles from "../ember/profiles.ts";
 import * as quality from "../ember/quality.ts";
 import * as regressions from "../ember/regressions.ts";
+import * as regressionConsult from "../ember/regressionConsult.ts";
 import * as repos from "../ember/repos.ts";
 import * as reviewPipeline from "../ember/reviewPipeline.ts";
 import * as reviews from "../ember/reviews.ts";
@@ -45,6 +46,7 @@ export const functions = {
   profiles,
   quality,
   regressions,
+  regressionConsult,
   repos,
   reviewPipeline,
   reviews,

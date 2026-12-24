@@ -167,6 +167,21 @@ export interface ReviewDetail {
     path?: string;
     codeLine?: number;
   }[];
+  regressions?: {
+    /** The memories could not be compared with the pull request. */
+    unavailable: boolean;
+    checks: {
+      id: string;
+      status: "alert" | "inconclusive";
+      path: string;
+      line: number;
+      reason?: string;
+      condition: string;
+      prNumber: number;
+      fixSha: string;
+      fixKind: "revert" | "fix";
+    }[];
+  };
   ci?: {
     runId: number;
     attempt: number;

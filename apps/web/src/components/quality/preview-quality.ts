@@ -548,6 +548,8 @@ export function createPreviewRegressions(now: number): RegressionReport {
         code: "  if (expiresAt > now) return renew(session);",
         condition: "An expired session is renewed instead of being refused, because the comparison is inverted.",
         testPath: "apps/api/test/session.test.ts",
+        checks: 3,
+        alerts: 1,
         status: "active",
         createdAt: now - 6 * 86_400_000,
       },

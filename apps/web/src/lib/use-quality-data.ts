@@ -196,6 +196,9 @@ export interface RegressionMemory extends CorrectionChange {
   symbol: string;
   condition: string;
   testPath?: string;
+  /** Pull requests that touched the remembered lines, and how many of them brought the bug back. */
+  checks: number;
+  alerts: number;
   status: "active" | "archived";
   createdAt: number;
 }

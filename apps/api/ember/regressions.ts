@@ -8,8 +8,8 @@
  *   archive / restore / remove: audited
  * ```
  *
- * Nothing here calls a model, posts to GitHub or changes a review. Recording needs `regression.enabled`, which only the
- * dashboard sets; existing memories stay visible and can be archived with it off.
+ * Nothing here calls a model, posts to GitHub or changes a review; `regressionConsult.ts` compares later pull requests
+ * with these memories. Recording needs `regression.enabled`, which only the dashboard sets; existing memories stay visible and can be archived with it off.
  */
 import { EmberError, v } from "@freecorps/ember-server";
 import { enclosingSymbolName, parseUnifiedDiff } from "@freecorps/prunae-core";
@@ -31,7 +31,7 @@ function invalid(message: string): never {
   throw new EmberError("ValidationError", message);
 }
 
-function enabledFor(db: DatabaseReader, repo: Doc<"repositories">): boolean {
+export function regressionsEnabled(db: DatabaseReader, repo: Doc<"repositories">): boolean {
   return repo.enabled && (repoProfileLayer(repo).layer["regression.enabled"]
     ?? orgProfileLayer(db.query("orgSettings").first() ?? null).layer["regression.enabled"] ?? false);
 }
@@ -46,7 +46,7 @@ function openCorrection(db: DatabaseReader, review: Doc<"reviews"> | null) {
   // Settled without a fixture means someone dismissed it as unrelated.
   if (!review.correctionPending && !review.correctionFixture) return null;
   const repo = db.get(review.repoId);
-  if (!repo || !enabledFor(db, repo) || memoryOf(db, review._id)) return null;
+  if (!repo || !regressionsEnabled(db, repo) || memoryOf(db, review._id)) return null;
   return { repo, review, correction: review.correction, originalSha: review.mergeCommitSha };
 }
 
@@ -64,12 +64,14 @@ export const list = query({
     });
     const memories = ctx.db.query("regressionMemories").order("desc").take(200).flatMap(memory => {
       const repo = ctx.db.get(memory.repoId);
-      return repo ? [{ id: memory._id, repoFullName: repo.fullName, prNumber: memory.prNumber, fixSha: memory.fixSha, fixKind: memory.fixKind,
+      if (!repo) return [];
+      const checks = ctx.db.query("regressionChecks").withIndex("by_memory", q => q.eq("memoryId", memory._id)).collect();
+      return [{ checks: checks.length, alerts: checks.filter(c => c.status === "alert").length, id: memory._id, repoFullName: repo.fullName, prNumber: memory.prNumber, fixSha: memory.fixSha, fixKind: memory.fixKind,
         path: memory.path, symbol: memory.symbol, change: memory.change, line: memory.line, endLine: memory.endLine, code: memory.code,
         condition: memory.condition, ...(memory.testPath !== undefined ? { testPath: memory.testPath } : {}),
-        status: memory.status, createdAt: memory.createdAt }] : [];
+        status: memory.status, createdAt: memory.createdAt }];
     });
-    return { enabled: ctx.db.query("repositories").collect().some(repo => enabledFor(ctx.db, repo)), corrections, memories };
+    return { enabled: ctx.db.query("repositories").collect().some(repo => regressionsEnabled(ctx.db, repo)), corrections, memories };
   },
 });
 
@@ -201,6 +203,8 @@ export const remove = mutation({
   handler: (ctx, { memoryId }) => {
     const memory = load(ctx, memoryId);
     if (memory.status !== "archived") invalid("Archive the memory before deleting it.");
+    const checks = ctx.db.query("regressionChecks").withIndex("by_memory", q => q.eq("memoryId", memoryId)).collect();
+    for (const check of checks) ctx.db.delete(check._id);
     ctx.db.delete(memoryId);
     auditLog.log(ctx, { action: "regression.removed", target: memoryId, data: { path: memory.path, fixSha: memory.fixSha, condition: memory.condition } });
     return null;

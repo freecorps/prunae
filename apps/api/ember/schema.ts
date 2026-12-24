@@ -261,6 +261,8 @@ export default defineSchema({
     }).index("by_workflow", ["repoId", "prNumber", "headSha", "workflowId"]),
 
     reviews: defineTable({
+      /** Consultation of regression memory after the review. Absent: nothing to consult. */
+      regressionStatus: v.optional(v.union(v.literal("pending"), v.literal("checked"), v.literal("unavailable"))),
       intentRevision: v.optional(v.number()),
       intentStatus: v.optional(v.union(v.literal("pending"), v.literal("ready"), v.literal("unavailable"), v.literal("ignored"))),
       repoId: v.id("repositories"),
@@ -583,6 +585,21 @@ export default defineSchema({
     })
       .index("by_repo_status", ["repoId", "status"])
       .index("by_review", ["reviewId"]),
+
+    /** What one review's consultation concluded about one memory whose lines the pull request undid. */
+    regressionChecks: defineTable({
+      memoryId: v.id("regressionMemories"),
+      reviewId: v.id("reviews"),
+      path: v.string(),
+      line: v.number(),
+      /** `alert`: the bug can happen again. `cleared`: it cannot. `inconclusive`: not settled, or no answer. */
+      status: v.union(v.literal("alert"), v.literal("cleared"), v.literal("inconclusive")),
+      /** The verifier's sentence, redacted. */
+      reason: v.optional(v.string()),
+      createdAt: v.number(),
+    })
+      .index("by_review", ["reviewId"])
+      .index("by_memory", ["memoryId"]),
 
     /** A paired A/B replay of fixtures under two configurations; the full report lives in R2 (`r2ReportKey`). */
     backtestRuns: defineTable({
