@@ -14,21 +14,21 @@
     "eval": "bun eval/cli.ts"
   },
   "dependencies": {
-    "@freecorps/ember-agent": "^0.11.0",
-    "@freecorps/ember-audit": "^0.11.0",
-    "@freecorps/ember-auth": "^0.11.0",
-    "@freecorps/ember-runtime": "^0.11.0",
-    "@freecorps/ember-server": "^0.11.0",
-    "@freecorps/ember-values": "^0.11.0",
-    "@freecorps/ember-webhooks": "^0.11.0",
-    "@freecorps/ember-workflows": "^0.11.0",
-    "@freecorps/ember-workpool": "^0.11.0",
+    "@freecorps/ember-agent": "^0.11.1",
+    "@freecorps/ember-audit": "^0.11.1",
+    "@freecorps/ember-auth": "^0.11.1",
+    "@freecorps/ember-runtime": "^0.11.1",
+    "@freecorps/ember-server": "^0.11.1",
+    "@freecorps/ember-values": "^0.11.1",
+    "@freecorps/ember-webhooks": "^0.11.1",
+    "@freecorps/ember-workflows": "^0.11.1",
+    "@freecorps/ember-workpool": "^0.11.1",
     "@freecorps/prunae-core": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.0",
     "@cloudflare/workers-types": "^5.20261104.1",
-    "@freecorps/ember-cli": "^0.11.0",
+    "@freecorps/ember-cli": "^0.11.1",
     "wrangler": "^4.176.0"
   }
 }

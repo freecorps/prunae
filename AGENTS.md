@@ -21,7 +21,7 @@ components freshly using Ember and FreeCorps conventions.
 
 ## Stack & Ember conventions
 
-- **Backend = Ember (`@freecorps/ember-*` `^0.11.0`).** Use Ember's SQLite Durable Objects, R2 files, Workflows,
+- **Backend = Ember (`@freecorps/ember-*` `^0.11.1`).** Use Ember's SQLite Durable Objects, R2 files, Workflows,
   Workpool, Agent, Webhooks, Audit, and Auth components. Never introduce external databases, Redis, or separate queue
   services.
 - **No subprocesses or native binaries.** Everything in `apps/api` and `packages/core` must run in Cloudflare `workerd`
