@@ -207,7 +207,14 @@ function usePreviewRegressions() {
             ...report,
             corrections: withoutCorrection(report, reviewId),
             memories: [
-              { ...memory, ...(testPath ? { testPath } : {}), status: "active", createdAt: Date.now() },
+              {
+                ...memory,
+                ...(testPath ? { testPath } : {}),
+                checks: 0,
+                alerts: 0,
+                status: "active",
+                createdAt: Date.now(),
+              },
               ...report.memories,
             ],
           };

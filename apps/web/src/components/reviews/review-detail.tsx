@@ -5,6 +5,7 @@ import { SegmentedControl } from "@/components/common/segmented-control";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { IntentSummary } from "./intent-summary";
+import { RegressionSummary } from "./regression-summary";
 import { CiSummary } from "./ci-summary";
 import { DiagnosticsPanel } from "./diagnostics-panel";
 import { FindingsInspector } from "./findings-inspector";
@@ -155,6 +156,7 @@ function DetailBody({
             </p>
           </div>
         </div>
+        <RegressionSummary regressions={detail.regressions} repo={review.repoFullName} sha={review.headSha} />
         <IntentSummary rows={detail.intent} repo={review.repoFullName} sha={review.headSha} />
         <CiSummary ci={detail.ci} repo={review.repoFullName} />
         <dl className="mb-5 grid grid-cols-2 gap-y-4 @2xl:grid-cols-4">

@@ -264,6 +264,12 @@ function MemoryRow({
           <CommitLink repo={memory.repoFullName} sha={memory.fixSha} />
         </span>
         {memory.testPath ? <span className="break-all">· test {memory.testPath}</span> : null}
+        {memory.checks > 0 ? (
+          <span>
+            · checked in {memory.checks} {memory.checks === 1 ? "review" : "reviews"}, {memory.alerts}{" "}
+            {memory.alerts === 1 ? "alert" : "alerts"}
+          </span>
+        ) : null}
         <span className="ml-auto">{formatAgo(memory.createdAt, now)}</span>
       </p>
     </li>

@@ -28,8 +28,8 @@ const sensitive = /(?:^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_rsa|credentials(
 /** Longest diff read whole. */
 export const INTENT_DIFF_LIMIT = 80_000;
 
-export function intentDiff(diff: string, exclude: readonly string[]) {
-  if (diff.length > INTENT_DIFF_LIMIT) return "";
+export function intentDiff(diff: string, exclude: readonly string[], limit = INTENT_DIFF_LIMIT) {
+  if (diff.length > limit) return "";
   return diff.split(/(?=^diff --git )/m).filter(chunk => {
     const [file] = parseUnifiedDiff(chunk);
     if (!file?.newPath || classifyDiffFile(file, { exclude: [...exclude] })) return false;

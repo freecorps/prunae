@@ -269,7 +269,7 @@ export const REVIEW_SETTINGS = [
   {
     key: "regression.enabled",
     label: "Regression memory",
-    description: "Record confirmed post-merge fixes in the Quality Lab. Reviews do not use them yet. Dashboard only.",
+    description: "Record confirmed post-merge fixes in the Quality Lab and flag pull requests that undo them. Dashboard only.",
     group: "scope",
     kind: { type: "boolean" },
     default: false,

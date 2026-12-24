@@ -236,7 +236,10 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   security or data-loss.
 - **Regression memory is separate.** `regressionMemories` holds bugs a person confirmed as corrected after merge
   (`ember/regressions.ts`): the block a correction added or removed, its symbol, the failure condition and the
-  commits. It never silences a draft, and no gate or prompt reads it yet.
+  commits. It never silences a draft, and no gate or review prompt reads it. After a review completes,
+  `ember/regressionConsult.ts` compares the active ones with the full PR diff: a deterministic match (remembered lines
+  removed, or faulty ones added back, and not merely moved) picks at most three per part, and the finding verifier
+  settles each. Results live in `regressionChecks`, only for the dashboard.
 - **Absence claims.** "`x` does not exist / is not exported / is not imported", a missing module or file: checked
   against the head tree and files (declarations, export lists, `export *` re-exports, CommonJS, imports, package.json
   dependencies and workspace names) through the R2 snapshot cache, with a bounded scan. Found: `absence_refuted`,

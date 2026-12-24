@@ -13,7 +13,7 @@ import { isTransientGitHubError } from "../src/github/client.ts";
 import { decision, issueSnapshot } from "../src/github/intent.ts";
 import { redactText } from "../src/review/trace.ts";
 
-function configuration(db: DatabaseReader, repo: Doc<"repositories">) {
+export function analysisModel(db: DatabaseReader, repo: Doc<"repositories">) {
   const roles = db.query("orgSettings").first()?.modelRoles ?? [];
   const critique = roles.find(r => r.role === "critique");
   const fallback = roles.find(r => r.role === "review");
@@ -23,7 +23,7 @@ function configuration(db: DatabaseReader, repo: Doc<"repositories">) {
   return { endpoint: endpoint?.enabled ? endpoint : null, model };
 }
 
-function latest(db: DatabaseReader, repo: Doc<"repositories">, number: number) {
+export function latestReview(db: DatabaseReader, repo: Doc<"repositories">, number: number) {
   return db.query("reviews").withIndex("by_repo_pr", q => q.eq("repoId", repo._id).eq("prNumber", number)).order("desc").first();
 }
 
@@ -31,7 +31,7 @@ export function intentRepo(db: DatabaseReader, review: Doc<"reviews">) {
   const repo = db.get(review.repoId);
   if (!repo?.enabled || review.status !== "completed") return null;
   const enabled = repoProfileLayer(repo).layer["intent.enabled"] ?? orgProfileLayer(db.query("orgSettings").first() ?? null).layer["intent.enabled"];
-  return enabled && latest(db, repo, review.prNumber)?._id === review._id ? repo : null;
+  return enabled && latestReview(db, repo, review.prNumber)?._id === review._id ? repo : null;
 }
 
 /** `issueNumber` of the link that marks a collection in flight: which issues it will find is not known yet. */
@@ -54,7 +54,7 @@ export const refresh = internalMutation({
     const repo = ctx.db.query("repositories").withIndex("by_github_repo_id", q => q.eq("githubRepoId", args.githubRepoId)).first();
     if (!repo?.enabled) return;
     if (!args.issue) {
-      const review = latest(ctx.db, repo, args.number);
+      const review = latestReview(ctx.db, repo, args.number);
       if (review) queueIntent(ctx, review);
       return;
     }
@@ -81,7 +81,7 @@ export const context = internalQuery({
     const repo = intentRepo(ctx.db, review);
     if (!repo) return null;
     const parts = ctx.db.query("reviewParts").withIndex("by_review", q => q.eq("reviewId", reviewId)).take(4).map(p => p.partIndex);
-    return { repo, review, parts, criteria: intentSummary(ctx.db, review), endpoint: configuration(ctx.db, repo).endpoint };
+    return { repo, review, parts, criteria: intentSummary(ctx.db, review), endpoint: analysisModel(ctx.db, repo).endpoint };
   },
 });
 
@@ -125,7 +125,7 @@ export const save = internalMutation({
     const intentStatus = unavailable ? "unavailable" : issues.some(i => i.items.length) ? "ready" : "ignored";
     ctx.db.patch(reviewId, { intentStatus });
     if (intentStatus === "ready" && repo) {
-      const { endpoint, model } = configuration(ctx.db, repo);
+      const { endpoint, model } = analysisModel(ctx.db, repo);
       if (endpoint && model) enqueueLaneAction(ctx, {
         endpointId: endpoint._id, stage: "intent", lane: "background", fn: internal.intent.evaluate,
         args: { reviewId, revision, endpointId: endpoint._id, model },
