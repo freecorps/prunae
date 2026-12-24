@@ -234,6 +234,9 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   store a fingerprint (`rejectedFindings`): normalized path, enclosing symbol (`symbols.ts`), category and stemmed
   title tokens. Same PR: Jaccard ≥ 0.5 with a compatible symbol. Other PRs: ≥ 0.8 with the same symbol, never for
   security or data-loss.
+- **Regression memory is separate.** `regressionMemories` holds bugs a person confirmed as corrected after merge
+  (`ember/regressions.ts`): the block a correction added or removed, its symbol, the failure condition and the
+  commits. It never silences a draft, and no gate or prompt reads it yet.
 - **Absence claims.** "`x` does not exist / is not exported / is not imported", a missing module or file: checked
   against the head tree and files (declarations, export lists, `export *` re-exports, CommonJS, imports, package.json
   dependencies and workspace names) through the R2 snapshot cache, with a bounded scan. Found: `absence_refuted`,

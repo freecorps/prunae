@@ -267,6 +267,14 @@ export const REVIEW_SETTINGS = [
     default: false,
   },
   {
+    key: "regression.enabled",
+    label: "Regression memory",
+    description: "Record confirmed post-merge fixes in the Quality Lab. Reviews do not use them yet. Dashboard only.",
+    group: "scope",
+    kind: { type: "boolean" },
+    default: false,
+  },
+  {
     key: "gates.hedging",
     label: "Hedging gate",
     description: "Drop findings that only ask to verify, consider or document something without stating a concrete failure.",
@@ -436,9 +444,12 @@ export const SETTING_KEYS: readonly SettingKey[] = REVIEW_SETTINGS.map((f) => f.
 /** Keys `.prunae.yaml` may only set under `repoFileOverrides: "all"`. */
 export const COST_SETTING_KEYS: readonly SettingKey[] = REVIEW_SETTINGS.filter((f) => "cost" in f && f.cost).map((f) => f.key);
 
+/** Opt-in analyses a pull request must not switch on for itself: `.prunae.yaml` never sets them. */
+const DASHBOARD_ONLY_KEYS: ReadonlySet<string> = new Set<SettingKey>(["ci.enabled", "intent.enabled", "regression.enabled"]);
+
 /** Whether a `.prunae.yaml` value for `key` is honoured under `guard`. */
 export function fileMayOverride(key: SettingKey, guard: RepoFileOverrides): boolean {
-  if (key === "ci.enabled" || key === "intent.enabled") return false;
+  if (DASHBOARD_ONLY_KEYS.has(key)) return false;
   return guard === "all" || !BY_KEY.get(key)?.cost;
 }
 
@@ -791,7 +802,7 @@ export function resolveReviewProfile(input: ResolveProfileInput = {}): ReviewPro
       const field = BY_KEY.get(key);
       if (!field || value === undefined) continue;
       if (name === "file" && !fileMayOverride(key as SettingKey, guard)) {
-        if (key === "ci.enabled" || key === "intent.enabled") { warnings.push(`${key} is set only in the dashboard`); continue; }
+        if (DASHBOARD_ONLY_KEYS.has(key)) { warnings.push(`${key} is set only in the dashboard`); continue; }
         warnings.push(`${FILE_LABEL}.${key}: ignored; models, reasoning, the time budget and generation samples are set in the dashboard (repoFileOverrides: behavior)`);
         continue;
       }

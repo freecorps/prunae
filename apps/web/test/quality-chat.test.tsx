@@ -327,6 +327,43 @@ describe("quality lab view", () => {
     expect(screen.getByRole("table", { name: "Paired scorecard" })).toBeTruthy();
   });
 
+  it("records a confirmed correction, then archives and deletes it", async () => {
+    openView("quality");
+    fireEvent.click(await screen.findByRole("button", { name: "Regressions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Record the correction of ember#212" }));
+    const dialog = await screen.findByRole("dialog", { name: "Record a regression" });
+    const added = await within(dialog).findByRole("radio", { name: /Protection added/ });
+
+    // A block and a description are required.
+    const save = within(dialog).getByRole("button", { name: "Record regression" });
+    fireEvent.click(save);
+    expect(within(dialog).getByRole("alert").textContent).toBe("Pick the block that corrected the bug.");
+    fireEvent.click(added);
+    fireEvent.click(save);
+    expect(within(dialog).getByRole("alert").textContent).toBe("Describe when the bug shows up.");
+    const condition = "Two webhooks for the same order charge the card twice.";
+    fireEvent.change(within(dialog).getByLabelText("When does the bug show up?"), { target: { value: condition } });
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("button", { name: /Record the correction/ })).toBeNull();
+
+    const memories = () => within(screen.getByRole("list", { name: "Regression memories" })).getAllByRole("listitem");
+    expect(memories()).toHaveLength(2);
+    expect(memories()[0]?.textContent).toContain(condition);
+    expect(memories()[0]?.textContent).toContain("+     if (!(await this.lock(order.id))) return;");
+    expect(within(memories()[0] as HTMLElement).queryByRole("button", { name: "Delete memory" })).toBeNull();
+    fireEvent.click(within(memories()[0] as HTMLElement).getByRole("button", { name: "Archive memory" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete memory" }));
+    await waitFor(() => expect(memories()).toHaveLength(1));
+  });
+
+  it("dismisses a correction that was not a bug", async () => {
+    openView("quality");
+    fireEvent.click(await screen.findByRole("button", { name: "Regressions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss the correction of ember#212" }));
+    expect(await screen.findByText(/Nothing waiting/)).toBeTruthy();
+  });
+
   it("re-runs a finished comparison in one click", async () => {
     openView("quality");
     fireEvent.click(await screen.findByRole("button", { name: "Re-run" }));

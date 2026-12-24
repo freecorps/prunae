@@ -158,6 +158,75 @@ export interface PeerRecallReport {
 }
 
 /* -------------------------------------------------------------------------------------------------------------------
+ * Regression memory (`regressions:*`)
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+/** A merged pull request that a later commit reverted or fixed, waiting for a person to confirm the bug. */
+export interface RegressionCorrection {
+  reviewId: string;
+  repoFullName: string;
+  prNumber: number;
+  prTitle: string;
+  fixSha: string;
+  fixKind: "revert" | "fix";
+  dismissible: boolean;
+}
+
+/** A block of code a correction changed. */
+export interface CorrectionChange {
+  path: string;
+  change: "added" | "removed";
+  line: number;
+  endLine: number;
+  code: string;
+}
+
+export interface CorrectionDetail {
+  changes: CorrectionChange[];
+  total: number;
+  tests: string[];
+}
+
+export interface RegressionMemory extends CorrectionChange {
+  id: string;
+  repoFullName: string;
+  prNumber: number;
+  fixSha: string;
+  fixKind: "revert" | "fix";
+  symbol: string;
+  condition: string;
+  testPath?: string;
+  status: "active" | "archived";
+  createdAt: number;
+}
+
+export interface RegressionReport {
+  /** Whether any repository records regressions. */
+  enabled: boolean;
+  corrections: RegressionCorrection[];
+  memories: RegressionMemory[];
+}
+
+export interface RecordRegressionArgs {
+  reviewId: string;
+  path: string;
+  change: "added" | "removed";
+  line: number;
+  condition: string;
+  testPath?: string;
+}
+
+export type ActionOutcome<T = null> = { ok: true; value: T } | { ok: false; error: string };
+
+export interface RegressionActions {
+  inspect: (reviewId: string) => Promise<ActionOutcome<CorrectionDetail>>;
+  record: (args: RecordRegressionArgs) => Promise<ActionOutcome<string>>;
+  dismiss: (reviewId: string) => Promise<ActionOutcome>;
+  setArchived: (memoryId: string, archived: boolean) => Promise<ActionOutcome>;
+  remove: (memoryId: string) => Promise<ActionOutcome>;
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
  * Live Ember function references
  * ----------------------------------------------------------------------------------------------------------------- */
 
@@ -176,6 +245,14 @@ export const QUALITY_REFS = {
     "quality:listPeerRecall",
   ),
   startBacktest: makeFunctionReference<"mutation", StartBacktestArgs, string>("quality:startBacktest"),
+  listRegressions: makeFunctionReference<"query", Record<string, never>, RegressionReport>("regressions:list"),
+  inspectCorrection: makeFunctionReference<"action", { reviewId: string }, CorrectionDetail>("regressions:inspect"),
+  recordRegression: makeFunctionReference<"action", RecordRegressionArgs, string>("regressions:record"),
+  dismissCorrection: makeFunctionReference<"mutation", { reviewId: string }, null>("quality:dismissCorrection"),
+  archiveRegression: makeFunctionReference<"mutation", { memoryId: string; archived: boolean }, null>(
+    "regressions:setArchived",
+  ),
+  removeRegression: makeFunctionReference<"mutation", { memoryId: string }, null>("regressions:remove"),
 } as const;
 
 export function toBacktestRun({ _id, ...doc }: LiveBacktestDoc): BacktestRun {
@@ -296,6 +373,10 @@ export interface QualityDataValue {
   /** Fixtures the org can replay (the union of every run's fixtures, newest first). */
   fixtureLibrary: BacktestFixture[];
   startBacktest: (args: StartBacktestArgs) => Promise<QualityOutcome>;
+  regressions: RegressionReport | null;
+  /** Why `regressions` could not load; the other sections do not depend on it. */
+  regressionsError: string | null;
+  regressionActions: RegressionActions;
 }
 
 export const QualityDataContext = createContext<QualityDataValue | null>(null);

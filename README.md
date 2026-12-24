@@ -69,7 +69,7 @@ Single call is the default comparison mode. Staged replay runs review parts, app
 
 Merged PRs targeting the default branch can nominate a past review by including a standalone `Fixes: <40-character merge SHA>`, `Hotfix: <SHA>` or `This reverts commit <SHA>.` in their body. Subscribe the GitHub App to **Push** to also recognize those lines in default-branch commits. The collector checks the last 100 commits of a delivery and accepts up to 10 links. Only full reviews of the exact merged head recorded since rollout qualify.
 
-The org-scoped `quality:listCorrections` query lists pending candidates. Check the two commits before calling `quality:archiveCorrection` with `reviewId` and a nonempty `groundTruth` array of confirmed findings (path, added line, title). Use `quality:dismissCorrection` with `reviewId` for unrelated or operational rollbacks. Candidates alone never affect scores, rules or default backtests.
+The org-scoped `quality:listCorrections` query lists pending candidates. Check the two commits before calling `quality:archiveCorrection` with `reviewId` and a nonempty `groundTruth` array of confirmed findings (path, added line, title). Use `quality:dismissCorrection` with `reviewId` for unrelated or operational rollbacks. Candidates alone never affect scores, rules or default backtests. With regression memory on, the Quality Lab's Regressions tab lists them too, to record what the correction protects against (`docs/CONFIG.md`).
 
 ## License
 

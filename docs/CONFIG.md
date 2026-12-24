@@ -255,3 +255,20 @@ redacted criteria, code and context to the configured endpoint and records usage
 The model must quote an added implementation line exactly. Test-only references cannot support a
 decision. Treat the result as a suggestion for human review. It never changes the PR verdict, posts
 a GitHub comment or blocks the main review.
+
+## Regression memory (pilot)
+
+Enable regression memory in the organization or repository profile. It defaults off and cannot be enabled
+from YAML. The GitHub App needs read access to Contents, which reviews already use.
+
+A default-branch commit or a merged pull request body that says `This reverts commit <sha>` or `Fixes: <sha>`,
+with the full SHA of a merge Prunae reviewed, is listed under Quality Lab → Regressions. It is only a lead.
+A person picks the block of code that corrected the bug, says when the bug shows up and may name a test the
+correction changed. Any member of the organization can do this. The stored code is read again from GitHub when
+saving and redacted. Diffs over 80,000 characters are refused. Tests, comments, documentation, default file
+filters, common credential paths and files with detected secrets are not offered.
+
+Archiving, restoring and deleting are audited. Only an archived memory can be deleted, and its correction can
+then be recorded again. Turning the setting off stops recording; existing memories stay visible and manageable.
+Memories are private to the organization. Reviews do not consult them yet: recording calls no model, posts
+nothing to GitHub and changes no verdict.

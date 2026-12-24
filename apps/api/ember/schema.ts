@@ -552,6 +552,38 @@ export default defineSchema({
       .index("by_key", ["r2FixtureKey"])
       .index("by_created", ["createdAt"]),
 
+    /**
+     * Regression memory: a bug that reached the default branch and the change that corrected it, confirmed by a person.
+     * Kept apart from `rejectedFindings`, which silences claims. One memory per corrected review.
+     */
+    regressionMemories: defineTable({
+      repoId: v.id("repositories"),
+      /** The review of the pull request that introduced the bug. */
+      reviewId: v.id("reviews"),
+      prNumber: v.number(),
+      originalSha: v.string(),
+      fixSha: v.string(),
+      fixKind: v.union(v.literal("revert"), v.literal("fix")),
+      path: v.string(),
+      /** Enclosing declaration of the lines, `""` at file level or in an unsupported language. */
+      symbol: v.string(),
+      /** `added`: protection the correction introduced. `removed`: faulty code it took out. */
+      change: v.union(v.literal("added"), v.literal("removed")),
+      /** Lines at `fixSha` when added, at its parent when removed. */
+      line: v.number(),
+      endLine: v.number(),
+      /** The corrected lines from GitHub, redacted. */
+      code: v.string(),
+      /** When the bug shows up, in the words of who confirmed it. */
+      condition: v.string(),
+      testPath: v.optional(v.string()),
+      status: v.union(v.literal("active"), v.literal("archived")),
+      createdAt: v.number(),
+      updatedAt: v.number(),
+    })
+      .index("by_repo_status", ["repoId", "status"])
+      .index("by_review", ["reviewId"]),
+
     /** A paired A/B replay of fixtures under two configurations; the full report lives in R2 (`r2ReportKey`). */
     backtestRuns: defineTable({
       name: v.string(),
