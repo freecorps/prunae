@@ -1,4 +1,4 @@
-import { FlaskConical, Play, Plus, RotateCw, Users } from "lucide-react";
+import { FlaskConical, History, Play, Plus, RotateCw, Users } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { SegmentedControl } from "@/components/common/segmented-control";
@@ -10,6 +10,7 @@ import { ArmBadge, PairedScorecard } from "@/components/quality/paired-scorecard
 import { PeerRecallPanel } from "@/components/quality/peer-recall";
 import { BASELINE, CANDIDATE } from "@/components/quality/preview-quality";
 import { QualityDataProvider } from "@/components/quality/quality-data-provider";
+import { RegressionMemoryPanel } from "@/components/quality/regression-memory";
 import { BacktestStatusChip, RunList } from "@/components/quality/run-list";
 import { formatAgo } from "@/components/reviews/format";
 import { useNow } from "@/components/reviews/use-now";
@@ -18,7 +19,7 @@ import { useQualityData, type BacktestRun, type StartBacktestArgs } from "@/lib/
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/common/page-header";
 
-type Tab = "backtests" | "peers";
+type Tab = "backtests" | "peers" | "regressions";
 
 interface DialogState {
   open: boolean;
@@ -114,6 +115,7 @@ function QualityLab() {
             count: data.backtests.length,
           },
           { id: "peers", label: "Peer recall", icon: <Users aria-hidden="true" /> },
+          { id: "regressions", label: "Regressions", icon: <History aria-hidden="true" /> },
         ]}
       />
 
@@ -125,6 +127,17 @@ function QualityLab() {
             <RunList runs={data.backtests} selectedId={selected?.id ?? null} onSelect={setSelectedId} now={now} />
             {selected ? <RunDetail run={selected} now={now} onRerun={() => void rerun(selected)} /> : null}
           </div>
+        )
+      ) : tab === "regressions" ? (
+        data.regressions ? (
+          <RegressionMemoryPanel report={data.regressions} actions={data.regressionActions} now={now} />
+        ) : (
+          <p
+            role={data.regressionsError ? "alert" : "status"}
+            className="rounded-xl border border-dashed border-border px-6 py-12 text-center text-[13px] text-muted-foreground"
+          >
+            {data.regressionsError ?? "Loading regressions…"}
+          </p>
         )
       ) : data.peerRecall ? (
         <PeerRecallPanel

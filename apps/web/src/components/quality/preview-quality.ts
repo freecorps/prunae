@@ -6,10 +6,12 @@ import {
   type BacktestConfig,
   type BacktestFixture,
   type BacktestRun,
+  type CorrectionDetail,
   type FindingDiffRow,
   type FixtureArmResult,
   type PeerRecallReport,
   type ReasoningEffort,
+  type RegressionReport,
 } from "@/lib/use-quality-data";
 
 /**
@@ -494,6 +496,60 @@ export function createPreviewPeerRecall(now: number): PeerRecallReport {
         evidence: 2,
         projectedRecallGain: 0.012,
         status: "approved",
+      },
+    ],
+  };
+}
+
+/** What GitHub would answer for the preview's one open correction. */
+export function previewCorrection(): CorrectionDetail {
+  return {
+    changes: [
+      {
+        path: "src/orders.ts",
+        change: "added",
+        line: 41,
+        endLine: 42,
+        code: "    if (!(await this.lock(order.id))) return;\n    await pay(order);",
+      },
+      { path: "src/orders.ts", change: "removed", line: 41, endLine: 41, code: "    await pay(order);" },
+    ],
+    total: 2,
+    tests: ["test/orders.test.ts"],
+  };
+}
+
+export function createPreviewRegressions(now: number): RegressionReport {
+  return {
+    enabled: true,
+    corrections: [
+      {
+        reviewId: "review_212",
+        repoFullName: "freecorps/ember",
+        prNumber: 212,
+        prTitle: "Charge orders from the payment webhook",
+        fixSha: "4be1c09d7a52f3e68b90c1d2e3f4a5b6c7d8e9f0",
+        fixKind: "fix",
+        dismissible: true,
+      },
+    ],
+    memories: [
+      {
+        id: "memory_1",
+        repoFullName: "freecorps/prunae",
+        prNumber: 87,
+        fixSha: "9a7d3e10c4b5f6e7d8c9b0a1f2e3d4c5b6a79881",
+        fixKind: "revert",
+        path: "apps/api/src/session.ts",
+        symbol: "refreshSession",
+        change: "removed",
+        line: 58,
+        endLine: 58,
+        code: "  if (expiresAt > now) return renew(session);",
+        condition: "An expired session is renewed instead of being refused, because the comparison is inverted.",
+        testPath: "apps/api/test/session.test.ts",
+        status: "active",
+        createdAt: now - 6 * 86_400_000,
       },
     ],
   };

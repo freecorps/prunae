@@ -25,8 +25,11 @@ const tool = {
 const docs = /(?:^|\/)(?:docs?|documentation)\/|\.(?:mdx?|rst|txt|adoc)$/i;
 const sensitive = /(?:^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_rsa|credentials(?:\..*)?)$|\.(?:pem|key|p12|pfx)$/i;
 
+/** Longest diff read whole. */
+export const INTENT_DIFF_LIMIT = 80_000;
+
 export function intentDiff(diff: string, exclude: readonly string[]) {
-  if (diff.length > 80_000) return "";
+  if (diff.length > INTENT_DIFF_LIMIT) return "";
   return diff.split(/(?=^diff --git )/m).filter(chunk => {
     const [file] = parseUnifiedDiff(chunk);
     if (!file?.newPath || classifyDiffFile(file, { exclude: [...exclude] })) return false;
@@ -61,7 +64,7 @@ export function verifyEvidence(raw: unknown, criteria: Requirement[], diff: stri
 }
 
 export async function verifyIntent(complete: CompleteFn, model: string, criteria: Requirement[], diff: string, context: string[]) {
-  if (!criteria.length || !diff || diff.length > 80_000) return [];
+  if (!criteria.length || !diff || diff.length > INTENT_DIFF_LIMIT) return [];
   const answer = await complete({
     model, reasoningMode: "thinking", temperature: 0, deadlineMs: 45_000, maxOutputTokens: 3500,
     messages: [

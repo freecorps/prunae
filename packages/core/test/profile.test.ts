@@ -67,6 +67,7 @@ describe("review settings descriptor", () => {
 
   it("guards cost keys from the file layer only under `behavior`", () => {
     expect(fileMayOverride("ci.enabled", "all")).toBe(false);
+    expect(fileMayOverride("regression.enabled", "all")).toBe(false);
     expect(fileMayOverride("ci.enabled", "behavior")).toBe(false);
     expect(fileMayOverride("budget.time_seconds", "behavior")).toBe(false);
     expect(fileMayOverride("budget.time_seconds", "all")).toBe(true);

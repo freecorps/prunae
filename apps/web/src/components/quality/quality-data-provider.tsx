@@ -1,4 +1,4 @@
-import { useMutation, useQueryState } from "@freecorps/ember-react";
+import { useAction, useMutation, useQueryState } from "@freecorps/ember-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSession } from "@/lib/session";
 import {
@@ -9,11 +9,16 @@ import {
   type BacktestRun,
   type QualityDataValue,
   type QualityOutcome,
+  type ActionOutcome,
+  type RegressionActions,
+  type RegressionReport,
   type StartBacktestArgs,
 } from "@/lib/use-quality-data";
 import {
   createPreviewBacktests,
   createPreviewPeerRecall,
+  createPreviewRegressions,
+  previewCorrection,
   previewFixtureLibrary,
   simulateBacktest,
   type SimulatedRun,
@@ -66,10 +71,45 @@ function fixtureLibraryOf(runs: readonly BacktestRun[]): BacktestFixture[] {
  * Live
  * ----------------------------------------------------------------------------------------------------------------- */
 
+/** An Ember call's Result as the panels take it: the value, or a message to show. */
+async function outcome<T>(
+  call: Promise<{ ok: true; value: T } | { ok: false; error: unknown }>,
+): Promise<ActionOutcome<T>> {
+  const result = await call;
+  return result.ok
+    ? { ok: true, value: result.value }
+    : { ok: false, error: errorMessage(result.error, "The API did not answer. Try again.") };
+}
+
+function useLiveRegressions(shard: string) {
+  const state = useQueryState(QUALITY_REFS.listRegressions, {}, { shard });
+  const inspect = useAction(QUALITY_REFS.inspectCorrection, { shard });
+  const record = useAction(QUALITY_REFS.recordRegression, { shard });
+  const dismiss = useMutation(QUALITY_REFS.dismissCorrection, { shard });
+  const archive = useMutation(QUALITY_REFS.archiveRegression, { shard });
+  const remove = useMutation(QUALITY_REFS.removeRegression, { shard });
+  const regressionActions = useMemo<RegressionActions>(
+    () => ({
+      inspect: (reviewId) => outcome(inspect.safe({ reviewId })),
+      record: (args) => outcome(record.safe(args)),
+      dismiss: (reviewId) => outcome(dismiss.safe({ reviewId })),
+      setArchived: (memoryId, archived) => outcome(archive.safe({ memoryId, archived })),
+      remove: (memoryId) => outcome(remove.safe({ memoryId })),
+    }),
+    [inspect, record, dismiss, archive, remove],
+  );
+  return {
+    regressions: state.status === "success" ? state.data : null,
+    regressionsError: state.status === "error" ? errorMessage(state.error, "Could not load regressions.") : null,
+    regressionActions,
+  };
+}
+
 function LiveQualityData({ shard, children }: { shard: string; children: ReactNode }) {
   const backtestsState = useQueryState(QUALITY_REFS.listBacktests, {}, { shard });
   const peerState = useQueryState(QUALITY_REFS.listPeerRecall, {}, { shard });
   const start = useMutation(QUALITY_REFS.startBacktest, { shard });
+  const { regressions, regressionsError, regressionActions } = useLiveRegressions(shard);
 
   const backtests = useMemo(
     () =>
@@ -99,11 +139,23 @@ function LiveQualityData({ shard, children }: { shard: string; children: ReactNo
           ? { ok: true, runId: result.value }
           : { ok: false, error: errorMessage(result.error, "The API did not start the backtest.") };
       },
+      regressions,
+      regressionsError,
+      regressionActions,
     };
-  }, [backtestsState, peerState, backtests, start]);
+  }, [backtestsState, peerState, backtests, start, regressions, regressionsError, regressionActions]);
 
   return <QualityDataContext.Provider value={value}>{children}</QualityDataContext.Provider>;
 }
+
+const NOT_CONNECTED = { ok: false, error: "The Prunae API is not connected." } as const;
+const DISCONNECTED_REGRESSIONS: RegressionActions = {
+  inspect: async () => NOT_CONNECTED,
+  record: async () => NOT_CONNECTED,
+  dismiss: async () => NOT_CONNECTED,
+  setArchived: async () => NOT_CONNECTED,
+  remove: async () => NOT_CONNECTED,
+};
 
 function UnavailableQualityData({ children }: { children: ReactNode }) {
   const value = useMemo<QualityDataValue>(
@@ -114,7 +166,10 @@ function UnavailableQualityData({ children }: { children: ReactNode }) {
       backtests: [],
       peerRecall: null,
       fixtureLibrary: [],
-      startBacktest: async () => ({ ok: false, error: "The Prunae API is not connected." }),
+      startBacktest: async () => NOT_CONNECTED,
+      regressions: null,
+      regressionsError: NOT_CONNECTED.error,
+      regressionActions: DISCONNECTED_REGRESSIONS,
     }),
     [],
   );
@@ -130,11 +185,63 @@ interface ActiveSimulation {
   done: number;
 }
 
+function usePreviewRegressions() {
+  const [regressions, setRegressions] = useState<RegressionReport>(() => createPreviewRegressions(Date.now()));
+  const actions = useMemo<RegressionActions>(() => {
+    const done = { ok: true, value: null } as const;
+    const withoutCorrection = (report: RegressionReport, reviewId: string) =>
+      report.corrections.filter((c) => c.reviewId !== reviewId);
+    return {
+      inspect: async () => ({ ok: true, value: previewCorrection() }),
+      record: async ({ reviewId, condition, testPath, ...picked }) => {
+        const id = `memory_${reviewId}`;
+        setRegressions((report) => {
+          const correction = report.corrections.find((c) => c.reviewId === reviewId);
+          const change = previewCorrection().changes.find(
+            (c) => c.path === picked.path && c.change === picked.change && c.line === picked.line,
+          );
+          if (!correction || !change) return report;
+          const { repoFullName, prNumber, fixSha, fixKind } = correction;
+          const memory = { id, repoFullName, prNumber, fixSha, fixKind, ...change, symbol: "Orders.charge", condition };
+          return {
+            ...report,
+            corrections: withoutCorrection(report, reviewId),
+            memories: [
+              { ...memory, ...(testPath ? { testPath } : {}), status: "active", createdAt: Date.now() },
+              ...report.memories,
+            ],
+          };
+        });
+        return { ok: true, value: id };
+      },
+      dismiss: async (reviewId) => {
+        setRegressions((report) => ({ ...report, corrections: withoutCorrection(report, reviewId) }));
+        return done;
+      },
+      setArchived: async (memoryId, archived) => {
+        setRegressions((report) => ({
+          ...report,
+          memories: report.memories.map((m) =>
+            m.id === memoryId ? { ...m, status: archived ? "archived" : "active" } : m,
+          ),
+        }));
+        return done;
+      },
+      remove: async (memoryId) => {
+        setRegressions((report) => ({ ...report, memories: report.memories.filter((m) => m.id !== memoryId) }));
+        return done;
+      },
+    };
+  }, []);
+  return { regressions, actions };
+}
+
 function PreviewQualityData({ children }: { children: ReactNode }) {
   const [base] = useState(() => {
     const now = Date.now();
     return { backtests: createPreviewBacktests(now), peerRecall: createPreviewPeerRecall(now) };
   });
+  const { regressions, actions: regressionActions } = usePreviewRegressions();
   const [started, setStarted] = useState<BacktestRun[]>([]);
   // Simulations in flight live in a ref: the interval advances them and publishes the runs in one state update.
   const active = useRef(new Map<string, ActiveSimulation>());
@@ -185,8 +292,11 @@ function PreviewQualityData({ children }: { children: ReactNode }) {
         setRunning(true);
         return { ok: true, runId: id };
       },
+      regressions,
+      regressionsError: null,
+      regressionActions,
     }),
-    [backtests, base.peerRecall, fixtureLibrary],
+    [backtests, base.peerRecall, fixtureLibrary, regressions, regressionActions],
   );
 
   return <QualityDataContext.Provider value={value}>{children}</QualityDataContext.Provider>;
