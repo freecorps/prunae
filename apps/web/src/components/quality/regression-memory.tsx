@@ -215,7 +215,7 @@ function MemoryRow({
 }) {
   const archived = memory.status === "archived";
   return (
-    <li className="space-y-2 border-b border-border/60 px-4 py-3 last:border-0">
+    <li className="flex flex-col gap-2 border-b border-border/60 px-4 py-3 last:border-0">
       <div className="flex items-start gap-3">
         <div className={cn("min-w-0 flex-1", archived && "text-muted-foreground")}>
           <p className="text-[12.5px] leading-snug break-words">{memory.condition}</p>
@@ -358,7 +358,7 @@ function RecordDialog({
               This correction changed no implementation code that can be recorded.
             </p>
           ) : (
-            <div className="space-y-4 px-5 py-4">
+            <div className="flex flex-col gap-4 px-5 py-4">
               <fieldset className="m-0 min-w-0 border-0 p-0">
                 <legend className="mb-1.5 p-0 text-[12px] font-medium">Which block corrected the bug?</legend>
                 <div className="max-h-72 space-y-2 overflow-y-auto">
