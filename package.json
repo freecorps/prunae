@@ -31,7 +31,7 @@
     "worktree": "bun scripts/worktree.ts"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.12",
     "esbuild": "0.28.2",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
