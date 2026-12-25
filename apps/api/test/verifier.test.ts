@@ -189,7 +189,8 @@ describe("per-finding verifier loop", () => {
     const retry = llm.call("verify/0/retry")!;
     expect(retry).toMatchObject({ reasoningMode: "none", tools: prev.tools, toolChoice: "required" });
     expect(retry.messages.slice(0, prev.messages.length)).toEqual(prev.messages);
-    expect(retry.messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("Decide from what you have seen") });
+    expect(retry.messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("No further lookups are available") });
+    expect(String(retry.messages.at(-1)?.content ?? "")).not.toContain("Your lookups were not run");
     expect(JSON.stringify(retry.messages)).toContain("throw new Error('negative')");
     expect(outcome.results[0]).toMatchObject({ status: "verified", retried: true, verdict: { verdict: "confirmed" } });
     expect(outcome.notices).toContain("verifier: 1 retried without thinking, 1 answered");

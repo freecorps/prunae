@@ -945,7 +945,9 @@ describe("critique → publish workflow", () => {
     expect(byTitle(F.unusedImport.title)).toMatchObject({ status: "dismissed", critiqueGrade: "dismissed" });
     const trace = await r2Json(`traces/critique-cap/${reviewId}/critique.json`);
     expect(trace.outcome.ungradedIds).toEqual([]);
-    expect(github.reviews()[0]!.body.body).toContain("verifier: capped at 1 of 3 distinct draft(s) (2 lower-priority draft(s) skipped)");
+    const body = github.reviews()[0]!.body.body as string;
+    expect(body).toContain("verifier: 1 draft(s) checked, 1 confirmed, 2 refuted or dropped");
+    expect(body).toContain("verifier: capped at 1 of 3 distinct draft(s) (2 lower-priority draft(s) skipped)");
   });
 });
 

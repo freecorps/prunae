@@ -327,6 +327,9 @@ const LOOKUP_REFUSED = "Not run: the lookups of this verification are used up.";
 /** Sent with the refused lookups. */
 const DECIDE_NOW_INSTRUCTION =
   "Your lookups were not run and none will be. Decide from what you have seen and call the submit tool now, verdict first; when the deciding fact is still not visible, the verdict is undetermined.";
+/** Sent on the non-thinking retry when the conversation did not already end with a final decision prompt. */
+const RETRY_DECIDE_INSTRUCTION =
+  "No further lookups are available. Decide now from the evidence above and call the submit tool, verdict first; if the deciding fact is still not visible, the verdict is undetermined.";
 
 const DECIDING_LINES = {
   type: "array",
@@ -1047,7 +1050,7 @@ export async function verifyOne(pr: PullRequestFacts, item: VerifyItem, index: n
   const retryMessages: LlmMessage[] =
     lastContent === LAST_ROUND_INSTRUCTION || lastContent === DECIDE_NOW_INSTRUCTION
       ? [...messages]
-      : [...messages, { role: "user", content: DECIDE_NOW_INSTRUCTION }];
+      : [...messages, { role: "user", content: RETRY_DECIDE_INSTRUCTION }];
   const retryRequest: LlmRequest = {
     model: deps.model,
     messages: retryMessages,
