@@ -99,11 +99,12 @@ export const OPENDESIGN_PLANS: Readonly<Record<OpenDesignPlan, PlanInfo>> = {
 };
 
 /**
- * Room for DeepSeek's chain of thought on top of a thinking call's answer budget. Closed questions converge in well
- * under 1 000 reasoning tokens; open-ended ones never converge at any cap (observed up to 32 000), so a larger reserve
- * only makes a failing call slower.
+ * Room for DeepSeek's chain of thought on top of a thinking call's answer budget. Measured on production reviews:
+ * `verify/turn1` p99 is ~4 000 tokens and `verify/turn2` p99 is ~3 100, while larger caps let `verify/turn3` spin
+ * into 12k-token rumination loops whenever a lookup was truncated. With `DEFAULT_VERIFY_MAX_OUTPUT_TOKENS` (1 024),
+ * a verifier turn gets 4 096 output tokens before falling into the cached non-thinking retry.
  */
-export const DEEPSEEK_THINKING_RESERVE_TOKENS = 8_192;
+export const DEEPSEEK_THINKING_RESERVE_TOKENS = 3_072;
 export const DEEPSEEK_MAX_OUTPUT_TOKENS = 65_536;
 
 /**

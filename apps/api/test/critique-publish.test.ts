@@ -920,6 +920,35 @@ describe("critique → publish workflow", () => {
     const critiqueTrace = await r2Json(`traces/review-profile/${reviewId}/critique.json`);
     expect(critiqueTrace.policy).toMatchObject({ inline: "confirmed_only", likelyMinConfidence: 0.95, humanLookMinConfidence: 0.7 });
   });
+
+  it("caps verified drafts at maxVerifiedDrafts without marking the review partial", async () => {
+    const shard = "org:critique-cap";
+    const { reviewId, github, llm } = await startReview(
+      shard,
+      INVOICE_DIFF,
+      60,
+      { budget: { hedgeAfterSeconds: 60, minThinkingSeconds: 0.1, degradedCallSeconds: 1 }, maxVerifiedDrafts: 1 },
+      (call) => {
+        if (call.kind === "turn1") return submit([F.unusedImport, F.high, F.logIgnored]);
+        if (call.kind === "critique") return grades(call.user, () => "confirmed");
+        throw new Error(`unexpected ${call.kind}`);
+      },
+    );
+    const { review, findings } = await waitForReview(shard, reviewId);
+    expect(review).toMatchObject({ status: "completed", verdict: "request_changes", findingsPosted: 1 });
+    // Only the highest-severity draft (F.high) reached the verifier.
+    expect(llm.of("critique")).toHaveLength(1);
+    expect(claimTitle(llm.of("critique")[0]!.user)).toBe(F.high.title);
+    const byTitle = (title: string) => findings.find((f: any) => f.title === title);
+    expect(byTitle(F.high.title)).toMatchObject({ status: "posted", critiqueGrade: "proven" });
+    expect(byTitle(F.logIgnored.title)).toMatchObject({ status: "dismissed", critiqueGrade: "dismissed" });
+    expect(byTitle(F.unusedImport.title)).toMatchObject({ status: "dismissed", critiqueGrade: "dismissed" });
+    const trace = await r2Json(`traces/critique-cap/${reviewId}/critique.json`);
+    expect(trace.outcome.ungradedIds).toEqual([]);
+    const body = github.reviews()[0]!.body.body as string;
+    expect(body).toContain("verifier: 1 draft(s) checked, 1 confirmed, 2 refuted or dropped");
+    expect(body).toContain("verifier: capped at 1 of 3 distinct draft(s) (2 lower-priority draft(s) skipped)");
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------

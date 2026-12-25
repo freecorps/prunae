@@ -59,7 +59,8 @@ export type VerificationWhy =
   | "likely"
   | "unanchored"
   | "undetermined"
-  | "unverified";
+  | "unverified"
+  | "budget_capped";
 
 export interface VerificationPolicy {
   /** `confirmed_only`: only confirmed findings are posted. `confirmed_and_likely`: likely ones too (capped). */

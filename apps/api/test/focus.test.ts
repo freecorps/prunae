@@ -116,6 +116,12 @@ it("spreads the pull request's pass budget over its parts", () => {
   expect(autoPassesPerPart(budget, 40)).toBe(1);
   const wide = planPartPasses({ files: ["src/queue.ts"], diff: TS_DIFF, description: "", hasPriorFindings: false, totalParts: 8 }, settings());
   expect(wide).toEqual([{ kind: "logic", sample: 0 }]);
+  // Large multi-part PRs also drop per-part intent and fix_regression passes under auto so they do not multiply across slices.
+  const wideWithExtras = planPartPasses({ files: ["src/queue.ts"], diff: TS_DIFF, description: "Caps drain.", hasPriorFindings: true, totalParts: 4 }, settings());
+  expect(wideWithExtras).toEqual([{ kind: "logic", sample: 0 }]);
+  const mediumWithExtras = planPartPasses({ files: ["src/queue.ts"], diff: TS_DIFF, description: "Caps drain.", hasPriorFindings: true, totalParts: 3 }, settings());
+  expect(mediumWithExtras.map((p) => p.kind)).toContain("intent");
+  expect(mediumWithExtras.map((p) => p.kind)).toContain("fix_regression");
   // Samples spend the same budget: one part with 3 passes and 3 samples fits 3 × 3 = 9 ≤ 10; five parts get 2 calls each.
   const sampled = (totalParts: number) =>
     planPartPasses({ files: ["src/queue.ts"], diff: TS_DIFF, description: "", hasPriorFindings: false, totalParts }, settings({ maxAutoPasses: 3, passBudget: 10, samples: 3 }));

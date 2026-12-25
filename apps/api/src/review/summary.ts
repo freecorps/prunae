@@ -48,7 +48,7 @@ interface PriorBatch {
 /** What the archived traces of a previous round say about its completeness. */
 export interface PriorRoundRecord {
   /** `trace.json` (null when missing). */
-  trace: { diagnostics?: { findingsDrafted?: number; parts?: { degraded?: number; failed?: number } } } | null;
+  trace: { diagnostics?: { findingsDrafted?: number; parts?: { total?: number; degraded?: number; failed?: number } } } | null;
   /**
    * `critique.json` (null when the round had nothing to grade). Version 1 (batch critique) records `batches`; version 2
    * (per-finding verifier) records only `ungradedIds`: the drafts no verifier call answered.
@@ -101,7 +101,15 @@ export function priorRoundGaps(record: PriorRoundRecord): string[] {
   if (!parts || ![parts.degraded, parts.failed].every((n) => n !== undefined && Number.isSafeInteger(n) && n >= 0)) {
     gaps.push("its part diagnostics are unavailable");
   } else {
-    if (parts.degraded) gaps.push(`${parts.degraded} degraded part(s)`);
+    // A single degraded part on a large PR still reviewed its files (via surviving passes or its degraded fallback):
+    // don't discard the whole PR's baseline and force a full re-review unless failed parts exist or >25% degraded.
+    const minorDegradation =
+      parts.failed === 0 &&
+      parts.total !== undefined &&
+      Number.isSafeInteger(parts.total) &&
+      parts.total >= 4 &&
+      (parts.degraded ?? 0) * 4 <= parts.total;
+    if (parts.degraded && !minorDegradation) gaps.push(`${parts.degraded} degraded part(s)`);
     if (parts.failed) gaps.push(`${parts.failed} failed part(s)`);
   }
   const outcome = record.critique?.outcome;
