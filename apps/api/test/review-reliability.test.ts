@@ -511,6 +511,11 @@ describe("diagnostics, summary coherence and incremental scope", () => {
         critique: { outcome: { batches: [{ status: "failed", findingIds: ["a"] }, { status: "graded", findingIds: ["a"], retryOf: 0 }], ungradedIds: [] } },
       }),
     ).toEqual([]);
+    // Minor degradation on a large multi-part PR (≤25% degraded, 0 failed) still keeps the incremental baseline.
+    expect(priorRoundGaps({ ...complete, trace: { diagnostics: { parts: { total: 8, degraded: 1, failed: 0 } } } })).toEqual([]);
+    expect(priorRoundGaps({ ...complete, trace: { diagnostics: { parts: { total: 8, degraded: 2, failed: 0 } } } })).toEqual([]);
+    expect(priorRoundGaps({ ...complete, trace: { diagnostics: { parts: { total: 8, degraded: 3, failed: 0 } } } })).toEqual(["3 degraded part(s)"]);
+    expect(priorRoundGaps({ ...complete, trace: { diagnostics: { parts: { total: 1, degraded: 1, failed: 0 } } } })).toEqual(["1 degraded part(s)"]);
   });
 
   it("lists ungraded serious drafts under 'Needs a human look' and never approves", () => {

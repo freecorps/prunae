@@ -3,8 +3,10 @@ import { parseUnifiedDiff } from "@freecorps/prunae-core";
 import { LlmError, type LlmRequest } from "../src/llm/index.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../src/review/budget.ts";
 import {
+  LAST_ROUND_INSTRUCTION,
   RECHECK_SYSTEM_PROMPT,
   VERIFY_SYSTEM_PROMPT,
+  buildVerifyUserMessage,
   contextExcerpt,
   enclosingSymbolExcerpt,
   isAddedLine,
@@ -12,6 +14,7 @@ import {
   parseFixVerdict,
   parseVerdict,
   runVerification,
+  selectDraftsToVerify,
   verificationOrder,
   type VerifyItem,
 } from "../src/review/critique.ts";
@@ -174,7 +177,7 @@ describe("per-finding verifier loop", () => {
     expect(userOf(llm.call("verify/0/turn1"))).toContain("Lookups: none available.");
   });
 
-  it("retries a failed investigation once without thinking, with what the lookups gathered", async () => {
+  it("retries a failed investigation once without thinking, keeping the conversation prefix and tool list cached", async () => {
     const llm = scripted((meta) => {
       if (meta.label === "verify/0/turn1") return tools(call("read_file", { path: "src/tax.ts" }, "look_1"));
       if (meta.label === "verify/0/turn2") throw Object.assign(new Error("stream stalled"), { category: "timeout" });
@@ -182,13 +185,52 @@ describe("per-finding verifier loop", () => {
     });
     const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", rounds: 2, lookups });
     expect(llm.labels()).toEqual(["verify/0/turn1", "verify/0/turn2", "verify/0/retry"]);
+    const prev = llm.call("verify/0/turn2")!;
     const retry = llm.call("verify/0/retry")!;
-    expect(retry).toMatchObject({ reasoningMode: "none", toolChoice: { name: "submit_verdict" } });
-    expect(retry.messages).toHaveLength(2);
-    expect(userOf(retry)).toContain("<lookup_results>");
-    expect(userOf(retry)).toContain("throw new Error('negative')");
+    expect(retry).toMatchObject({ reasoningMode: "none", tools: prev.tools, toolChoice: "required" });
+    expect(retry.messages.slice(0, prev.messages.length)).toEqual(prev.messages);
+    expect(retry.messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("Decide from what you have seen") });
+    expect(JSON.stringify(retry.messages)).toContain("throw new Error('negative')");
     expect(outcome.results[0]).toMatchObject({ status: "verified", retried: true, verdict: { verdict: "confirmed" } });
     expect(outcome.notices).toContain("verifier: 1 retried without thinking, 1 answered");
+  });
+
+  it("falls back to submit-only if the cached non-thinking retry still requests a lookup", async () => {
+    const llm = scripted((meta) => {
+      if (meta.label === "verify/0/turn1") return tools(call("read_file", { path: "src/tax.ts" }, "look_1"));
+      if (meta.label === "verify/0/turn2") return reply({ reasoning: "still thinking…", finishReason: "length" });
+      if (meta.label === "verify/0/retry") return tools(call("read_file", { path: "src/total.ts" }, "look_2"));
+      return verdict(CONFIRMED);
+    });
+    const outcome = await runVerification(pr, [item("a")], { complete: llm.complete, budget: budget(), model: "m", rounds: 1, lookups });
+    expect(llm.labels()).toEqual(["verify/0/turn1", "verify/0/turn2", "verify/0/retry", "verify/0/retry/submit-only"]);
+    // `turn2` already ended with LAST_ROUND_INSTRUCTION, so `retry` sent the exact same messages prefix.
+    expect(llm.call("verify/0/retry")!.messages).toEqual(llm.call("verify/0/turn2")!.messages);
+    const forced = llm.call("verify/0/retry/submit-only")!;
+    expect(forced).toMatchObject({ reasoningMode: "none", toolChoice: { name: "submit_verdict" } });
+    expect(forced.tools?.map((t) => t.name)).toEqual(["submit_verdict"]);
+    expect(userOf(forced)).toContain("<lookup_results>");
+    expect(outcome.results[0]).toMatchObject({ status: "verified", retried: true, verdict: { verdict: "confirmed" } });
+  });
+
+  it("places shared PR and file context before the finding-specific claim for prefix caching", () => {
+    const msg = buildVerifyUserMessage(pr, { ...item("a"), material: { ...item("a").material, context: "## Repository instructions\nCheck taxes." } }, 1);
+    expect(msg.indexOf("<context>")).toBeLessThan(msg.indexOf("<diff"));
+    expect(msg.indexOf("<diff")).toBeLessThan(msg.indexOf("<claim>"));
+    expect(LAST_ROUND_INSTRUCTION).toContain("undetermined");
+  });
+
+  it("caps verified drafts by severity then confidence while keeping order", () => {
+    const list = [
+      { id: "1", severity: "low" as const, confidence: 0.9 },
+      { id: "2", severity: "high" as const, confidence: 0.6 },
+      { id: "3", severity: "medium" as const, confidence: 0.5 },
+      { id: "4", severity: "medium" as const, confidence: 0.9 },
+      { id: "5", severity: "critical" as const, confidence: 0.4 },
+    ];
+    const { kept, skipped } = selectDraftsToVerify(list, 3);
+    expect(kept.map((d) => d.id)).toEqual(["2", "4", "5"]);
+    expect(skipped.map((d) => d.id)).toEqual(["1", "3"]);
   });
 
   it("refuses a lookup asked for after the last round within the conversation, keeping reasoning and cache", async () => {

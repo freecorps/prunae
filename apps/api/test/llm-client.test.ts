@@ -856,17 +856,17 @@ function reasoningOnly(chunks: number, finish: string | null, completionTokens: 
 describe("DeepSeek failure shapes", () => {
   it("gives a thinking call room to reason on DeepSeek, keeps non-thinking caps, and caps the reserve", () => {
     const thinking = buildLlmHttpRequest(OPENDESIGN, baseRequest({ maxOutputTokens: 4_096 }));
-    expect(thinking.body.max_tokens).toBe(12_288); // critique: 4k answer + 8k reasoning
+    expect(thinking.body.max_tokens).toBe(7_168); // 4k answer + 3k reasoning reserve
     const plain = buildLlmHttpRequest(OPENDESIGN, baseRequest({ maxOutputTokens: 4_096, reasoningMode: "none" }));
     expect(plain.body.max_tokens).toBe(4_096);
-    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash", 60_000, true)).toBe(65_536);
+    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash", 64_000, true)).toBe(65_536);
     // The non-eco 1214 snapshot rejects more than 32k output tokens, so the reasoning reserve stops there; the eco
     // snapshot keeps the DeepSeek ceiling.
     expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-1214", 30_000, true)).toBe(32_000);
     // A model's own limit is hard: an explicit request above it is clamped too, thinking or not.
     expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-1214", 60_000, false)).toBe(32_000);
     expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash", 100_000, false)).toBe(65_536);
-    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-eco-1214", 30_000, true)).toBe(38_192);
+    expect(effectiveOutputCap(OPENDESIGN, "deepseek-v4.1-flash-eco-1214", 30_000, true)).toBe(33_072);
     expect(resolveModelProfile(OPENDESIGN, "deepseek-v4.1-flash-eco-1214")).toMatchObject({ openEndedThinking: false, creditMultiplier: 1 });
     // Models without a reserve keep the requested cap.
     expect(effectiveOutputCap({ provider: "openai" }, "gpt-5.2", 4_096, true)).toBe(4_096);
@@ -900,10 +900,10 @@ describe("DeepSeek failure shapes", () => {
   });
 
   it("reads finish_reason null with the whole cap spent and no answer as length, not as an empty answer", async () => {
-    // Thinking request with a 4 096 answer cap: 12 288 tokens sent as max_tokens, all spent on reasoning.
-    const { fetch, calls } = recordingFetch(() => sseStream(reasoningOnly(4, null, 12_288)).response);
+    // Thinking request with a 4 096 answer cap: 7 168 tokens sent as max_tokens, all spent on reasoning.
+    const { fetch, calls } = recordingFetch(() => sseStream(reasoningOnly(4, null, 7_168)).response);
     const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ tools: [SUBMIT], maxOutputTokens: 4_096 }));
-    expect(calls[0]!.body.max_tokens).toBe(12_288);
+    expect(calls[0]!.body.max_tokens).toBe(7_168);
     expect(result.finishReason).toBe("length");
     expect(readStructured(result, reading)).toMatchObject({ ok: false, code: "length" });
 

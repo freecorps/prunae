@@ -99,8 +99,10 @@ import {
   enclosingSymbolExcerpt,
   hunkExcerpt,
   isAddedLine,
+  MAX_VERIFIED_DRAFTS,
   replacementInRange,
   runVerification,
+  selectDraftsToVerify,
   surroundingExcerpt,
   VERIFY_LOOKUP_LIMITS,
   verificationNeedMs,
@@ -1588,7 +1590,15 @@ async function critiqueReview(
   const duplicateOf = new Map(duplicates.map((l) => [l.droppedId, l.keptId]));
   const byId = new Map(drafts.map((d) => [d._id as string, d]));
 
-  const items: VerifyItem[] = distinct.map(({ id }) => {
+  // Cap distinct drafts verified per review so giant PRs don't explode into hundreds of verifier calls; keep the
+  // highest-severity, highest-confidence drafts and cleanly dismiss the overflow without marking the review partial.
+  const verificationCap = runtime.maxVerifiedDrafts ?? MAX_VERIFIED_DRAFTS;
+  const { kept: toVerify, skipped: capped } = selectDraftsToVerify(distinct, verificationCap);
+  const cappedIds = new Set(capped.map((d) => d.id));
+  // Tighten the critique stage deadline to the actual number of drafts we will verify.
+  const verifyBudget = BudgetTracker.forStage(plan, now, verificationNeedMs(toVerify.length, concurrency));
+
+  const items: VerifyItem[] = toVerify.map(({ id }) => {
     const d = byId.get(id) as Doc<"findings">;
     const stage = drafted.get(d._id);
     const draft: VerifyItem["draft"] = {
@@ -1643,32 +1653,39 @@ async function critiqueReview(
       },
     });
   }
-  const notices = skippedRechecks
-    ? [`Kept ${skippedRechecks} previous finding${skippedRechecks === 1 ? "" : "s"} open because the head file was unavailable.`]
-    : [];
-  if (!items.length) return emptyCritique(0, notices);
+  const notices = [
+    ...(cappedIds.size > 0
+      ? [`verifier: capped at ${toVerify.length} of ${distinct.length} distinct draft(s) (${cappedIds.size} lower-priority draft(s) skipped)`]
+      : []),
+    ...(skippedRechecks
+      ? [`Kept ${skippedRechecks} previous finding${skippedRechecks === 1 ? "" : "s"} open because the head file was unavailable.`]
+      : []),
+  ];
+  if (!items.length && cappedIds.size === 0) return emptyCritique(0, notices);
 
-  const outcome: VerificationOutcome = await runVerification(record.pr, items, {
-    complete: completer(ctx, models.critiqueEndpoint, reviewId, context.allEndpoints ?? context.enabledEndpoints ?? []),
-    budget,
-    model: models.critique,
-    ...(models.critiqueReasoning !== undefined ? { reasoningEffort: models.critiqueReasoning } : {}),
-    rounds: profile.values["verify.rounds"],
-    lookups: (calls) =>
-      executeLookups(
-        calls,
-        {
-          source: cache,
-          headSha: record.pr.headSha,
-          baseSha: record.pr.baseSha,
-          priorityPaths: record.reviewedPaths,
-          limits: { ...VERIFY_LOOKUP_LIMITS, ...runtime.lookupLimits },
-        },
-        now,
-      ),
-    concurrency,
-    ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
-  });
+  const outcome: VerificationOutcome = items.length > 0
+    ? await runVerification(record.pr, items, {
+      complete: completer(ctx, models.critiqueEndpoint, reviewId, context.allEndpoints ?? context.enabledEndpoints ?? []),
+      budget: verifyBudget,
+      model: models.critique,
+      ...(models.critiqueReasoning !== undefined ? { reasoningEffort: models.critiqueReasoning } : {}),
+      rounds: profile.values["verify.rounds"],
+      lookups: (calls) =>
+        executeLookups(
+          calls,
+          {
+            source: cache,
+            headSha: record.pr.headSha,
+            baseSha: record.pr.baseSha,
+            priorityPaths: record.reviewedPaths,
+            limits: { ...VERIFY_LOOKUP_LIMITS, ...runtime.lookupLimits },
+          },
+          now,
+        ),
+      concurrency,
+      ...(runtime.maxOutputTokens !== undefined ? { maxOutputTokens: runtime.maxOutputTokens } : {}),
+    })
+    : { results: [], failedIds: [], notices: [], durationMs: 0 };
   outcome.notices.push(...notices);
   await assertCurrent();
   const results = new Map(outcome.results.map((r) => [r.findingId, r]));
@@ -1712,12 +1729,23 @@ async function critiqueReview(
   const decisions = drafts.map((d, index) => {
     const claims = absentClaims[index] ?? [];
     const disproved = claims.some(path => present.has(path));
+    const keeper = duplicateOf.get(d._id);
+    if (!disproved && cappedIds.has(keeper ?? d._id)) {
+      return {
+        findingId: d._id,
+        deferred: false as const,
+        decision: { disposition: "drop" as const, grade: "dismissed" as const, severity: d.severity, why: "budget_capped" as const },
+        ...(keeper !== undefined ? { duplicateOf: keeper } : {}),
+        explanation: `Skipped: exceeded per-review verification cap (${toVerify.length})`,
+        verifier: undefined,
+        noVerdict: false,
+      };
+    }
     const unknown = claims.length > 0 && !disproved && (!tree?.ok || tree.value.truncated);
     if (unknown) {
       // Leave the draft as a draft. Publication excludes it and reports partial coverage.
       return { findingId: d._id, deferred: true as const, explanation: "Incomplete head tree; file absence unverified" };
     }
-    const keeper = duplicateOf.get(d._id);
     const result = results.get(keeper ?? d._id);
     const answer = result?.verdict;
     const rubric = disproved

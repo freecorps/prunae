@@ -134,8 +134,9 @@ with one checklist drawn from the defect families of our labelled review data (`
 - **Bounded per pull request.** `auto` also has a pull-request-wide pass budget (3 / 6 / 12 by level): each part runs
   `budget / parts` concern calls, at least `logic` and at most the per-part cap; reordered samples spend the same
   budget. A small change gets the per-part cap (2 at `balanced`); a large one gets one `logic` pass per part, so
-  cost and draft volume do not grow as parts × passes. The `intent` and `fix_regression` passes add at most one call
-  per part each, and only when there is a description or earlier findings.
+  cost and draft volume do not grow as parts × passes. Under `auto`, the `intent` and `fix_regression` passes run only
+  when the pull request fits within half the pass budget (`≤ ceil(budget / 2)` parts — up to 3 parts at `balanced`),
+  and only when there is a description or earlier findings.
 - **Tuned on the offline eval.** Draft recall grows roughly linearly with draft volume, and every extra draft costs
   one verifier task. The `balanced` defaults (2 passes per part, 6 per pull request, one lookup round) were chosen as
   the best recall at about 10 drafts per pull request; a second lookup round cost more and did not find more.
@@ -192,15 +193,18 @@ the output cap on reasoning can't turn a failed answer into "nothing to report":
   `openEndedThinking: false` runs parts and side passes without thinking. DeepSeek reasons until any cap on
   open-ended review prompts. The `openEndedThinking` runtime flag opts back in. Closed questions keep their
   configured reasoning: the per-finding verifier, chat verification and checks.
-- **Verifier answers.** Each draft gets its own verifier task (`src/review/critique.ts`). `submit_verdict` is parsed
-  strictly: `confirmed` needs all three rubric booleans and at least one `deciding_lines` entry, or it is read as
-  `undetermined`. A turn that answers prose gets one repair call; a call that fails, times out, ends at `length`
-  or stays unparseable is retried once without thinking, with the lookup results gathered so far inlined. A lookup
-  asked for after the last round is refused once within the conversation, so the thinking verifier still decides. A draft
-  that still has no answer is never posted inline: high or critical drafts with confidence of at least 0.7 are
-  listed under "Needs a human look", and a review with drafts left without any answer never approves. Each
-  answer (verdict, rubric, deciding lines, calls, lookups) is stored on the finding row (`findings.verifier`) and in
-  `critique.json` in R2.
+- **Verifier answers.** Up to 25 distinct drafts per review (ranked by severity then confidence; lower-priority
+  overflow is skipped cleanly without marking the review `partial`) each get their own verifier task
+  (`src/review/critique.ts`), with shared PR and file context placed before the claim for prefix caching.
+  `submit_verdict` is parsed strictly: `confirmed` needs all three rubric booleans and at least one `deciding_lines`
+  entry, or it is read as `undetermined`. A turn that answers prose gets one repair call; a call that fails, times
+  out, ends at `length` or stays unparseable is retried once without thinking inside the same conversation and tool
+  list so the provider's prefix cache stays warm (falling back to a forced `submit_verdict`-only call only if the
+  retry still asks for a lookup). A lookup asked for after the last round is refused once within the conversation, so
+  the thinking verifier still decides. A draft that still has no answer is never posted inline: high or critical
+  drafts with confidence of at least 0.7 are listed under "Needs a human look", and a review with drafts left without
+  any answer never approves. Each answer (verdict, rubric, deciding lines, calls, lookups) is stored on the finding
+  row (`findings.verifier`) and in `critique.json` in R2.
 - **Rechecks.** An earlier finding whose line changed is rechecked by the same investigator with the question
   "does the new code fix the reported failure?" (`submit_fix_verdict`). It is resolved only when the answer is
   `fixed`, gives a reason and names a deciding line that is an added line of this diff.
@@ -263,8 +267,8 @@ one, as after a retarget, the full PR diff is reviewed (`base_changed`).
 
 A round also reviews the full PR diff when the round it builds on was incomplete and records why
 (`incrementalFallback: "prior_incomplete"` plus a detail). A round is incomplete when its verdict was `partial`,
-parts degraded or failed, drafts were left without a verifier answer, drafts were withheld, or its trace is
-missing.
+parts failed, a significant share of parts degraded (any degraded part on a <4-part PR, or >25% degraded on a larger
+one), drafts were left without a verifier answer, drafts were withheld, or its trace is missing.
 
 ---
 

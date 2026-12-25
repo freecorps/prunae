@@ -94,6 +94,8 @@ export interface ReviewRuntime {
   verificationPolicy?: Partial<VerificationPolicy>;
   /** Inline comments per review before the rest move to the summary (default 15). */
   maxInlineComments?: number;
+  /** Distinct drafts verified per review before lower-priority ones are skipped (default 25). */
+  maxVerifiedDrafts?: number;
   /** Overrides the review profile's generation knobs (tests and the offline eval). */
   generation?: Partial<GenerationSettings>;
   /** Learned rules ranked into each part's Context Pack (default 8). */
