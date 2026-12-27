@@ -199,6 +199,8 @@ export default defineAuth((env) => {
           },
         }
       : {}),
+    // Auth reads the session from its database on every request, not from a copy in a cookie.
+    session: { cookieCache: { enabled: false } },
     plugins: [organization()],
     ember: {
       // Each organization's Better Auth rows (organization, member, invitation, and its members' user rows) are copied
