@@ -338,14 +338,14 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
       }
     },
     async token() {
-      try {
-        const res = await request("/token");
-        if (!res.ok) return null;
-        const json = await readJson(res);
-        return json && typeof json === "object" ? (asString((json as Record<string, unknown>).token) ?? null) : null;
-      } catch {
-        return null;
-      }
+      // `null` tells the Ember client that nobody is signed in. Any other failure throws: the client asks again.
+      const res = await request("/token");
+      if (res.status === 401) return null;
+      if (!res.ok) throw new BackendUnavailableError(`token: ${res.status}`);
+      const json = await readJson(res);
+      const token = json && typeof json === "object" ? asString((json as Record<string, unknown>).token) : undefined;
+      if (!token) throw new BackendUnavailableError("The token endpoint did not answer with a token");
+      return token;
     },
   };
 }

@@ -16,12 +16,12 @@ components freshly using Ember and FreeCorps conventions.
 | Path | Package | Responsibility |
 |---|---|---|
 | `packages/core` | `@freecorps/prunae-core` | Pure, runtime-agnostic TypeScript: unified diff parser, file filters, PR chunking, finding/verdict/grouping logic, token & OpenDesign cost math. Zero `node:*` or Cloudflare-only imports. |
-| `apps/api` | `@freecorps/prunae-api` | Ember `0.11.x` backend: schema, `global:main` webhook directory, per-org shard functions, GitHub App auth & API client, LLM gateway, `@freecorps/ember-workflows` staged pipeline, `@freecorps/ember-workpool` concurrency governor, `@freecorps/ember-agent` PR chat. |
+| `apps/api` | `@freecorps/prunae-api` | Ember `0.12.x` backend: schema, `global:main` webhook directory, per-org shard functions, GitHub App auth & API client, LLM gateway, `@freecorps/ember-workflows` staged pipeline, `@freecorps/ember-workpool` concurrency governor, `@freecorps/ember-agent` PR chat. |
 | `apps/web` | `@freecorps/prunae-web` | Reactive dashboard: Vite+ (`vp`), React 19, Tailwind CSS, Better Auth client, `@freecorps/ember-react`. Must remain same-origin with `apps/api`. |
 
 ## Stack & Ember conventions
 
-- **Backend = Ember (`@freecorps/ember-*` `^0.11.2`).** Use Ember's SQLite Durable Objects, R2 files, Workflows,
+- **Backend = Ember (`@freecorps/ember-*` `^0.12.0`).** Use Ember's SQLite Durable Objects, R2 files, Workflows,
   Workpool, Agent, Webhooks, Audit, and Auth components. Never introduce external databases, Redis, or separate queue
   services.
 - **No subprocesses or native binaries.** Everything in `apps/api` and `packages/core` must run in Cloudflare `workerd`
