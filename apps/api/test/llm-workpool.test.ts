@@ -152,6 +152,27 @@ describe("RouterPlus Pass", () => {
     }
   });
 
+  it("activates a Pass alongside Eco, reuses it on setup retries and isolates their usage histories", async () => {
+    const shard = "org:pass-onboarding";
+    const eco = await createEndpoint(shard, { provider: "opendesign", name: "Eco", secretRef: "OPENDESIGN_API_KEY" });
+    const oldRoles = ["review", "critique"].map(role => ({ role, endpointId: eco, model: "deepseek-v4.1-flash-eco", reasoning: "auto" }));
+    await ok("mutation", "endpoints:setModelRoles", { roles: oldRoles }, shard);
+    const input = { provider: "routerplus", name: "Pass", planId: "pass", secretRef: "ROUTERPLUS_API_KEY", reusePass: true };
+    const pass = await createEndpoint(shard, { ...input, useForReviews: false });
+    expect(await ok("query", "endpoints:getModelRoles", {}, shard)).toEqual(oldRoles);
+    expect(await createEndpoint(shard, { ...input, useForReviews: true })).toBe(pass);
+    const roles = await ok("query", "endpoints:getModelRoles", {}, shard);
+    expect(roles).toEqual(oldRoles.map(r => ({ ...r, endpointId: pass, model: "deepseek/deepseek-v4.1-flash-1214" })));
+    for (const patch of [
+      { endpointId: eco, provider: "routerplus", planId: "pass", secretRef: input.secretRef },
+      { endpointId: pass, provider: "opendesign", planId: "go", secretRef: "OPENDESIGN_API_KEY" },
+    ]) {
+      const res = await rpc("mutation", "endpoints:update", patch, shard);
+      expect(res.status).not.toBe(200);
+      expect(JSON.stringify(res.body)).toContain("separate endpoint");
+    }
+  });
+
   it("retries a spent Eco review with the Pass key, model and usage ledger", async () => {
     const shard = "org:routerplus-retry";
     const pass = await createEndpoint(shard, {

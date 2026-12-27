@@ -115,6 +115,28 @@ describe("onboarding wizard", () => {
     expect(result?.repositories).toEqual(["freecorps/prunae", "freecorps/ember", "freecorps/opendesign-sdk"]);
   });
 
+  it.each([true, false])("passes the RouterPlus review routing choice through live setup (%s)", async (active) => {
+    const onComplete = vi.fn();
+    render(<OnboardingWizard mode="live" alreadyInstalled repositories={[]} onComplete={onComplete} />);
+    fireEvent.click(screen.getByRole("radio", { name: "RouterPlus" }));
+    const toggle = screen.getByRole("switch", { name: /organization reviews/ });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    if (!active) fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Finish setup" }));
+    await waitFor(() =>
+      expect(onComplete).toHaveBeenCalledWith({
+        endpoint: expect.objectContaining({
+          provider: "routerplus",
+          plan: "pass",
+          secretRef: "ROUTERPLUS_API_KEY",
+          useForReviews: active,
+        }),
+        repositories: [],
+      }),
+    );
+  });
+
   it("reopens a passed step with Edit and keeps its state", async () => {
     const onSkip = vi.fn();
     render(<OnboardingWizard mode="preview" verifyInstallation={async () => true} onSkip={onSkip} />);

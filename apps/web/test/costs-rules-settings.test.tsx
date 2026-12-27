@@ -92,7 +92,8 @@ describe("costs & models: endpoint dialog", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Add endpoint" }));
     const panel = await screen.findByRole("region", { name: "RouterPlus · Pass Plus allowance" });
     expect(within(panel).getAllByRole("meter")).toHaveLength(1);
-    expect(panel.textContent).toContain("260");
+    expect(panel.textContent).toContain("$0.00 / $260.00");
+    expect(within(panel).getByRole("meter").getAttribute("aria-valuetext")).toContain("$0.00 of $260.00");
     expect(screen.getAllByText("DeepSeek V4.1 Flash 1214").length).toBeGreaterThanOrEqual(2);
   });
 

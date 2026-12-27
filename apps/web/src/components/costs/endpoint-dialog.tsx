@@ -258,7 +258,9 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
             <fieldset>
               <legend className="mb-2 text-[12px] font-medium text-muted-foreground">Provider</legend>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                {PROVIDER_PRESETS.map((preset) => {
+                {PROVIDER_PRESETS.filter(
+                  (preset) => !endpoint || (preset.id === "routerplus") === (endpoint.provider === "routerplus"),
+                ).map((preset) => {
                   const selected = preset.id === draft.provider;
                   return (
                     <ChoiceCard
@@ -278,6 +280,11 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
                   );
                 })}
               </div>
+              {editing ? (
+                <p className="mt-2 text-[12px] text-muted-foreground">
+                  Add a separate endpoint to switch to or from RouterPlus and keep billing history separate.
+                </p>
+              ) : null}
             </fieldset>
 
             {plans.length ? (

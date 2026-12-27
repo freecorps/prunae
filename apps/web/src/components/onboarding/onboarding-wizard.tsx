@@ -47,6 +47,7 @@ export interface LlmEndpointDraft {
   model: string;
   baseUrl: string;
   apiKey: string;
+  useForReviews?: boolean;
 }
 
 export interface ConnectionResult {
@@ -203,9 +204,10 @@ export function OnboardingWizard({
   const enabledCount = repos.filter((r) => enabled[r.id]).length;
 
   const finish = async () => {
-    const { apiKey, ...publicEndpoint } = endpoint;
+    const { apiKey, useForReviews, ...publicEndpoint } = endpoint;
+    const routing = endpoint.provider === "routerplus" ? { useForReviews: useForReviews ?? true } : {};
     const payload: OnboardingResult = {
-      endpoint: mode === "live" ? { ...publicEndpoint, secretRef: apiKey.trim() } : publicEndpoint,
+      endpoint: mode === "live" ? { ...publicEndpoint, ...routing, secretRef: apiKey.trim() } : publicEndpoint,
       repositories: repos.filter((r) => enabled[r.id]).map((r) => r.fullName),
     };
     setSaving(true);
@@ -658,6 +660,15 @@ function LlmStep({
             </p>
           </fieldset>
 
+          {isPass && isLive ? (
+            <Label className="flex items-center gap-2 text-[12.5px]">
+              <Switch
+                checked={endpoint.useForReviews ?? true}
+                onCheckedChange={(useForReviews) => onChange({ useForReviews })}
+              />
+              Use for organization reviews and verification
+            </Label>
+          ) : null}
           {isOpenDesign ? (
             <fieldset>
               <legend className="mb-2 text-[12.5px] font-medium text-muted-foreground">Default model</legend>

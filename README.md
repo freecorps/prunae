@@ -59,7 +59,9 @@ Store the key in the API Worker's secrets. From `apps/api`, run `bun run ember e
 and paste the key at the hidden prompt. For local development, use the worktree's `apps/api/.dev.vars`.
 In **Costs & Models → Add endpoint**, choose **RouterPlus**, select the purchased plan, and keep the secret name.
 Enable **Use for organization reviews and verification** to route both roles on save. Existing repository endpoint
-overrides still take precedence for review generation. Alternatively, choose this endpoint as the fallback on an
+overrides still take precedence for review generation. Onboarding selects both roles by default, even if another
+provider is already configured. Use separate endpoints for RouterPlus and other providers to keep their usage
+histories independent. Alternatively, choose this endpoint as the fallback on an
 existing OpenDesign endpoint. Adding a preset does not purchase a plan.
 
 | Plan | Concurrent calls | Requests/min | Tokens/min | Monthly usage at list price |

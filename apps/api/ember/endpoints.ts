@@ -271,6 +271,8 @@ export const create = mutation({
     provider: vProvider,
     secretRef: v.string(),
     useForReviews: v.optional(v.boolean()),
+    /** Onboarding can be retried after the endpoint was saved but repository setup failed. */
+    reusePass: v.optional(v.boolean()),
     baseUrl: v.optional(v.string()),
     planId: v.optional(v.string()),
     planStartedAt: v.optional(v.number()),
@@ -282,7 +284,6 @@ export const create = mutation({
   },
   handler: (ctx, args) => {
     ctx.auth.require();
-    const name = checkName(ctx, args.name);
     const fallbackEndpointId = args.fallbackEndpointId !== undefined ? checkFallback(ctx, undefined, args.fallbackEndpointId) : undefined;
     assertSecretRef(args.secretRef);
     const planId = normalizePlan(args.provider, args.planId);
@@ -294,8 +295,14 @@ export const create = mutation({
     const headroomSlots = checkHeadroom(args.headroomSlots ?? defaultHeadroomSlots(maxConcurrency), maxConcurrency);
     const baseUrl = normalizeBaseUrl(args.provider, args.baseUrl);
     checkPass(args.provider, planId, maxConcurrency, args.secretRef, baseUrl);
-    const endpointId = ctx.db.insert("llmEndpoints", {
-      name,
+    const existing = args.reusePass && args.provider === "routerplus"
+      ? ctx.db.query("llmEndpoints").collect().find((e) => e.provider === "routerplus" && e.secretRef === args.secretRef)
+      : undefined;
+    if (existing && (!existing.enabled || existing.planId !== planId)) {
+      invalid("This RouterPlus key already has an endpoint. Check its plan and enable it in Costs & Models.");
+    }
+    const endpointId = existing?._id ?? ctx.db.insert("llmEndpoints", {
+      name: checkName(ctx, args.name),
       provider: args.provider,
       baseUrl,
       secretRef: args.secretRef,
@@ -358,8 +365,9 @@ export const update = mutation({
     const provider = args.provider ?? doc.provider;
     const providerChanged = provider !== doc.provider;
     if (args.secretRef !== undefined) assertSecretRef(args.secretRef);
-    if (providerChanged && (provider === "routerplus" || doc.provider === "routerplus") && args.secretRef === undefined) {
-      invalid("Choose a secret reference for the new provider");
+    // The ledger belongs to an endpoint ID. Never mix a Pass cycle with another provider’s usage.
+    if (providerChanged && (provider === "routerplus" || doc.provider === "routerplus")) {
+      invalid("Add a separate endpoint when switching to or from RouterPlus to keep usage history separate");
     }
 
     const planId =
@@ -406,7 +414,7 @@ export const update = mutation({
       headroomSlots,
       ...(maxConcurrency !== doc.maxConcurrency || headroomSlots !== doc.headroomSlots || provider !== doc.provider ||
         baseUrl !== doc.baseUrl || args.secretRef !== undefined ? { pressure: undefined } : {}),
-      ...(providerChanged || (provider === "routerplus" && planChanged) ? { exhaustedUntil: undefined } : {}),
+      ...(provider === "routerplus" && planChanged ? { exhaustedUntil: undefined } : {}),
       costScale: args.costScale !== undefined ? checkCostScale(args.costScale) : doc.costScale,
       ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
       fallbackEndpointId,

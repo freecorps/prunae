@@ -273,6 +273,7 @@ export interface EndpointInput {
   name: string;
   provider: ProviderId;
   useForReviews?: boolean;
+  reusePass?: boolean;
   /** Env secret name. On edit, `undefined` keeps the stored one. */
   secretRef?: string;
   baseUrl: string;
@@ -329,6 +330,7 @@ export interface LiveReviewUsage {
 
 export interface EndpointCreateArgs {
   useForReviews?: boolean;
+  reusePass?: boolean;
   name: string;
   provider: ProviderId;
   secretRef: string;
@@ -394,6 +396,7 @@ export function toCreateArgs(input: EndpointInput): EndpointCreateArgs {
     name: input.name.trim(),
     provider: input.provider,
     ...(input.useForReviews ? { useForReviews: true } : {}),
+    ...(input.reusePass ? { reusePass: true } : {}),
     secretRef: (input.secretRef ?? "").trim(),
     ...(input.baseUrl.trim() !== "" ? { baseUrl: input.baseUrl.trim() } : {}),
     ...(input.planId !== undefined ? { planId: input.planId } : {}),

@@ -165,7 +165,7 @@ function OverviewContent() {
         (existing) => existing.provider === endpoint.provider && existing.baseUrl === endpoint.baseUrl,
       );
 
-      if (!alreadyExists) {
+      if (!alreadyExists || endpoint.provider === "routerplus") {
         const name = plan ? `${preset.label} · ${plan.label}` : preset.label;
         const result = await costsData.createEndpoint({
           name,
@@ -173,7 +173,9 @@ function OverviewContent() {
           baseUrl: endpoint.baseUrl,
           secretRef: endpoint.secretRef ?? preset.defaultSecretRef,
           ...(plan ? { planId: plan.id } : {}),
-          ...(endpoint.provider === "routerplus" && !costsData.endpoints.length ? { useForReviews: true } : {}),
+          ...(endpoint.provider === "routerplus"
+            ? { reusePass: true, useForReviews: endpoint.useForReviews ?? true }
+            : {}),
           maxConcurrency,
           headroomSlots: defaultHeadroomSlots(maxConcurrency),
           enabled: true,

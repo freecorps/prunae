@@ -70,7 +70,8 @@ export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
 
 export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: number }) {
   const warn = gauge.ratio >= WARN_RATIO;
-  const valueText = `${formatCredits(gauge.usedCredits)} of ${formatCredits(gauge.limitCredits)} (${formatPercent(gauge.ratio)})`;
+  const formatAmount = gauge.id === "monthly" ? formatUsd : formatCredits;
+  const valueText = `${formatAmount(gauge.usedCredits)} of ${formatAmount(gauge.limitCredits)} (${formatPercent(gauge.ratio)})`;
   return (
     <div className="bg-card px-4 py-3.5" data-testid={`gauge-${gauge.id}`}>
       <div className="flex items-baseline justify-between gap-3">
@@ -84,7 +85,7 @@ export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: num
           {formatPercent(gauge.ratio)}
         </span>
         <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-          {formatCredits(gauge.usedCredits)} / {formatCredits(gauge.limitCredits)}
+          {formatAmount(gauge.usedCredits)} / {formatAmount(gauge.limitCredits)}
         </span>
       </div>
       {/* The native meter carries the value for assistive tech; the bar below is its visual twin. */}
@@ -108,7 +109,8 @@ export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: num
       </div>
       <p className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
         <span className="whitespace-nowrap">
-          {formatUsd(gauge.usd)} · {gauge.calls.toLocaleString("en-US")} calls
+          {gauge.id === "monthly" ? null : `${formatUsd(gauge.usd)} · `}
+          {gauge.calls.toLocaleString("en-US")} calls
         </span>
         {gauge.resetsAt !== undefined ? (
           <span className="font-sans whitespace-nowrap">· {gauge.windowLabel}</span>
