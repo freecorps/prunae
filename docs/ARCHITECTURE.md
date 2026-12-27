@@ -2,7 +2,7 @@
 
 ## 1. Runtime & Sharding Topology
 
-Prunae runs on **Ember (`0.11.x`)** over Cloudflare Workers + SQLite Durable Objects + R2 + Queues.
+Prunae runs on **Ember (`0.12.x`)** over Cloudflare Workers + SQLite Durable Objects + R2 + Queues.
 
 ```text
 GitHub Webhook ──► Worker HTTP (/webhooks/github)
