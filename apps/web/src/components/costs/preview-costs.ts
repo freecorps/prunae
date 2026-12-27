@@ -1,6 +1,6 @@
 import {
   defaultHeadroomSlots,
-  planPreset,
+  providerPlans,
   providerPreset,
   SEVEN_DAYS_MS,
   type EndpointInput,
@@ -33,7 +33,7 @@ export function laneCapacity(maxConcurrency: number, headroomSlots: number) {
 /** An endpoint row as the API would return it after `endpoints:create` / `endpoints:update`. */
 export function endpointFromInput(id: string, input: EndpointInput, now: number, previous?: EndpointRow): EndpointRow {
   const preset = providerPreset(input.provider);
-  const plan = input.provider === "opendesign" ? planPreset(input.planId) : undefined;
+  const plan = providerPlans(input.provider).find((p) => p.id === input.planId);
   const secretRef = input.secretRef?.trim();
   return {
     id,

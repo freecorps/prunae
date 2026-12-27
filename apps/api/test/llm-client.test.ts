@@ -123,6 +123,28 @@ const baseRequest = (overrides: Partial<LlmRequest> = {}): LlmRequest => ({
   ...overrides,
 });
 
+it("pins RouterPlus fallback calls to the included model and uses its native review profile", async () => {
+  const model = "deepseek/deepseek-v4.1-flash-1214";
+  const endpoint = { provider: "routerplus", plan: "pass-plus", apiKey: "test" } as const;
+  expect(planConcurrency(endpoint)).toBe(10);
+  expect(resolveModelProfile(endpoint, model)).toMatchObject({
+    pricing: { inputUsdPerMillion: 0.3, cachedInputUsdPerMillion: 0.006, outputUsdPerMillion: 1.2 },
+    creditMultiplier: 1, automaticPrefixCache: true, openEndedThinking: false,
+  });
+  const transport = recordingFetch(() => sseStream(openAiTextStream("review")).response);
+  const result = await streamLlm({ endpoint, fetch: transport.fetch }, baseRequest({
+    model: "deepseek-v4.1-flash-eco", reasoningMode: "none", maxOutputTokens: 1024,
+  }));
+  expect(transport.calls[0]).toMatchObject({
+    url: "https://api.routerplus.com/v1/chat/completions", headers: { authorization: "Bearer test" },
+    body: { model, stream: true, stream_options: { include_usage: true }, reasoning_effort: "none", max_tokens: 1024 },
+  });
+  expect(result.model).toBe(model);
+  expect(buildLlmHttpRequest(OPENDESIGN, baseRequest({ model })).body.model).toBe("deepseek-v4.1-flash-1214");
+  expect(buildLlmHttpRequest(endpoint, baseRequest({ model, maxOutputTokens: 1024 })).body)
+    .toMatchObject({ model, reasoning_effort: "high", max_tokens: 4096 });
+});
+
 function openAiTextStream(text: string, extra: Step[] = []): Step[] {
   return [
     ...extra,

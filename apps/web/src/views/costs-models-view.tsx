@@ -18,7 +18,7 @@ interface DialogState {
 }
 
 /**
- * Costs & Models: OpenDesign Cloud allowance (rolling 5h, plan-aligned 7d), where the spend goes by stage and model,
+ * Costs & Models: plan allowances, where the spend goes by stage and model,
  * the org's LLM endpoints and which model each pipeline role runs on.
  */
 export function CostsModelsView() {
@@ -27,13 +27,13 @@ export function CostsModelsView() {
   // Reset countdowns tick once a minute; nothing else here is time-based.
   const now = useNow(true, 60_000);
 
-  const allowanceEndpoints = data.endpoints.filter((e) => e.provider === "opendesign" && e.planId !== undefined);
+  const allowanceEndpoints = data.endpoints.filter((e) => e.planId !== undefined);
 
   return (
     <div className="space-y-8">
       <PageHeader
         title="Costs & Models"
-        description="LLM endpoints, per-role models and OpenDesign Cloud allowance."
+        description="LLM endpoints, per-role models and plan allowances."
         actions={
           <Button
             type="button"
@@ -62,9 +62,9 @@ export function CostsModelsView() {
           <div className="flex items-center gap-3 rounded-xl border border-dashed border-border px-4 py-3.5">
             <Gauge className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <div className="min-w-0">
-              <p className="text-[13px] font-medium">No OpenDesign Cloud plan connected</p>
+              <p className="text-[13px] font-medium">No plan connected</p>
               <p className="text-[12px] text-muted-foreground">
-                Add an OpenDesign Cloud endpoint with its plan to track the rolling 5-hour and 7-day allowance.
+                Add a RouterPlus or OpenDesign Cloud plan to track usage.
               </p>
             </div>
           </div>

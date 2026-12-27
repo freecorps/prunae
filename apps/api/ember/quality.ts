@@ -27,6 +27,7 @@ import { EmberError, v, type Infer } from "@freecorps/ember-server";
 import { WorkflowManager } from "@freecorps/ember-workflows";
 import { vOnCompleteArgs } from "@freecorps/ember-workpool";
 import {
+  ROUTERPLUS_MODEL,
   diffFilePath,
   computePairedBacktestScorecard,
   computePrecisionRecallF1,
@@ -871,6 +872,9 @@ export const startBacktest = mutation({
 
     const endpoint = endpointFor(ctx, null);
     if (!endpoint) invalid("Configure an enabled LLM endpoint before running a backtest.");
+    if (endpoint.provider === "routerplus" && [configA, configB].some((arm) => arm.model !== ROUTERPLUS_MODEL)) {
+      invalid(`RouterPlus Pass only serves ${ROUTERPLUS_MODEL}. Select it for both arms.`);
+    }
 
     const count = ctx.db.query("backtestRuns").collect().length;
     const name = args.name?.trim().slice(0, 60) || `bt-${String(count + 1).padStart(4, "0")}`;

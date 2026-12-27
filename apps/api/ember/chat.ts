@@ -59,7 +59,7 @@ import { isLlmError, LlmError } from "../src/llm/errors.ts";
 import { runStructured, type AttemptResult } from "../src/llm/structured.ts";
 import { hasToolMarkup as hasRawToolMarkup, stripToolMarkup } from "../src/llm/textToolCalls.ts";
 import type { LlmMessage } from "../src/llm/types.ts";
-import { effectiveOutputCap, openEndedReasoning, type LlmEndpointConfig } from "../src/llm/presets.ts";
+import { effectiveOutputCap, endpointModel, openEndedReasoning, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import { getReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
 import { redactText } from "../src/review/trace.ts";
 import {
@@ -796,7 +796,7 @@ const PROVIDER_DEFAULT_CHAT_MODEL: Readonly<Record<string, string>> = {
 function requireModel(context: RunContext): { endpoint: Doc<"llmEndpoints">; model: string } {
   if (!context.endpoint) throw new ChatSetupError("no LLM endpoint is configured for this repository");
   // The org's chat role wins; then the repository's review model; then the provider default.
-  const model = context.chatRole?.model.trim() || context.repo.reviewModel?.trim() || PROVIDER_DEFAULT_CHAT_MODEL[context.endpoint.provider];
+  const model = endpointModel(context.endpoint.provider, context.chatRole?.model.trim() || context.repo.reviewModel?.trim() || PROVIDER_DEFAULT_CHAT_MODEL[context.endpoint.provider] || "");
   if (!model) throw new ChatSetupError("the repository has no review model configured");
   return { endpoint: context.endpoint, model };
 }

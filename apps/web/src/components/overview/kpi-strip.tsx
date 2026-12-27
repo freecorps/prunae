@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import type { ReactNode } from "react";
 import { EASE_OUT } from "@/lib/motion";
 import type { AllowanceGauge } from "@/lib/use-costs-data";
-import { formatResetIn } from "@/lib/use-costs-data";
+import { formatResetIn, formatUsd } from "@/lib/use-costs-data";
 import type { OrgPulse } from "@/lib/use-overview-pulse";
 import { cn } from "@/lib/utils";
 import { Sparkline } from "./sparkline";
@@ -182,7 +182,7 @@ export function KpiStrip({
         }
       />
       <Cell
-        label={`Allowance · ${allowance?.id === "fiveHour" ? "5h" : "7d"}`}
+        label={`Allowance · ${allowance?.id === "monthly" ? "month" : allowance?.id === "fiveHour" ? "5h" : "7d"}`}
         value={
           allowance ? (
             <NumberFlow value={allowance.ratio} format={{ style: "percent", maximumFractionDigits: 0 }} />
@@ -206,7 +206,9 @@ export function KpiStrip({
               </div>
               <p className="flex justify-between gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
                 <span>
-                  {allowance.usedCredits.toFixed(1)} / {allowance.limitCredits} cr
+                  {allowance.id === "monthly"
+                    ? `${formatUsd(allowance.usedCredits)} / ${formatUsd(allowance.limitCredits)}`
+                    : `${allowance.usedCredits.toFixed(1)} / ${allowance.limitCredits} cr`}
                 </span>
                 <span className="truncate">
                   {allowance.resetsAt !== undefined ? formatResetIn(allowance.resetsAt, now) : "rolling"}

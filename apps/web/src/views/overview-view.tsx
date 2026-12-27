@@ -158,13 +158,14 @@ function OverviewContent() {
         return false;
       }
       const preset = providerById(endpoint.provider);
-      const plan = endpoint.provider === "opendesign" ? planById(endpoint.plan) : undefined;
+      const plan =
+        endpoint.provider === "opendesign" || endpoint.provider === "routerplus" ? planById(endpoint.plan) : undefined;
       const maxConcurrency = plan?.concurrency ?? 8;
       const alreadyExists = costsData.endpoints.some(
         (existing) => existing.provider === endpoint.provider && existing.baseUrl === endpoint.baseUrl,
       );
 
-      if (!alreadyExists) {
+      if (!alreadyExists || endpoint.provider === "routerplus") {
         const name = plan ? `${preset.label} · ${plan.label}` : preset.label;
         const result = await costsData.createEndpoint({
           name,
@@ -172,6 +173,9 @@ function OverviewContent() {
           baseUrl: endpoint.baseUrl,
           secretRef: endpoint.secretRef ?? preset.defaultSecretRef,
           ...(plan ? { planId: plan.id } : {}),
+          ...(endpoint.provider === "routerplus"
+            ? { reusePass: true, useForReviews: endpoint.useForReviews ?? true }
+            : {}),
           maxConcurrency,
           headroomSlots: defaultHeadroomSlots(maxConcurrency),
           enabled: true,
@@ -241,12 +245,10 @@ function OverviewContent() {
     );
   }
 
-  const openDesignEndpoint = costsData.endpoints.find(
-    (e) => e.enabled && e.provider === "opendesign" && e.planId !== undefined,
-  );
-  const planGauge = openDesignEndpoint
-    ? allowanceGauges(openDesignEndpoint, costsData.usage[openDesignEndpoint.id])[0]
-    : undefined;
+  const reviewEndpoint = costsData.roles.find((role) => role.role === "review")?.endpointId;
+  const planned = costsData.endpoints.filter((e) => e.enabled && e.planId !== undefined);
+  const planEndpoint = planned.find((e) => e.id === reviewEndpoint) ?? planned[0];
+  const planGauge = planEndpoint ? allowanceGauges(planEndpoint, costsData.usage[planEndpoint.id])[0] : undefined;
   const pulse = pulseState.pulse;
   const pendingRules = rules.filter((r) => r.status === "pending").length;
 

@@ -5,12 +5,13 @@
  * Model rules are matched in order with `*` globs. Each field of a model profile comes from the first matching rule
  * that defines it, so a narrow rule (a multiplier for one model) can sit above a broad rule (levels for a family).
  */
-import type { ModelPricing } from "@freecorps/prunae-core";
+import { ROUTERPLUS_MODEL, ROUTERPLUS_PLANS, ROUTERPLUS_URL, type ModelPricing } from "@freecorps/prunae-core";
 import { LlmError } from "./errors.ts";
 import { REASONING_LEVEL_ORDER, type LlmProtocol, type ReasoningLevel, type ReasoningMode } from "./types.ts";
 
 export type ProviderId =
   | "opendesign"
+  | "routerplus"
   | "openai"
   | "anthropic"
   | "cloudflare-gateway"
@@ -191,6 +192,26 @@ const ANTHROPIC_MODELS: readonly ModelRule[] = [
 ];
 
 export const PROVIDER_PRESETS: Readonly<Record<ProviderId, ProviderPreset>> = {
+  routerplus: {
+    id: "routerplus",
+    label: "RouterPlus",
+    protocol: "openai-chat",
+    baseUrl: ROUTERPLUS_URL,
+    defaultHeaders: {},
+    maxTokensField: "max_tokens",
+    echoReasoningContent: true,
+    defaultReasoningLevels: ["none", "high"],
+    defaultMaxOutputTokens: 393_216,
+    models: [{
+      match: ROUTERPLUS_MODEL,
+      maxOutputTokens: 393_216,
+      pricing: DEEPSEEK_FLASH_PRICING,
+      thinkingReserveTokens: DEEPSEEK_THINKING_RESERVE_TOKENS,
+      openEndedThinking: false,
+      automaticPrefixCache: true,
+    }],
+    plans: ROUTERPLUS_PLANS,
+  },
   opendesign: {
     id: "opendesign",
     label: "OpenDesign Cloud",
@@ -334,6 +355,14 @@ export interface LlmEndpointConfig {
   concurrency?: number;
 }
 
+/** A Pass is a single-model endpoint, even for an inherited repo model or an in-flight fallback. */
+export function endpointModel(provider: ProviderId, configured: string): string {
+  if (provider === "routerplus") return ROUTERPLUS_MODEL;
+  // The reverse fallback uses OpenDesign's unprefixed ID for the same 1214 release.
+  if (provider === "opendesign" && configured === ROUTERPLUS_MODEL) return "deepseek-v4.1-flash-1214";
+  return configured;
+}
+
 export function getPreset(id: ProviderId): ProviderPreset {
   const preset = PROVIDER_PRESETS[id];
   if (!preset) throw new LlmError("bad_request", `Unknown LLM provider preset "${String(id)}"`);
@@ -376,6 +405,7 @@ export function resolveModelProfile(
   model: string,
 ): ResolvedModelProfile {
   const preset = getPreset(endpoint.provider);
+  model = endpointModel(endpoint.provider, model);
   const protocol = effectiveProtocol(endpoint);
   const rules: ModelRule[] = [...preset.models];
   // An OpenAI-style preset routed to the native Anthropic API (e.g. via AI Gateway) still needs Claude's rules.

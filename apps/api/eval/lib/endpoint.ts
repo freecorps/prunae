@@ -4,7 +4,7 @@
  */
 import { estimateUsage } from "@freecorps/prunae-core";
 import { redactSecrets } from "../../src/llm/errors.ts";
-import { PROVIDER_PRESETS, REFERENCE_PRICING, creditMultiplier, modelPricing, planConcurrency, type LlmEndpointConfig, type ProviderId } from "../../src/llm/presets.ts";
+import { PROVIDER_PRESETS, REFERENCE_PRICING, endpointModel, creditMultiplier, modelPricing, planConcurrency, type LlmEndpointConfig, type ProviderId } from "../../src/llm/presets.ts";
 import type { TokenUsage } from "../../src/llm/types.ts";
 import type { BacktestReasoning } from "../../src/quality/backtest.ts";
 
@@ -42,13 +42,13 @@ export function endpointFromEnv(env: Readonly<Record<string, string | undefined>
   };
   const reviewReasoning = reasoningVar("PRUNAE_EVAL_REVIEW_REASONING", "none");
   const verifyReasoning = reasoningVar("PRUNAE_EVAL_VERIFY_REASONING", "high");
-  const model = env.PRUNAE_EVAL_MODEL?.trim() || DEFAULT_EVAL_MODEL;
+  const model = endpointModel(provider, env.PRUNAE_EVAL_MODEL?.trim() || DEFAULT_EVAL_MODEL);
   const plan = env.PRUNAE_EVAL_PLAN?.trim() || undefined;
   const config: LlmEndpointConfig = { provider, ...(apiKey ? { apiKey } : {}), ...(baseUrl ? { baseUrl } : {}), ...(plan ? { plan } : {}) };
   const explicit = Number(env.PRUNAE_EVAL_MAX_IN_FLIGHT);
   const maxInFlight = Number.isInteger(explicit) && explicit > 0 ? explicit : Math.max(1, Math.min(8, planConcurrency(config) ?? 8));
-  const verifyModel = env.PRUNAE_EVAL_VERIFY_MODEL?.trim() || model;
-  return { config, model, judgeModel: env.PRUNAE_EVAL_JUDGE_MODEL?.trim() || model, verifyModel, reviewReasoning, verifyReasoning, maxInFlight };
+  const verifyModel = endpointModel(provider, env.PRUNAE_EVAL_VERIFY_MODEL?.trim() || model);
+  return { config, model, judgeModel: endpointModel(provider, env.PRUNAE_EVAL_JUDGE_MODEL?.trim() || model), verifyModel, reviewReasoning, verifyReasoning, maxInFlight };
 }
 
 /** Parses a `--review-reasoning` / `--verify-reasoning` value. */

@@ -16,6 +16,7 @@
 import { v } from "@freecorps/ember-server";
 import { diffFilePath, extractDependencyChanges, parseUnifiedDiff } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
+import { endpointModel } from "../src/llm/presets.ts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, query, type ActionCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo, loadPrunaeConfig } from "./githubAccess";
@@ -217,7 +218,7 @@ export async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">,
     let evaluated: CheckResult[] = [];
     let prompt = "";
     if (applicable.length > 0) {
-      const model = repo.mechanicalModel?.trim() || repo.reviewModel?.trim();
+      const model = endpoint && endpointModel(endpoint.provider, repo.mechanicalModel?.trim() || repo.reviewModel?.trim() || "");
       if (!endpoint || !model) {
         evaluated = applicable.map((c) => ({ name: c.name, severity: c.severity, blocking: c.blocking, outcome: "error", reason: "no LLM endpoint or model is configured" }));
       } else {

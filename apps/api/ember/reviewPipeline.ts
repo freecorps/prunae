@@ -87,7 +87,7 @@ import { coordinatePrefixes } from "../src/llm/client.ts";
 import { restrictDelta } from "../src/review/incremental.ts";
 import { isLlmError, LlmError } from "../src/llm/errors.ts";
 import { activeEndpoint, exhaustedUntil, nextUsable } from "../src/llm/failover.ts";
-import { openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
+import { endpointModel, openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { resolveRoleReasoning } from "../src/review/roleReasoning.ts";
 import {
@@ -460,13 +460,13 @@ function requireModels(context: PipelineContext, profile: ReviewProfile): Resolv
   const settings = profile.values;
   const endpoint = requireEndpoint(context);
 
-  const review = settings["models.review.model"] || PROVIDER_DEFAULT_REVIEW_MODEL[endpoint.provider];
+  const review = endpointModel(endpoint.provider, settings["models.review.model"] || PROVIDER_DEFAULT_REVIEW_MODEL[endpoint.provider] || "");
   if (!review) throw new ReviewSetupError("no_review_model", "the repository has no review model configured");
 
   const critiqueAssigned = endpointById(context, critiqueRole?.endpointId);
   const critiqueEndpoint = critiqueAssigned ? usableEndpoint(context, critiqueAssigned) : endpoint;
-  const critique = settings["models.verify.model"] || review;
-  const degraded = settings["models.mechanical.model"] || review;
+  const critique = endpointModel(critiqueEndpoint.provider, settings["models.verify.model"] || review);
+  const degraded = endpointModel(endpoint.provider, settings["models.mechanical.model"] || review);
   // `auto` (the default) defers to the model's per-role recommendation (DeepSeek: review none, verify high).
   // Models whose thinking never converges on an open-ended review prompt (preset `openEndedThinking: false`) run
   // those turns without thinking, even when a profile pins a level, unless the runtime opts in.
@@ -577,7 +577,7 @@ function completer(
       return result;
     } catch (error) {
       // A call cut off mid-stream is billed too: record what it is estimated to have used.
-      if (isLlmError(error) && error.usage) await record(sentTo.endpoint, request.model, error.usage, now() - started, meta);
+      if (isLlmError(error) && error.usage) await record(sentTo.endpoint, endpointModel(sentTo.endpoint.provider, request.model), error.usage, now() - started, meta);
       throw error;
     }
   };

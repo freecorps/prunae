@@ -11,6 +11,7 @@
  */
 import { EmberError, v } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
+import { endpointModel } from "../src/llm/presets.ts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo } from "./githubAccess";
@@ -181,7 +182,7 @@ export const complete = internalMutation({
 });
 
 function generator(ctx: ActionCtx, endpoint: Doc<"llmEndpoints"> | null, repo: Doc<"repositories">, reviewId: Id<"reviews"> | undefined): GenerateFix | undefined {
-  const model = repo.mechanicalModel?.trim() || repo.reviewModel?.trim();
+  const model = endpoint && endpointModel(endpoint.provider, repo.mechanicalModel?.trim() || repo.reviewModel?.trim() || "");
   if (!endpoint || !model) return undefined;
   const runtime = getReviewRuntime();
   const apiKey = resolveApiKey(ctx.env, endpoint.secretRef);

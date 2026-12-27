@@ -53,6 +53,30 @@ Every git worktree gets its own ports and Ember dev state: `bun run worktree:cre
 - **MCP Endpoint:** `POST https://prunae.dev/mcp` (JSON-RPC 2.0, Bearer JWT)
 - **README Status Badge:** `https://prunae.dev/badges/<owner>/<repo>.svg`
 
+## RouterPlus Pass
+
+Store the key in the API Worker's secrets. From `apps/api`, run `bun run ember env set ROUTERPLUS_API_KEY --env prod`
+and paste the key at the hidden prompt. For local development, use the worktree's `apps/api/.dev.vars`.
+In **Costs & Models → Add endpoint**, choose **RouterPlus**, select the purchased plan, and keep the secret name.
+Enable **Use for organization reviews and verification** to route both roles on save. Existing repository endpoint
+overrides still take precedence for review generation. Onboarding selects both roles by default, even if another
+provider is already configured. Use separate endpoints for RouterPlus and other providers to keep their usage
+histories independent. Alternatively, choose this endpoint as the fallback on an
+existing OpenDesign endpoint. Adding a preset does not purchase a plan.
+
+| Plan | Concurrent calls | Requests/min | Tokens/min | Monthly usage at list price |
+| --- | ---: | ---: | ---: | ---: |
+| Pass | 5 | 60 | 6M | $125 |
+| Pass Plus | 10 | 120 | 12M | $260 |
+| Pass Max | 20 | 300 | 30M | $1,500 |
+
+The preset pins every request to `deepseek/deepseek-v4.1-flash-1214`, including fallback calls. Use a key eligible
+for the Pass without a routing policy. Prunae enforces concurrency per endpoint and responds to provider rate limits.
+The gauge estimates usage from this endpoint's token ledger at peak rates. Enter the subscription start date for
+monthly cycles (UTC) or leave it blank for the last 30 days. Other keys, first-day restrictions and upgrade credits
+can change the actual balance. [RouterPlus billing](https://app.routerplus.com/docs/pricing) lets you disable
+pay-as-you-go if you want requests to stop when the Pass runs out.
+
 ## Reviewing on GitHub
 
 Review behaviour (level `quiet` / `balanced` / `thorough`, models, budget, inline comment volume, severity floor, nits,

@@ -8,7 +8,7 @@ import {
   formatPercent,
   formatResetIn,
   formatUsd,
-  planPreset,
+  providerPlans,
   type AllowanceGauge,
   type EndpointRow,
   type EndpointUsage,
@@ -25,12 +25,12 @@ export interface AllowancePanelProps {
 }
 
 /**
- * OpenDesign Cloud allowance for one endpoint: the rolling 5-hour window and the plan-aligned 7-day cycle, both
+ * The provider’s allowance windows (monthly for RouterPlus, 5 hours and/or 7 days for OpenDesign),
  * estimated from Prunae's own usage ledger, next to how the plan's concurrency splits between review and chat lanes.
  */
 export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
   const gauges = allowanceGauges(endpoint, usage);
-  const plan = planPreset(endpoint.planId);
+  const plan = providerPlans(endpoint.provider).find((p) => p.id === endpoint.planId);
   return (
     <section aria-label={`${endpoint.name} allowance`} className="space-y-2.5">
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -49,15 +49,20 @@ export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
           </TooltipTrigger>
           <TooltipContent className="max-w-64 text-[12px]">
             Credits are summed from every call Prunae made through this endpoint (USD × the model's credit multiplier).
-            Plan limits are estimates: OpenDesign Cloud may count calls made outside Prunae.
+            Your provider may also count calls made outside Prunae.
           </TooltipContent>
         </Tooltip>
       </header>
-      <div className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.15fr]">
+      <div
+        className={cn(
+          "grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-2",
+          gauges.length > 1 && "lg:grid-cols-[1fr_1fr_1.15fr]",
+        )}
+      >
         {gauges.map((gauge) => (
           <AllowanceMeter key={gauge.id} gauge={gauge} now={now} />
         ))}
-        <LaneSlots endpoint={endpoint} planLabel={plan?.label} />
+        <LaneSlots endpoint={endpoint} planLabel={plan?.label} wide={gauges.length > 1} />
       </div>
     </section>
   );
@@ -65,7 +70,8 @@ export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
 
 export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: number }) {
   const warn = gauge.ratio >= WARN_RATIO;
-  const valueText = `${formatCredits(gauge.usedCredits)} of ${formatCredits(gauge.limitCredits)} (${formatPercent(gauge.ratio)})`;
+  const formatAmount = gauge.id === "monthly" ? formatUsd : formatCredits;
+  const valueText = `${formatAmount(gauge.usedCredits)} of ${formatAmount(gauge.limitCredits)} (${formatPercent(gauge.ratio)})`;
   return (
     <div className="bg-card px-4 py-3.5" data-testid={`gauge-${gauge.id}`}>
       <div className="flex items-baseline justify-between gap-3">
@@ -79,7 +85,7 @@ export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: num
           {formatPercent(gauge.ratio)}
         </span>
         <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-          {formatCredits(gauge.usedCredits)} / {formatCredits(gauge.limitCredits)}
+          {formatAmount(gauge.usedCredits)} / {formatAmount(gauge.limitCredits)}
         </span>
       </div>
       {/* The native meter carries the value for assistive tech; the bar below is its visual twin. */}
@@ -103,7 +109,8 @@ export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: num
       </div>
       <p className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
         <span className="whitespace-nowrap">
-          {formatUsd(gauge.usd)} · {gauge.calls.toLocaleString("en-US")} calls
+          {gauge.id === "monthly" ? null : `${formatUsd(gauge.usd)} · `}
+          {gauge.calls.toLocaleString("en-US")} calls
         </span>
         {gauge.resetsAt !== undefined ? (
           <span className="font-sans whitespace-nowrap">· {gauge.windowLabel}</span>
@@ -114,12 +121,20 @@ export function AllowanceMeter({ gauge, now }: { gauge: AllowanceGauge; now: num
 }
 
 /** One square per concurrency slot: review lanes in neutral, the chat headroom outlined in ember. */
-function LaneSlots({ endpoint, planLabel }: { endpoint: EndpointRow; planLabel: string | undefined }) {
+function LaneSlots({
+  endpoint,
+  planLabel,
+  wide,
+}: {
+  endpoint: EndpointRow;
+  planLabel: string | undefined;
+  wide: boolean;
+}) {
   const { review, chat } = endpoint.lanes;
   const headroom = chat - review;
   const showPips = chat <= 64;
   return (
-    <div className="flex flex-col bg-card px-4 py-3.5 sm:col-span-2 lg:col-span-1">
+    <div className={cn("flex flex-col bg-card px-4 py-3.5", wide && "sm:col-span-2 lg:col-span-1")}>
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-[12px] text-muted-foreground">Concurrency</h3>
         {planLabel ? (

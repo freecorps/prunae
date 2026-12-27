@@ -1,3 +1,4 @@
+import { routerPlusPlan } from "@freecorps/prunae-core";
 import { CalendarDays, KeyRound, LoaderCircle } from "lucide-react";
 import { motion } from "motion/react";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -21,7 +22,7 @@ import { PILL_SPRING } from "@/lib/motion";
 import {
   defaultHeadroomSlots,
   OPENDESIGN_PLANS,
-  planPreset,
+  providerPlans,
   PROVIDER_PRESETS,
   providerPreset,
   validateBaseUrl,
@@ -38,6 +39,7 @@ const MAX_CONCURRENCY = 1000;
 const NO_FALLBACK = "none";
 
 interface Draft {
+  useForReviews?: boolean;
   provider: ProviderId;
   name: string;
   plan: PlanId;
@@ -57,7 +59,8 @@ type Errors = Partial<Record<Field, string>>;
 
 function autoName(provider: ProviderId, plan: PlanId): string {
   const preset = providerPreset(provider);
-  return provider === "opendesign" ? `${preset.label} · ${planPreset(plan)?.label ?? ""}` : preset.label;
+  const selected = providerPlans(provider).find((p) => p.id === plan);
+  return selected ? `${preset.label} · ${selected.label}` : preset.label;
 }
 
 function toDateInput(ms: number | undefined): string {
@@ -69,7 +72,7 @@ function initialDraft(endpoint: EndpointRow | undefined): Draft {
     return {
       provider: endpoint.provider,
       name: endpoint.name,
-      plan: (planPreset(endpoint.planId)?.id ?? "go") as PlanId,
+      plan: providerPlans(endpoint.provider).find((p) => p.id === endpoint.planId)?.id ?? "go",
       planStartedAt: toDateInput(endpoint.planStartedAt),
       baseUrl: endpoint.baseUrl,
       // The stored reference never reaches the browser: blank keeps it.
@@ -110,7 +113,9 @@ function validateDraft(draft: Draft, editing: boolean, now: number): { errors: E
     if (secretError) errors.secretRef = secretError;
   }
 
+  const pass = routerPlusPlan(draft.plan);
   const max = Number(draft.maxConcurrency);
+  if (pass && max > pass.concurrency) errors.maxConcurrency = `This plan allows up to ${pass.concurrency} slots.`;
   if (!Number.isInteger(max) || max < 1 || max > MAX_CONCURRENCY) {
     errors.maxConcurrency = `Use a whole number from 1 to ${MAX_CONCURRENCY}.`;
   }
@@ -120,7 +125,7 @@ function validateDraft(draft: Draft, editing: boolean, now: number): { errors: E
   }
 
   let planStartedAt: number | undefined;
-  if (draft.provider === "opendesign" && draft.planStartedAt !== "") {
+  if (providerPlans(draft.provider).length && draft.planStartedAt !== "") {
     planStartedAt = Date.parse(`${draft.planStartedAt}T00:00:00Z`);
     if (!Number.isFinite(planStartedAt)) errors.planStartedAt = "Pick the day your plan started.";
     else if (planStartedAt > now) errors.planStartedAt = "The plan start can't be in the future.";
@@ -134,7 +139,8 @@ function validateDraft(draft: Draft, editing: boolean, now: number): { errors: E
       provider: draft.provider,
       ...(secretBlank && editing ? {} : { secretRef: draft.secretRef.trim() }),
       baseUrl: draft.baseUrl.trim(),
-      ...(draft.provider === "opendesign" ? { planId: draft.plan } : {}),
+      ...(providerPlans(draft.provider).length ? { planId: draft.plan } : {}),
+      ...(pass && !editing && draft.useForReviews && draft.enabled ? { useForReviews: true } : {}),
       ...(planStartedAt !== undefined && Number.isFinite(planStartedAt) ? { planStartedAt } : {}),
       maxConcurrency: max,
       headroomSlots: headroom,
@@ -162,7 +168,7 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
   const [errors, setErrors] = useState<Errors>({});
   const [saving, setSaving] = useState(false);
   // Fields the user typed into stop following the presets.
-  const touched = useRef<Set<"name" | "secretRef" | "headroomSlots">>(new Set(editing ? ["name"] : []));
+  const touched = useRef<Set<"name" | "headroomSlots">>(new Set(editing ? ["name"] : []));
   const formRef = useRef<HTMLFormElement>(null);
 
   const update = (patch: Partial<Draft>) => {
@@ -181,12 +187,18 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
 
   const chooseProvider = (provider: ProviderId) => {
     const preset = providerPreset(provider);
-    const cap = provider === "opendesign" ? (planPreset(draft.plan)?.concurrency ?? 10) : preset.defaultConcurrency;
+    if (draft.provider === provider) return;
+    const first = providerPlans(provider)[0];
+    const plan = first?.id ?? "go";
+    const cap = first?.concurrency ?? preset.defaultConcurrency;
     update({
       provider,
       baseUrl: preset.baseUrl,
-      ...(touched.current.has("secretRef") ? {} : { secretRef: preset.secretRef }),
-      ...(touched.current.has("name") ? {} : { name: autoName(provider, draft.plan) }),
+      plan,
+      planStartedAt: "",
+      secretRef: preset.secretRef,
+      useForReviews: false,
+      ...(touched.current.has("name") ? {} : { name: autoName(provider, plan) }),
       ...withCap(cap),
     });
   };
@@ -194,8 +206,8 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
   const choosePlan = (plan: PlanId) => {
     update({
       plan,
-      ...(touched.current.has("name") ? {} : { name: autoName("opendesign", plan) }),
-      ...withCap(planPreset(plan)?.concurrency ?? 10),
+      ...(touched.current.has("name") ? {} : { name: autoName(draft.provider, plan) }),
+      ...withCap(providerPlans(draft.provider).find((p) => p.id === plan)?.concurrency ?? 10),
     });
   };
 
@@ -222,7 +234,8 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
     }
   };
 
-  const isOpenDesign = draft.provider === "opendesign";
+  const plans = providerPlans(draft.provider);
+  const pass = routerPlusPlan(draft.plan);
   const cap = Number(draft.maxConcurrency);
   const headroom = Number(draft.headroomSlots);
   const lanesValid = Number.isInteger(cap) && Number.isInteger(headroom) && headroom >= 0 && headroom < cap;
@@ -245,7 +258,9 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
             <fieldset>
               <legend className="mb-2 text-[12px] font-medium text-muted-foreground">Provider</legend>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                {PROVIDER_PRESETS.map((preset) => {
+                {PROVIDER_PRESETS.filter(
+                  (preset) => !endpoint || (preset.id === "routerplus") === (endpoint.provider === "routerplus"),
+                ).map((preset) => {
                   const selected = preset.id === draft.provider;
                   return (
                     <ChoiceCard
@@ -265,14 +280,19 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
                   );
                 })}
               </div>
+              {editing ? (
+                <p className="mt-2 text-[12px] text-muted-foreground">
+                  Add a separate endpoint to switch to or from RouterPlus and keep billing history separate.
+                </p>
+              ) : null}
             </fieldset>
 
-            {isOpenDesign ? (
+            {plans.length ? (
               <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_160px]">
                 <fieldset>
                   <legend className="mb-2 text-[12px] font-medium text-muted-foreground">Plan</legend>
-                  <div className="grid grid-cols-4 gap-1">
-                    {OPENDESIGN_PLANS.map((plan) => {
+                  <div className={cn("grid gap-1", pass ? "grid-cols-3" : "grid-cols-4")}>
+                    {plans.map((plan) => {
                       const selected = plan.id === draft.plan;
                       return (
                         <ChoiceCard
@@ -311,6 +331,27 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
               </div>
             ) : null}
 
+            {pass ? (
+              <div className="space-y-2 text-[12px] text-muted-foreground">
+                <p className="font-mono tabular-nums">
+                  ${pass.price}/mo · ${pass.monthlyUsd} usage · {pass.rpm} RPM · {pass.tpm / 1_000_000}M TPM
+                </p>
+                <p>
+                  DeepSeek V4.1 Flash 1214 only. Enter your subscription date to track renewals. RouterPlus can draw on
+                  prepaid credit when the allowance runs out.
+                </p>
+                {!editing && draft.enabled ? (
+                  <Label className="flex items-center gap-2 text-[12.5px] text-foreground">
+                    <Switch
+                      checked={draft.useForReviews ?? false}
+                      onCheckedChange={(useForReviews) => update({ useForReviews })}
+                    />
+                    Use for organization reviews and verification
+                  </Label>
+                ) : null}
+              </div>
+            ) : null}
+
             <div className="grid gap-3 sm:grid-cols-2">
               <FormField id={`${id}-name`} label="Name" error={errors.name}>
                 <Input
@@ -332,7 +373,9 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
                 hint={
                   editing && endpoint?.hasSecretRef
                     ? `Current: ${endpoint.secretRefHint}. Leave blank to keep it.`
-                    : "Worker env var holding the key: *_API_KEY, *_KEY or *_TOKEN."
+                    : pass
+                      ? "Store your API key in Cloudflare Worker secrets under this name."
+                      : "Worker env var holding the key: *_API_KEY, *_KEY or *_TOKEN."
                 }
               >
                 <div className="relative">
@@ -348,7 +391,6 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
                     autoComplete="off"
                     spellCheck={false}
                     onChange={(e) => {
-                      touched.current.add("secretRef");
                       update({ secretRef: e.target.value });
                     }}
                     aria-invalid={errors.secretRef ? true : undefined}
@@ -362,6 +404,7 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
               <Input
                 id={`${id}-base`}
                 data-field="baseUrl"
+                readOnly={Boolean(pass)}
                 value={draft.baseUrl}
                 placeholder="https://llm.example.com/v1"
                 spellCheck={false}
@@ -379,7 +422,7 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
                   type="number"
                   inputMode="numeric"
                   min={1}
-                  max={MAX_CONCURRENCY}
+                  max={pass?.concurrency ?? MAX_CONCURRENCY}
                   value={draft.maxConcurrency}
                   onChange={(e) => update({ maxConcurrency: e.target.value })}
                   aria-invalid={errors.maxConcurrency ? true : undefined}
@@ -433,7 +476,7 @@ export function EndpointDialog({ open, onOpenChange, endpoint, endpoints = [], o
               hint={
                 fallbackChoices.find((e) => e.id === draft.fallbackEndpointId)?.enabled === false
                   ? "That endpoint is disabled, so Prunae skips it until you enable it again."
-                  : "Used while this endpoint's plan quota is spent (same model ids). Prunae switches back when it resets."
+                  : "Used when quota runs out. RouterPlus uses its Pass model. Other endpoints must support the requested model."
               }
             >
               <SearchableSelect
