@@ -1,4 +1,5 @@
 import type { LlmError } from "../src/llm/errors.ts";
+import { monthlyWindow } from "../ember/usage.ts";
 import { governedStream } from "../ember/llm.ts";
 import { SlotLine, STALE_TICKET_MS } from "../src/llm/slotLine.ts";
 import { laneCapacity } from "../ember/endpoints.ts";
@@ -125,6 +126,82 @@ afterEach(() => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+
+describe("RouterPlus Pass", () => {
+  it("applies plan caps, switches review roles atomically and keeps the chat assignment", async () => {
+    const shard = "org:routerplus";
+    const chat = { role: "chat", model: "existing", reasoning: "high" };
+    await ok("mutation", "endpoints:setModelRoles", { roles: [chat] }, shard);
+    const input = { name: "Pass", provider: "routerplus", secretRef: "ROUTERPLUS_API_KEY", planId: "pass" };
+    const endpointId = await createEndpoint(shard, { ...input, useForReviews: true });
+    const view = () => ok("query", "endpoints:get", { endpointId }, shard);
+    expect(await view()).toMatchObject({
+      provider: "routerplus", baseUrl: "https://api.routerplus.com/v1", planLabel: "Pass", maxConcurrency: 5,
+      headroomSlots: 1, lanes: { chat: 5, review: 4 }, hasSecretRef: true,
+    });
+    expect(await view()).not.toHaveProperty("secretRef");
+    expect(await ok("query", "endpoints:getModelRoles", {}, shard)).toEqual([
+      chat, ...["review", "critique"].map(role => ({ role, endpointId, model: "deepseek/deepseek-v4.1-flash-1214", reasoning: "auto" })),
+    ]);
+    for (const patch of [{ maxConcurrency: 6 }, { planId: "plus" }, { planId: null }, { baseUrl: "https://example.com" }, { secretRef: "" }]) {
+      expect((await rpc("mutation", "endpoints:update", { endpointId, ...patch }, shard)).status).not.toBe(200);
+    }
+    for (const [planId, maxConcurrency] of [["pass-plus", 10], ["pass-max", 20]] as const) {
+      await ok("mutation", "endpoints:update", { endpointId, planId }, shard);
+      expect(await view()).toMatchObject({ planId, maxConcurrency, headroomSlots: 2 });
+    }
+  });
+
+  it("retries a spent Eco review with the Pass key, model and usage ledger", async () => {
+    const shard = "org:routerplus-retry";
+    const pass = await createEndpoint(shard, {
+      name: "Pass", provider: "routerplus", secretRef: "ROUTERPLUS_API_KEY", planId: "pass",
+    });
+    const eco = await createEndpoint(shard, {
+      name: "Eco", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", fallbackEndpointId: pass,
+    });
+    let usedPass = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith(LLM_HOST)) {
+        return Response.json({ error: { type: "insufficient_quota" } }, { status: 429 });
+      }
+      usedPass = url === "https://api.routerplus.com/v1/chat/completions" &&
+        new Headers(init?.headers).get("authorization") === "Bearer routerplus-test-only" &&
+        JSON.parse(String(init?.body)).model === "deepseek/deepseek-v4.1-flash-1214";
+      return sseCompletion("ok", "upstream-alias");
+    });
+    await run("llm:schedule", { endpointId: eco, stage: "review_part", request: request("test", "deepseek-v4.1-flash-eco") }, shard);
+    await waitFor(() => poolStatus(shard), (s) => idle(s) && s.stats.totals.enqueued >= 2);
+    expect(usedPass).toBe(true);
+    const [usage] = await ok("query", "usage:summaryByEndpoint", { endpointId: pass }, shard);
+    expect(usage.monthly).toMatchObject({ calls: 1, inputTokens: 1000, cachedInputTokens: 400, outputTokens: 200 });
+    expect(usage.monthly.estimatedPlanCredits).toBeCloseTo((600 * 0.3 + 400 * 0.006 + 200 * 1.2) / 1e6, 10);
+  });
+
+  it("sums the actual billing month, including calls older than a week and excluding the previous cycle", async () => {
+    const shard = "org:routerplus-month";
+    const planStartedAt = Date.UTC(2026, 0, 31, 12);
+    const start = Date.UTC(2026, 1, 28, 12);
+    const end = Date.UTC(2026, 2, 31, 12);
+    const now = end - 1;
+    expect(monthlyWindow(now, planStartedAt)).toEqual({ start, end, aligned: true });
+    expect(monthlyWindow(end, planStartedAt).start).toBe(end);
+    expect(monthlyWindow(now)).toEqual({ start: now - 30 * DAY, end: now, aligned: false });
+    const endpointId = await createEndpoint(shard, {
+      name: "Pass", provider: "routerplus", secretRef: "ROUTERPLUS_API_KEY", planId: "pass", planStartedAt,
+    });
+    for (const createdAt of [start - 1, start, now, end]) {
+      await run("usage:record", {
+        endpointId, createdAt, stage: "review_part", model: "deepseek/deepseek-v4.1-flash-1214", inputTokens: 100,
+        cachedInputTokens: 75, outputTokens: 10, reasoningTokens: 0, estimatedUsd: 1, estimatedPlanCredits: 1, durationMs: 10,
+      }, shard);
+    }
+    const [usage] = await ok("query", "usage:summaryByEndpoint", { endpointId, now }, shard);
+    expect(usage.monthly).toMatchObject({ start, end, aligned: true, calls: 2, inputTokens: 200, estimatedPlanCredits: 2 });
+    expect(usage.sevenDay.calls).toBe(1);
+  });
+});
 
 describe("llm endpoints", () => {
   const shard = "org:endpoints-crud";

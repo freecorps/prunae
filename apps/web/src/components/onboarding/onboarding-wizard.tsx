@@ -19,7 +19,7 @@ import { Switch } from "@/components/ui/switch";
 import type { AuthMode } from "@/lib/session";
 import { useListSearch } from "@/lib/list-search";
 import { EASE_IN_OUT, EASE_OUT, PILL_SPRING } from "@/lib/motion";
-import { validateSecretRef } from "@/lib/use-costs-data";
+import { defaultHeadroomSlots, PASS_PLANS, validateSecretRef } from "@/lib/use-costs-data";
 import { cn } from "@/lib/utils";
 import { GITHUB_APP_INSTALL_URL } from "@/lib/views";
 import {
@@ -29,7 +29,7 @@ import {
   PROVIDERS,
   planById,
   providerById,
-  type OpenDesignPlan,
+  type PlanOption,
   type ProviderId,
 } from "./llm-presets";
 import { PREVIEW_REPOS, type OnboardingRepo } from "./preview-repos";
@@ -43,7 +43,7 @@ export type ConnectionStatus = "idle" | "testing" | "ok" | "error";
 
 export interface LlmEndpointDraft {
   provider: ProviderId;
-  plan: OpenDesignPlan;
+  plan: PlanOption["id"];
   model: string;
   baseUrl: string;
   apiKey: string;
@@ -183,6 +183,11 @@ export function OnboardingWizard({
     const preset = providerById(provider);
     updateEndpoint({
       provider,
+      ...(provider === "routerplus" && endpoint.provider !== "routerplus"
+        ? { plan: "pass" as const }
+        : endpoint.provider === "routerplus" && provider !== "routerplus"
+          ? { plan: "go" as const }
+          : {}),
       model: preset.defaultModel,
       baseUrl: preset.baseUrl,
       ...(mode === "live" ? { apiKey: preset.defaultSecretRef } : {}),
@@ -235,7 +240,7 @@ export function OnboardingWizard({
   const preset = providerById(endpoint.provider);
   const summaries = [
     effectiveInstall === "installed" ? "@prunae installed on GitHub" : "Skipped · install it later",
-    endpoint.provider === "opendesign"
+    endpoint.provider === "opendesign" || endpoint.provider === "routerplus"
       ? `${preset.label} · ${planById(endpoint.plan).label} · ${endpoint.model}`
       : `${preset.label} · ${endpoint.model}`,
     `${enabledCount} of ${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`,
@@ -561,6 +566,7 @@ function LlmStep({
 }) {
   const id = useId();
   const isOpenDesign = endpoint.provider === "opendesign";
+  const isPass = endpoint.provider === "routerplus";
   const plan = planById(endpoint.plan);
   const preset = providerById(endpoint.provider);
   const isLive = mode === "live";
@@ -604,12 +610,12 @@ function LlmStep({
         </div>
       </fieldset>
 
-      {isOpenDesign ? (
+      {isOpenDesign || isPass ? (
         <div className="mt-5 space-y-4">
           <fieldset>
-            <legend className="mb-2 text-[12.5px] font-medium text-muted-foreground">OpenDesign Cloud plan</legend>
-            <div className="grid grid-cols-4 gap-1.5">
-              {OPENDESIGN_PLANS.map((option) => {
+            <legend className="mb-2 text-[12.5px] font-medium text-muted-foreground">{preset.label} plan</legend>
+            <div className={cn("grid gap-1.5", isPass ? "grid-cols-3" : "grid-cols-4")}>
+              {(isPass ? PASS_PLANS : OPENDESIGN_PLANS).map((option) => {
                 const selected = option.id === endpoint.plan;
                 return (
                   <RadioCard
@@ -622,7 +628,7 @@ function LlmStep({
                   >
                     {selected ? (
                       <motion.span
-                        layoutId="opendesign-plan"
+                        layoutId="provider-plan"
                         aria-hidden="true"
                         className="absolute -inset-px rounded-md border border-ember bg-ember-soft"
                         transition={PILL_SPRING}
@@ -637,43 +643,55 @@ function LlmStep({
               })}
             </div>
             <p className="mt-2 text-[12px] text-muted-foreground" data-testid="plan-summary">
-              Up to <span className="font-mono text-foreground tabular-nums">{plan.concurrency}</span> parallel review
-              calls on {plan.label}; 2 slots stay reserved for <span className="font-mono">@prunae</span> chat.
+              {isPass ? (
+                <>
+                  DeepSeek V4.1 Flash 1214 · {plan.concurrency - defaultHeadroomSlots(plan.concurrency)} review slots ·{" "}
+                  {defaultHeadroomSlots(plan.concurrency)} reserved for chat
+                </>
+              ) : (
+                <>
+                  Up to <span className="font-mono text-foreground tabular-nums">{plan.concurrency}</span> parallel
+                  review calls on {plan.label}; 2 slots stay reserved for <span className="font-mono">@prunae</span>{" "}
+                  chat.
+                </>
+              )}
             </p>
           </fieldset>
 
-          <fieldset>
-            <legend className="mb-2 text-[12.5px] font-medium text-muted-foreground">Default model</legend>
-            <div className="flex flex-col gap-1.5">
-              {OPENDESIGN_MODELS.map((model) => {
-                const selected = model.id === endpoint.model;
-                return (
-                  <RadioCard
-                    key={model.id}
-                    name={`${id}-model`}
-                    checked={selected}
-                    onSelect={() => onChange({ model: model.id })}
-                    label={`${model.id}, ${formatMultiplier(model.multiplier)} credits`}
-                    className={cn(
-                      "flex items-center gap-3 rounded-md border px-3 py-2",
-                      selected ? "border-ember/50 bg-ember-soft" : "border-border hover:border-foreground/20",
-                    )}
-                  >
-                    <span className="font-mono text-[12.5px]">{model.id}</span>
-                    <span className="hidden text-[12px] text-muted-foreground sm:inline">{model.note}</span>
-                    <span className="ml-auto font-mono text-[12px] text-ember tabular-nums">
-                      {formatMultiplier(model.multiplier)}
-                    </span>
-                  </RadioCard>
-                );
-              })}
-            </div>
-            <p className="mt-2 text-[12px] text-muted-foreground">
-              <span className="font-mono">deepseek-v4.1-flash-eco</span> bills at{" "}
-              <span className="font-mono text-foreground tabular-nums">0.27×</span> credits, so the same allowance runs
-              ~3.7× more mechanical passes.
-            </p>
-          </fieldset>
+          {isOpenDesign ? (
+            <fieldset>
+              <legend className="mb-2 text-[12.5px] font-medium text-muted-foreground">Default model</legend>
+              <div className="flex flex-col gap-1.5">
+                {OPENDESIGN_MODELS.map((model) => {
+                  const selected = model.id === endpoint.model;
+                  return (
+                    <RadioCard
+                      key={model.id}
+                      name={`${id}-model`}
+                      checked={selected}
+                      onSelect={() => onChange({ model: model.id })}
+                      label={`${model.id}, ${formatMultiplier(model.multiplier)} credits`}
+                      className={cn(
+                        "flex items-center gap-3 rounded-md border px-3 py-2",
+                        selected ? "border-ember/50 bg-ember-soft" : "border-border hover:border-foreground/20",
+                      )}
+                    >
+                      <span className="font-mono text-[12.5px]">{model.id}</span>
+                      <span className="hidden text-[12px] text-muted-foreground sm:inline">{model.note}</span>
+                      <span className="ml-auto font-mono text-[12px] text-ember tabular-nums">
+                        {formatMultiplier(model.multiplier)}
+                      </span>
+                    </RadioCard>
+                  );
+                })}
+              </div>
+              <p className="mt-2 text-[12px] text-muted-foreground">
+                <span className="font-mono">deepseek-v4.1-flash-eco</span> bills at{" "}
+                <span className="font-mono text-foreground tabular-nums">0.27×</span> credits, so the same allowance
+                runs ~3.7× more mechanical passes.
+              </p>
+            </fieldset>
+          ) : null}
         </div>
       ) : (
         <div className="mt-5 grid gap-3 sm:grid-cols-2">

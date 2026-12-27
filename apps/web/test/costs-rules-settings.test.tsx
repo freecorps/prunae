@@ -74,6 +74,28 @@ describe("costs & models: endpoint dialog", () => {
     expect(within(dialog).queryByRole("radio", { name: "Plus" })).toBeNull();
   });
 
+  it("sets up a RouterPlus Pass with monthly allowance, a fixed model and plan-specific lanes", async () => {
+    const dialog = await openDialog();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "RouterPlus" }));
+    expect(field(dialog, "Secret name").value).toBe("ROUTERPLUS_API_KEY");
+    expect(field(dialog, "Base URL").value).toBe("https://api.routerplus.com/v1");
+    expect(field(dialog, "Base URL").readOnly).toBe(true);
+    expect(field(dialog, "Concurrency cap").value).toBe("5");
+    expect(field(dialog, "Chat headroom").value).toBe("1");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Pass Max" }));
+    expect(field(dialog, "Concurrency cap").value).toBe("20");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Pass Plus" }));
+    expect(field(dialog, "Name").value).toBe("RouterPlus · Pass Plus");
+    expect(field(dialog, "Concurrency cap").value).toBe("10");
+    expect(field(dialog, "Chat headroom").value).toBe("2");
+    fireEvent.click(within(dialog).getByRole("switch", { name: /organization reviews/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add endpoint" }));
+    const panel = await screen.findByRole("region", { name: "RouterPlus · Pass Plus allowance" });
+    expect(within(panel).getAllByRole("meter")).toHaveLength(1);
+    expect(panel.textContent).toContain("260");
+    expect(screen.getAllByText("DeepSeek V4.1 Flash 1214").length).toBeGreaterThanOrEqual(2);
+  });
+
   it("rejects raw API keys and plain-http URLs before calling the API, then adds a valid endpoint", async () => {
     const dialog = await openDialog();
 

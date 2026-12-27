@@ -12,6 +12,7 @@ import { classifyHttpError, classifyStreamError, isLlmError, LlmError, parseErro
 import {
   effectiveOutputCap,
   effectiveProtocol,
+  endpointModel,
   getPreset,
   resolveBaseUrl,
   resolveModelProfile,
@@ -428,7 +429,9 @@ export function buildLlmHttpRequest(endpoint: LlmEndpointConfig, request: LlmReq
   const preset = getPreset(endpoint.provider);
   const protocol = effectiveProtocol(endpoint);
   const baseUrl = resolveBaseUrl(endpoint);
-  const profile = resolveModelProfile(endpoint, request.model);
+  const model = endpointModel(endpoint.provider, request.model);
+  if (model !== request.model) request = { ...request, model };
+  const profile = resolveModelProfile(endpoint, model);
 
   const headers: Record<string, string> = {
     "content-type": "application/json",
@@ -738,6 +741,7 @@ export async function streamLlm(options: LlmClientOptions, request: LlmRequest):
           const end = now();
           const result: LlmResult = {
             ...completion,
+            ...(options.endpoint.provider === "routerplus" ? { model: endpointModel(options.endpoint.provider, request.model) } : {}),
             hedged: attempts.length > 1,
             winner: index === 0 ? "primary" : "hedge",
             attempts: attempts.length,

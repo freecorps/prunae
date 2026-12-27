@@ -5,6 +5,7 @@
  *   review it belongs to.
  * - `summaryByEndpoint` reports a rolling 5-hour window and a 7-day window per endpoint. The 7-day window is aligned
  *   to the endpoint's `planStartedAt` (the plan's weekly allowance cycle) when set, otherwise it is a rolling 7 days.
+ *   RouterPlus also has a monthly window anchored to the subscription date, or a rolling 30-day estimate.
  *   Whole hours come from the rollup; ledger rows are read only for the hours a window cuts.
  * - `byReview` breaks one review's spend down by pipeline stage.
  */
@@ -151,6 +152,23 @@ export function sevenDayWindow(now: number, planStartedAt?: number): UsageWindow
   return { start: now - SEVEN_DAYS_MS, end: now, aligned: false };
 }
 
+/** Restore the original renewal day after a shorter month (Jan 31 -> Feb 28 -> Mar 31). */
+export function monthlyWindow(now: number, planStartedAt?: number): UsageWindow & { aligned: boolean } {
+  if (planStartedAt === undefined || !Number.isFinite(new Date(planStartedAt).getTime()) || planStartedAt > now) {
+    return { start: now - 30 * 24 * HOUR_MS, end: now, aligned: false };
+  }
+  const anchor = new Date(planStartedAt);
+  const today = new Date(now);
+  const boundary = (offset: number) => {
+    const date = new Date(anchor);
+    date.setUTCFullYear(today.getUTCFullYear(), today.getUTCMonth() + offset + 1, 0);
+    date.setUTCDate(Math.min(anchor.getUTCDate(), date.getUTCDate()));
+    return date.getTime();
+  };
+  const offset = boundary(0) > now ? -1 : 0;
+  return { start: boundary(offset), end: boundary(offset + 1), aligned: true };
+}
+
 export function fiveHourWindow(now: number): UsageWindow {
   return { start: now - FIVE_HOURS_MS, end: now };
 }
@@ -172,17 +190,20 @@ export interface EndpointUsageSummary {
   now: number;
   fiveHour: UsageWindow & UsageTotals;
   sevenDay: UsageWindow & UsageTotals & { aligned: boolean };
+  monthly?: UsageWindow & UsageTotals & { aligned: boolean };
   /** Older calls are missing: the rollup is still being built and the raw scan hit its bound. */
   partial?: true;
 }
 
-/** Both windows of each endpoint. Only calls that already happened count, even in an aligned window that ends later. */
+/** The usage windows of each endpoint. Only calls that already happened count, even in an aligned window that ends later. */
 export function summarizeEndpoints(ctx: QueryCtx, endpoints: readonly Doc<"llmEndpoints">[], now: number): EndpointUsageSummary[] {
-  const totals = ledgerReady(ctx) ? rollupTotals(ctx, now) : scanTotals(ctx, now, Math.floor(SCAN_ROWS / Math.max(1, endpoints.length)));
+  const days = endpoints.some((e) => e.provider === "routerplus") ? 31 : 7;
+  const totals = ledgerReady(ctx) ? rollupTotals(ctx, now, days) : scanTotals(ctx, now, Math.floor(SCAN_ROWS / Math.max(1, endpoints.length)));
   return endpoints.map((endpoint) => {
     const five = fiveHourWindow(now);
     const seven = sevenDayWindow(now, endpoint.planStartedAt);
-    const [fiveTotals, sevenTotals, partial] = totals(endpoint._id, five.start, seven.start);
+    const month = endpoint.provider === "routerplus" ? monthlyWindow(now, endpoint.planStartedAt) : undefined;
+    const [fiveTotals, sevenTotals, partial, monthTotals] = totals(endpoint._id, five.start, seven.start, month?.start);
     return {
       endpointId: endpoint._id,
       name: endpoint.name,
@@ -193,13 +214,16 @@ export function summarizeEndpoints(ctx: QueryCtx, endpoints: readonly Doc<"llmEn
       now,
       fiveHour: { ...five, ...fiveTotals },
       sevenDay: { ...seven, ...sevenTotals },
+      ...(month && monthTotals ? { monthly: { ...month, ...monthTotals } } : {}),
       ...(partial ? { partial } : {}),
     };
   });
 }
 
-/** Totals of `[fiveStart, now]` and `[sevenStart, now]` of one endpoint, and whether rows were left out. */
-type WindowTotals = (endpointId: Id<"llmEndpoints">, fiveStart: number, sevenStart: number) => [UsageTotals, UsageTotals, boolean];
+/** Totals from each window start through now, and whether the raw scan left rows out. */
+type WindowTotals = (
+  endpointId: Id<"llmEndpoints">, fiveStart: number, sevenStart: number, monthStart?: number,
+) => [five: UsageTotals, seven: UsageTotals, partial: boolean, monthly: UsageTotals | undefined];
 
 function endpointRows(ctx: QueryCtx, endpointId: Id<"llmEndpoints">, from: number, to: number) {
   return ctx.db
@@ -208,15 +232,15 @@ function endpointRows(ctx: QueryCtx, endpointId: Id<"llmEndpoints">, from: numbe
     .order("desc");
 }
 
-function rollupTotals(ctx: QueryCtx, now: number): WindowTotals {
+function rollupTotals(ctx: QueryCtx, now: number, days: number): WindowTotals {
   const currentHour = hourOf(now);
-  // No window starts more than 7 days ago, and one scan covers every endpoint.
+  // One aggregate scan covers all windows, including calendar months for Pass endpoints.
   const hours = ctx.db
     .aggregate("usageLedger", "by_hour")
-    .range((q) => q.gte("hour", hourOf(now - SEVEN_DAYS_MS)).lte("hour", currentHour));
+    .range((q) => q.gte("hour", hourOf(now - days * 24 * HOUR_MS)).lte("hour", currentHour));
   let edgeRows = EDGE_ROWS;
 
-  return (endpointId, fiveStart, sevenStart) => {
+  return (endpointId, fiveStart, sevenStart, monthStart) => {
     // `now` cuts its hour only when a call is dated after it (a pinned clock).
     const later = ctx.db
       .query("usageLedger")
@@ -237,20 +261,22 @@ function rollupTotals(ctx: QueryCtx, now: number): WindowTotals {
       }
       return totals;
     };
-    return [sumFrom(fiveStart), sumFrom(sevenStart), false];
+    return [sumFrom(fiveStart), sumFrom(sevenStart), false, monthStart === undefined ? undefined : sumFrom(monthStart)];
   };
 }
 
 function scanTotals(ctx: QueryCtx, now: number, limit: number): WindowTotals {
-  return (endpointId, fiveStart, sevenStart) => {
+  return (endpointId, fiveStart, sevenStart, monthStart) => {
     const five = emptyTotals();
     const seven = emptyTotals();
-    const rows = endpointRows(ctx, endpointId, Math.min(fiveStart, sevenStart), now).take(limit);
+    const month = emptyTotals();
+    const rows = endpointRows(ctx, endpointId, Math.min(fiveStart, sevenStart, monthStart ?? now), now).take(limit);
     for (const row of rows) {
       if (row.createdAt >= fiveStart) addToTotals(five, row);
       if (row.createdAt >= sevenStart) addToTotals(seven, row);
+      if (monthStart !== undefined && row.createdAt >= monthStart) addToTotals(month, row);
     }
-    return [five, seven, rows.length === limit];
+    return [five, seven, rows.length === limit, month];
   };
 }
 

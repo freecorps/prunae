@@ -12,6 +12,7 @@ export default defineApp({
     GITHUB_WEBHOOK_SECRET: v.optional(v.string()),
     OPENAI_API_KEY: v.optional(v.string()),
     ANTHROPIC_API_KEY: v.optional(v.string()),
+    ROUTERPLUS_API_KEY: v.optional(v.string()),
     OPENDESIGN_API_KEY: v.optional(v.string()),
     // Visual PR review (Cloudflare Browser Rendering REST API + optional Workers AI vision pass).
     CLOUDFLARE_ACCOUNT_ID: v.optional(v.string()),

@@ -1,3 +1,4 @@
+import { ROUTERPLUS_MODEL } from "@freecorps/prunae-core";
 import { useMutation, useQueryState } from "@freecorps/ember-react";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useSession } from "@/lib/session";
@@ -71,7 +72,12 @@ function useRoleAssignments(orgKey: string, endpoints: readonly EndpointRow[]) {
     },
     [orgKey, roles],
   );
-  return { roles, setRole };
+  const routeReviews = (endpointId: string, model: string) => {
+    const next = roles.map((r) => (r.role === "review" || r.role === "critique" ? { ...r, endpointId, model } : r));
+    storeRoles(orgKey, next);
+    setStored(next);
+  };
+  return { roles, setRole, routeReviews };
 }
 
 /* -------------------------------------------------------------------------------------------------------------------
@@ -269,7 +275,7 @@ function UnavailableCostsData({ orgKey, children }: { orgKey: string; children: 
 
 function PreviewCostsData({ orgKey, children }: { orgKey: string; children: ReactNode }) {
   const [state, setState] = useState<PreviewCosts>(() => createPreviewCosts(Date.now()));
-  const { roles, setRole } = useRoleAssignments(orgKey, state.endpoints);
+  const { roles, setRole, routeReviews } = useRoleAssignments(orgKey, state.endpoints);
 
   const value = useMemo<CostsDataValue>(() => {
     const nameTaken = (name: string, self?: string) =>
@@ -291,6 +297,7 @@ function PreviewCostsData({ orgKey, children }: { orgKey: string; children: Reac
           return { ok: false, error: `An endpoint named "${input.name.trim()}" already exists` };
         const id = `ep_${Date.now().toString(36)}`;
         setState((s) => ({ ...s, endpoints: [...s.endpoints, endpointFromInput(id, input, Date.now())] }));
+        if (input.useForReviews) routeReviews(id, ROUTERPLUS_MODEL);
         return { ok: true };
       },
       updateEndpoint: async (endpointId, input) => {
@@ -335,7 +342,7 @@ function PreviewCostsData({ orgKey, children }: { orgKey: string; children: Reac
         return { ok: true };
       },
     };
-  }, [state, roles, setRole]);
+  }, [state, roles, setRole, routeReviews]);
 
   return <CostsDataContext.Provider value={value}>{children}</CostsDataContext.Provider>;
 }

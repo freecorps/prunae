@@ -1,3 +1,11 @@
+import {
+  ROUTERPLUS_MODEL,
+  ROUTERPLUS_SECRET,
+  ROUTERPLUS_URL,
+  ROUTERPLUS_PLANS,
+  routerPlusPlan,
+  type RouterPlusPlan,
+} from "@freecorps/prunae-core";
 import { makeFunctionReference } from "@freecorps/ember-client";
 import { createContext, useContext, useEffect } from "react";
 
@@ -10,12 +18,13 @@ import { createContext, useContext, useEffect } from "react";
 
 export type ProviderId =
   | "opendesign"
+  | "routerplus"
   | "openai"
   | "anthropic"
   | "cloudflare-gateway"
   | "workers-ai"
   | "openai-compatible";
-export type PlanId = "go" | "plus" | "pro" | "max";
+export type PlanId = RouterPlusPlan | "go" | "plus" | "pro" | "max";
 
 export interface ProviderPreset {
   id: ProviderId;
@@ -39,6 +48,15 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     secretRef: "OPENDESIGN_API_KEY",
     defaultModel: "deepseek-v4.1-flash-eco",
     defaultConcurrency: 10,
+  },
+  {
+    id: "routerplus",
+    label: "RouterPlus",
+    hint: "Pass · DeepSeek V4.1 Flash 1214",
+    baseUrl: ROUTERPLUS_URL,
+    secretRef: ROUTERPLUS_SECRET,
+    defaultModel: ROUTERPLUS_MODEL,
+    defaultConcurrency: ROUTERPLUS_PLANS.pass.concurrency,
   },
   {
     id: "openai",
@@ -116,6 +134,16 @@ export const OPENDESIGN_MULTIPLIERS: Readonly<Record<string, number>> = {
 
 export function providerPreset(id: ProviderId): ProviderPreset {
   return PROVIDER_PRESETS.find((p) => p.id === id) ?? (PROVIDER_PRESETS[0] as ProviderPreset);
+}
+
+export const PASS_PLANS = (Object.keys(ROUTERPLUS_PLANS) as RouterPlusPlan[]).map((id) => ({
+  id,
+  ...ROUTERPLUS_PLANS[id],
+}));
+
+export function providerPlans(provider: ProviderId) {
+  if (provider === "routerplus") return PASS_PLANS;
+  return provider === "opendesign" ? OPENDESIGN_PLANS : [];
 }
 
 export function planPreset(id: string | undefined): PlanPreset | undefined {
@@ -226,6 +254,7 @@ export interface EndpointUsage {
   now: number;
   fiveHour: UsageWindow;
   sevenDay: UsageWindow & { aligned: boolean };
+  monthly?: UsageWindow & { aligned: boolean };
   /** The server is still totalling older calls, so both windows can read low. */
   partial?: true;
 }
@@ -243,6 +272,7 @@ export interface SpendSlice {
 export interface EndpointInput {
   name: string;
   provider: ProviderId;
+  useForReviews?: boolean;
   /** Env secret name. On edit, `undefined` keeps the stored one. */
   secretRef?: string;
   baseUrl: string;
@@ -298,6 +328,7 @@ export interface LiveReviewUsage {
 }
 
 export interface EndpointCreateArgs {
+  useForReviews?: boolean;
   name: string;
   provider: ProviderId;
   secretRef: string;
@@ -362,6 +393,7 @@ export function toCreateArgs(input: EndpointInput): EndpointCreateArgs {
   return {
     name: input.name.trim(),
     provider: input.provider,
+    ...(input.useForReviews ? { useForReviews: true } : {}),
     secretRef: (input.secretRef ?? "").trim(),
     ...(input.baseUrl.trim() !== "" ? { baseUrl: input.baseUrl.trim() } : {}),
     ...(input.planId !== undefined ? { planId: input.planId } : {}),
@@ -418,7 +450,7 @@ export const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface AllowanceGauge {
-  id: "fiveHour" | "sevenDay";
+  id: "fiveHour" | "sevenDay" | "monthly";
   label: string;
   windowLabel: string;
   usedCredits: number;
@@ -432,8 +464,6 @@ export interface AllowanceGauge {
 }
 
 export function allowanceGauges(endpoint: EndpointRow, usage: EndpointUsage | undefined): AllowanceGauge[] {
-  const plan = planPreset(endpoint.planId);
-  if (!plan) return [];
   const gauge = (
     id: AllowanceGauge["id"],
     label: string,
@@ -453,6 +483,21 @@ export function allowanceGauges(endpoint: EndpointRow, usage: EndpointUsage | un
       ratio: limit > 0 ? Math.min(1, Math.max(0, used / limit)) : 0,
     };
   };
+  if (endpoint.provider === "routerplus") {
+    const pass = routerPlusPlan(endpoint.planId);
+    if (!pass) return [];
+    const month = usage?.monthly;
+    const meter = gauge(
+      "monthly",
+      month?.aligned ? "Monthly cycle" : "Last 30 days",
+      "Monthly allowance",
+      month,
+      pass.monthlyUsd,
+    );
+    return [month?.aligned ? { ...meter, resetsAt: month.end } : meter];
+  }
+  const plan = planPreset(endpoint.planId);
+  if (!plan) return [];
   const seven = usage?.sevenDay;
   const sevenGauge = gauge(
     "sevenDay",

@@ -215,6 +215,7 @@ export default defineSchema({
       name: v.string(),
       provider: v.union(
         v.literal("opendesign"),
+        v.literal("routerplus"),
         v.literal("openai"),
         v.literal("anthropic"),
         v.literal("cloudflare-gateway"),
@@ -230,7 +231,7 @@ export default defineSchema({
       pressure: v.optional(v.object({ slots: v.number(), at: v.number() })),
       costScale: v.number(),
       enabled: v.boolean(),
-      // Endpoint to use while this one's plan quota is spent (same model ids); a chain, never a cycle.
+      // Fallback chain while quota is spent. A RouterPlus destination always uses the Pass model.
       fallbackEndpointId: v.optional(v.id("llmEndpoints")),
       // Set when the provider reported the plan's quota as spent; calls skip to the fallback until then.
       exhaustedUntil: v.optional(v.number()),

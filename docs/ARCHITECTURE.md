@@ -298,7 +298,7 @@ The org Workpool schedules stages. Each outgoing stream also needs an endpoint-s
 - **CPU per invocation.** One queue invocation runs up to ten stages, which share its CPU limit: `limits.cpuMs` in
   `ember.json` raises it from the default 30 seconds to 120.
 - **Concurrency cap:** derived from the endpoint's plan (e.g., OpenDesign Go=10, Plus=20, Pro=30, Max=50) or explicit
-  override.
+  override. RouterPlus caps are 5 (Pass), 10 (Pass Plus) and 20 (Pass Max). Overrides can lower those caps.
 - **Priority lanes:**
   - Priority `10`: `@prunae` chat & inline thread replies (uses reserved `headroomSlots`, default 2).
   - Priority `5`: Staged review parts & the per-finding verifier.
@@ -315,8 +315,10 @@ The org Workpool schedules stages. Each outgoing stream also needs an endpoint-s
   `insufficient_quota`, "usage limit", "out of credits"…; the patterns live in `QUOTA_PATTERN` in
   `apps/api/src/llm/errors.ts`) is a `quota_exhausted` error. It is never waited out like a concurrency refusal. The
   endpoint is marked `exhaustedUntil` the provider's reset (30 minutes when none is given), and when the endpoint names
-  a **fallback endpoint** (Costs → Endpoints → edit) the same request goes there at once, with the same model id and
-  the fallback's own key. While the mark holds, new reviews and chat calls start on the first usable endpoint of the
+  a **fallback endpoint** (Costs → Endpoints → edit) the same request goes there at once with the fallback's own
+  key. RouterPlus always uses its Pass model, including for inherited repository settings and fallback requests.
+  OpenDesign uses the unprefixed 1214 model ID on the return route. Other endpoints keep the requested model ID.
+  While the mark holds, new reviews and chat calls start on the first usable endpoint of the
   fallback chain; when it expires they return to the original. The Endpoints table shows the mark, and "Use it now"
   clears it early. Without a usable fallback the quota error fails the call as before. Disabled endpoints in the chain
   are skipped.

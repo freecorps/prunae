@@ -1,3 +1,4 @@
+import { ROUTERPLUS_MODEL } from "@freecorps/prunae-core";
 import { makeFunctionReference } from "@freecorps/ember-client";
 import { createContext, useContext } from "react";
 import type { Severity } from "@/components/reviews/types";
@@ -400,6 +401,7 @@ export const BACKTEST_MODELS = [
   "claude-sonnet-5-5",
   "claude-opus-5-5",
   "claude-haiku-5-5",
+  ROUTERPLUS_MODEL,
 ] as const;
 
 export const REASONING_EFFORTS: readonly ReasoningEffort[] = ["none", "low", "medium", "high"];

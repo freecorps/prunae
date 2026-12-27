@@ -1,3 +1,4 @@
+import { ROUTERPLUS_MODEL } from "@freecorps/prunae-core";
 import { makeFunctionReference } from "@freecorps/ember-client";
 import { Brain, Check, Cog, ListFilter, LoaderCircle, Pencil, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -29,6 +30,7 @@ const LIST_MODELS_REF = makeFunctionReference<
 >("endpoints:listModels");
 
 const FALLBACK_MODELS: Readonly<Record<ProviderId, readonly string[]>> = {
+  routerplus: [ROUTERPLUS_MODEL],
   opendesign: [
     "deepseek-v4.1-flash",
     "deepseek-v4.1-flash-eco",
@@ -264,8 +266,15 @@ function RoleRow({
         <SearchableSelect
           value={assignment.endpointId ?? NO_ENDPOINT}
           onValueChange={(value) => {
-            onChange(assignment.role, { endpointId: value === NO_ENDPOINT ? null : value });
             const target = endpoints.find((e) => e.id === value);
+            onChange(assignment.role, {
+              endpointId: value === NO_ENDPOINT ? null : value,
+              ...(target?.provider === "routerplus"
+                ? { model: ROUTERPLUS_MODEL }
+                : endpoint?.provider === "routerplus" && target
+                  ? { model: FALLBACK_MODELS[target.provider][0] ?? "" }
+                  : {}),
+            });
             toast.success(`${meta.label} routed to ${target?.name ?? "no endpoint"}`);
           }}
           options={[
@@ -287,7 +296,28 @@ function RoleRow({
       </TableCell>
       <TableCell>
         <div className="flex items-center gap-1.5">
-          {customMode || options.length === 0 ? (
+          {endpoint?.provider === "routerplus" ? (
+            <>
+              <div>
+                <span className="font-mono text-[12px]" title={ROUTERPLUS_MODEL}>
+                  DeepSeek V4.1 Flash 1214
+                </span>
+                {catalog?.error ? <p className="text-[11px] text-destructive">{catalog.error}</p> : null}
+              </div>
+              {canRefresh ? (
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  disabled={catalog?.loading}
+                  aria-label={`Refresh models for ${meta.label}`}
+                  onClick={onRefresh}
+                >
+                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                </Button>
+              ) : null}
+            </>
+          ) : customMode || options.length === 0 ? (
             <>
               <Input
                 // oxlint-disable-next-line jsx-a11y/no-autofocus -- the user just asked to type the id

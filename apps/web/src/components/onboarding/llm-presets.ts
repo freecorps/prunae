@@ -3,7 +3,10 @@
  * the web keeps only what the picker shows, so it never imports server code.
  */
 
-export type ProviderId = "opendesign" | "openai" | "anthropic" | "cloudflare-gateway";
+import { ROUTERPLUS_MODEL, ROUTERPLUS_URL, ROUTERPLUS_SECRET, type RouterPlusPlan } from "@freecorps/prunae-core";
+import { PASS_PLANS } from "@/lib/use-costs-data";
+
+export type ProviderId = "routerplus" | "opendesign" | "openai" | "anthropic" | "cloudflare-gateway";
 export type OpenDesignPlan = "go" | "plus" | "pro" | "max";
 
 export interface ProviderOption {
@@ -25,6 +28,14 @@ export const PROVIDERS: readonly ProviderOption[] = [
     defaultModel: "deepseek-v4.1-flash-eco",
     defaultSecretRef: "OPENDESIGN_API_KEY",
     recommended: true,
+  },
+  {
+    id: "routerplus",
+    label: "RouterPlus",
+    hint: "Pass · DeepSeek V4.1 Flash 1214",
+    baseUrl: ROUTERPLUS_URL,
+    defaultModel: ROUTERPLUS_MODEL,
+    defaultSecretRef: ROUTERPLUS_SECRET,
   },
   {
     id: "openai",
@@ -53,7 +64,7 @@ export const PROVIDERS: readonly ProviderOption[] = [
 ];
 
 export interface PlanOption {
-  id: OpenDesignPlan;
+  id: OpenDesignPlan | RouterPlusPlan;
   label: string;
   /** Concurrent LLM calls the workpool allows for this plan. */
   concurrency: number;
@@ -82,8 +93,12 @@ export function providerById(id: ProviderId): ProviderOption {
   return PROVIDERS.find((p) => p.id === id) ?? (PROVIDERS[0] as ProviderOption);
 }
 
-export function planById(id: OpenDesignPlan): PlanOption {
-  return OPENDESIGN_PLANS.find((p) => p.id === id) ?? (OPENDESIGN_PLANS[0] as PlanOption);
+export function planById(id: PlanOption["id"]): PlanOption {
+  return (
+    PASS_PLANS.find((p) => p.id === id) ??
+    OPENDESIGN_PLANS.find((p) => p.id === id) ??
+    (OPENDESIGN_PLANS[0] as PlanOption)
+  );
 }
 
 export function formatMultiplier(value: number): string {

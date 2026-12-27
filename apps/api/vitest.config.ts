@@ -13,6 +13,7 @@ export default defineConfig({
           EMBER_PROJECT: "prunae",
           EMBER_ENV: "test",
           EMBER_PUBLIC_URL: "https://prunae.test",
+          ROUTERPLUS_API_KEY: "routerplus-test-only",
           GITHUB_APP_ID: "12345",
           GITHUB_WEBHOOK_SECRET: "whsec_test_prunae",
         },

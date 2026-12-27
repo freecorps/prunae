@@ -182,7 +182,7 @@ export function KpiStrip({
         }
       />
       <Cell
-        label={`Allowance · ${allowance?.id === "fiveHour" ? "5h" : "7d"}`}
+        label={`Allowance · ${allowance?.id === "monthly" ? "month" : allowance?.id === "fiveHour" ? "5h" : "7d"}`}
         value={
           allowance ? (
             <NumberFlow value={allowance.ratio} format={{ style: "percent", maximumFractionDigits: 0 }} />

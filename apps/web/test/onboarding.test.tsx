@@ -62,6 +62,11 @@ describe("onboarding wizard", () => {
     expect(screen.getByText("0.27×", { selector: "p span" })).toBeTruthy();
     expect((screen.getByRole("radio", { name: /deepseek-v4\.1-flash-eco/ }) as HTMLInputElement).checked).toBe(true);
 
+    fireEvent.click(screen.getByRole("radio", { name: "RouterPlus" }));
+    expect(screen.getByTestId("plan-summary").textContent).toContain("4 review slots");
+    fireEvent.click(screen.getByRole("radio", { name: "Pass Plus plan, 10 concurrent calls" }));
+    expect(screen.getByTestId("plan-summary").textContent).toContain("8 review slots");
+    fireEvent.click(screen.getByRole("radio", { name: "OpenDesign Cloud" }));
     fireEvent.click(screen.getByRole("radio", { name: "Pro plan, 30 concurrent calls" }));
     expect(screen.getByTestId("plan-summary").textContent).toContain("Up to 30 parallel review calls on Pro");
 

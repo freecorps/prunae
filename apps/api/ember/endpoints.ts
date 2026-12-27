@@ -1,8 +1,7 @@
 /**
  * LLM endpoint configuration (`llmEndpoints`, per-org shard).
  *
- * - Provider presets fill in the base URL, and OpenDesign Cloud plans fill in the concurrency cap
- *   (Go=10, Plus=20, Pro=30, Max=50) unless an explicit `maxConcurrency` is given.
+ * - Presets fill in the base URL and plan concurrency cap. RouterPlus allows lower caps only.
  * - `headroomSlots` are reserved for the chat lane (priority 10): review and background lanes never run on more than
  *   `maxConcurrency - headroomSlots` slots (see `ember/llm.ts`).
  * - `secretRef` names a Worker env secret (e.g. `OPENDESIGN_API_KEY`). It is never a raw key, never names a Prunae /
@@ -10,6 +9,7 @@
  * - `fallbackEndpointId` names the endpoint to use while this one's plan quota is spent (`exhaustedUntil`, set by
  *   `markExhausted` when a call reports `quota_exhausted`). The links form a chain, never a cycle.
  */
+import { ROUTERPLUS_MODEL, ROUTERPLUS_SECRET, ROUTERPLUS_URL } from "@freecorps/prunae-core";
 import { EmberError, v } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -20,6 +20,7 @@ import { createsCycle, endpointForAttempt } from "../src/llm/failover.ts";
 
 export const vProvider = v.union(
   v.literal("opendesign"),
+  v.literal("routerplus"),
   v.literal("openai"),
   v.literal("anthropic"),
   v.literal("cloudflare-gateway"),
@@ -152,7 +153,7 @@ function normalizePlan(provider: ProviderId, planId: string | undefined): string
   const plans = getPreset(provider).plans;
   const id = planId.trim().toLowerCase();
   if (!plans) invalid(`Provider "${provider}" has no plans`);
-  if (!(id in plans)) invalid(`Unknown ${provider} plan "${planId}" (expected one of: ${Object.keys(plans).join(", ")})`);
+  if (!Object.hasOwn(plans, id)) invalid(`Unknown ${provider} plan "${planId}" (expected one of: ${Object.keys(plans).join(", ")})`);
   return id;
 }
 
@@ -173,6 +174,16 @@ function normalizeBaseUrl(provider: ProviderId, baseUrl: string | undefined): st
   if (parsed.protocol !== "https:") invalid("baseUrl must use https");
   if (parsed.username || parsed.password) invalid("baseUrl may not embed credentials");
   return url.replace(/\/+$/, "");
+}
+
+function checkPass(provider: ProviderId, planId: string | undefined, cap: number, secretRef: string, baseUrl: string) {
+  if (secretRef === ROUTERPLUS_SECRET && baseUrl !== ROUTERPLUS_URL) invalid("The RouterPlus secret requires the official API URL");
+  if (provider !== "routerplus") return;
+  const limit = planId && planConcurrency({ provider, plan: planId });
+  if (!limit) invalid("Choose a RouterPlus Pass plan");
+  if (cap > limit) invalid(`This RouterPlus plan allows at most ${limit} concurrent calls`);
+  if (!secretRef) invalid("RouterPlus needs a Worker secret name");
+  if (baseUrl !== ROUTERPLUS_URL) invalid("RouterPlus Pass requires the official API URL");
 }
 
 function checkConcurrency(maxConcurrency: number): number {
@@ -259,6 +270,7 @@ export const create = mutation({
     name: v.string(),
     provider: vProvider,
     secretRef: v.string(),
+    useForReviews: v.optional(v.boolean()),
     baseUrl: v.optional(v.string()),
     planId: v.optional(v.string()),
     planStartedAt: v.optional(v.number()),
@@ -280,10 +292,12 @@ export const create = mutation({
         DEFAULT_MAX_CONCURRENCY,
     );
     const headroomSlots = checkHeadroom(args.headroomSlots ?? defaultHeadroomSlots(maxConcurrency), maxConcurrency);
-    return ctx.db.insert("llmEndpoints", {
+    const baseUrl = normalizeBaseUrl(args.provider, args.baseUrl);
+    checkPass(args.provider, planId, maxConcurrency, args.secretRef, baseUrl);
+    const endpointId = ctx.db.insert("llmEndpoints", {
       name,
       provider: args.provider,
-      baseUrl: normalizeBaseUrl(args.provider, args.baseUrl),
+      baseUrl,
       secretRef: args.secretRef,
       ...(planId !== undefined ? { planId } : {}),
       ...(args.planStartedAt !== undefined ? { planStartedAt: args.planStartedAt } : {}),
@@ -294,6 +308,23 @@ export const create = mutation({
       ...(fallbackEndpointId !== undefined ? { fallbackEndpointId } : {}),
       updatedAt: ctx.now,
     });
+    if (args.useForReviews) {
+      if (args.provider !== "routerplus" || args.enabled === false) invalid("Select an enabled RouterPlus Pass");
+      const org = ctx.db.query("orgSettings").first();
+      const roles = org?.modelRoles ?? [];
+      const modelRoles = [
+        ...roles.filter((r) => r.role !== "review" && r.role !== "critique"),
+        ...(["review", "critique"] as const).map((role) => ({
+          role,
+          endpointId,
+          model: ROUTERPLUS_MODEL,
+          reasoning: roles.find((r) => r.role === role)?.reasoning ?? ("auto" as const),
+        })),
+      ];
+      if (org) ctx.db.patch(org._id, { modelRoles, updatedAt: ctx.now });
+      else ctx.db.insert("orgSettings", { modelRoles, updatedAt: ctx.now });
+    }
+    return endpointId;
   },
 });
 
@@ -327,6 +358,9 @@ export const update = mutation({
     const provider = args.provider ?? doc.provider;
     const providerChanged = provider !== doc.provider;
     if (args.secretRef !== undefined) assertSecretRef(args.secretRef);
+    if (providerChanged && (provider === "routerplus" || doc.provider === "routerplus") && args.secretRef === undefined) {
+      invalid("Choose a secret reference for the new provider");
+    }
 
     const planId =
       args.planId === null
@@ -350,6 +384,7 @@ export const update = mutation({
       args.baseUrl !== undefined || providerChanged
         ? normalizeBaseUrl(provider, args.baseUrl ?? (providerChanged ? undefined : doc.baseUrl))
         : doc.baseUrl;
+    checkPass(provider, planId, maxConcurrency, args.secretRef ?? doc.secretRef, baseUrl);
     const planStartedAt =
       args.planStartedAt === null ? undefined : (args.planStartedAt ?? doc.planStartedAt);
     const fallbackEndpointId =
@@ -371,6 +406,7 @@ export const update = mutation({
       headroomSlots,
       ...(maxConcurrency !== doc.maxConcurrency || headroomSlots !== doc.headroomSlots || provider !== doc.provider ||
         baseUrl !== doc.baseUrl || args.secretRef !== undefined ? { pressure: undefined } : {}),
+      ...(providerChanged || (provider === "routerplus" && planChanged) ? { exhaustedUntil: undefined } : {}),
       costScale: args.costScale !== undefined ? checkCostScale(args.costScale) : doc.costScale,
       ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
       fallbackEndpointId,
@@ -527,7 +563,7 @@ export const listModels = action({
         };
       }
       const json: unknown = await res.json();
-      const models = parseModelsPayload(json);
+      const models = parseModelsPayload(json).filter((id) => doc.provider !== "routerplus" || id === ROUTERPLUS_MODEL);
       return { models, source: "remote" as const };
     } catch (error) {
       return {
