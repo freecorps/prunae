@@ -330,7 +330,7 @@ describe("quality lab view", () => {
   it("records a confirmed correction, then archives and deletes it", async () => {
     openView("quality");
     fireEvent.click(await screen.findByRole("button", { name: "Regressions" }));
-    fireEvent.click(screen.getByRole("button", { name: "Record the correction of ember#212" }));
+    fireEvent.click(screen.getByRole("button", { name: "Record the correction of ember#212 in 4be1c09" }));
     const dialog = await screen.findByRole("dialog", { name: "Record a regression" });
     const added = await within(dialog).findByRole("radio", { name: /Protection added/ });
 
@@ -360,7 +360,7 @@ describe("quality lab view", () => {
   it("dismisses a correction that was not a bug", async () => {
     openView("quality");
     fireEvent.click(await screen.findByRole("button", { name: "Regressions" }));
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss the correction of ember#212" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss the correction of ember#212 in 4be1c09" }));
     expect(await screen.findByText(/Nothing waiting/)).toBeTruthy();
   });
 

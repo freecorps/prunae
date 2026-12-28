@@ -4,6 +4,7 @@
  * ```text
  * reviews → completed (triggers.ts) ─▶ queueRegressions: setting on, latest review, active memories ─▶ background lane
  *   run: full PR diff from GitHub → regressionMatches (no model) → ≤ 3 per part → finding verifier, one claim each
+ *   over that limit, or a file GitHub did not give: `inconclusive` with the reason, never silence
  *   settled: a run that died without an answer becomes `unavailable`
  *   save: setting, latest review and each memory checked again → regressionChecks rows
  * ```
@@ -166,18 +167,26 @@ async function consult(ctx: ActionCtx, { reviewId, endpointId, model }: RunArgs)
 
   const cache = new SnapshotCache({ bucket, owner: repo.owner, repo: repo.name, github });
   const text = (sha: string, path: string) => cache.getText(sha, path).catch(() => null);
-  const sameSymbol = async (match: RegressionMatch) => {
+  /** `null`: the file could not be read, so nobody knows. */
+  const sameSymbol = async (match: RegressionMatch): Promise<boolean | null> => {
     if (match.samePath) return true;
     if (!match.memory.symbol) return false;
-    const source = await text(match.memory.change === "added" ? pr.base.sha : pr.head.sha, match.sourcePath);
+    const source = await cache.getText(match.memory.change === "added" ? pr.base.sha : pr.head.sha, match.sourcePath).catch(() => undefined);
+    if (source === undefined) return null;
     const at = source ? locateQuote(source, match.lines[0] ?? "", match.line) : null;
     return source !== null && at?.status === "found" &&
       enclosingSymbolName(source, match.sourcePath, at.location.line, at.location.endLine) === match.memory.symbol;
   };
   const found = regressionMatches(data.memories.map(({ _id, ...memory }) => ({ ...memory, id: _id })), files);
-  const kept = await Promise.all(found.map(sameSymbol));
-  const matches = limitMatches(found.filter((_, i) => kept[i]), parts);
-  if (!matches.length) return [];
+  const same = await Promise.all(found.map(sameSymbol));
+  const { kept: matches, skipped } = limitMatches(found.filter((_, i) => same[i]), parts);
+  const settling = new Set([...matches, ...skipped].map(match => match.memory.id));
+  const unread = found.filter((match, i) => same[i] === null && !settling.has(match.memory.id) && settling.add(match.memory.id));
+  const unsettled = [
+    ...skipped.map(match => ({ match, reason: "Not checked: this pull request touches more remembered corrections than one review checks." })),
+    ...unread.map(match => ({ match, reason: "Not checked: a file could not be read from GitHub." })),
+  ].map(({ match: { memory, path, line }, reason }) => ({ memoryId: memory.id, path, line, status: "inconclusive" as const, reason }));
+  if (!matches.length) return unsettled;
 
   const items = await Promise.all(matches.map(async (match): Promise<VerifyItem> => {
     const head = await text(pr.head.sha, match.path);
@@ -211,10 +220,10 @@ async function consult(ctx: ActionCtx, { reviewId, endpointId, model }: RunArgs)
   });
   const current = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
   if (current.head.sha !== review.headSha) return [];
-  return matches.map(({ memory, path, line }, i) => {
+  return [...matches.map(({ memory, path, line }, i) => {
     const verdict = results[i]?.verdict;
     return { memoryId: memory.id, path, line, status: regressionStatus(verdict, files), ...(verdict?.reason ? { reason: redactText(verdict.reason) } : {}) };
-  });
+  }), ...unsettled];
 }
 
 export const run = internalAction({

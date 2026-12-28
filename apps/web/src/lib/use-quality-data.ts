@@ -211,8 +211,10 @@ export interface RegressionReport {
   memories: RegressionMemory[];
 }
 
-export interface RecordRegressionArgs {
-  reviewId: string;
+/** One correction of a pull request, which can have several. */
+export type CorrectionRef = Pick<RegressionCorrection, "reviewId" | "fixSha">;
+
+export interface RecordRegressionArgs extends CorrectionRef {
   path: string;
   change: "added" | "removed";
   line: number;
@@ -223,9 +225,9 @@ export interface RecordRegressionArgs {
 export type ActionOutcome<T = null> = { ok: true; value: T } | { ok: false; error: string };
 
 export interface RegressionActions {
-  inspect: (reviewId: string) => Promise<ActionOutcome<CorrectionDetail>>;
+  inspect: (correction: CorrectionRef) => Promise<ActionOutcome<CorrectionDetail>>;
   record: (args: RecordRegressionArgs) => Promise<ActionOutcome<string>>;
-  dismiss: (reviewId: string) => Promise<ActionOutcome>;
+  dismiss: (correction: CorrectionRef) => Promise<ActionOutcome>;
   setArchived: (memoryId: string, archived: boolean) => Promise<ActionOutcome>;
   remove: (memoryId: string) => Promise<ActionOutcome>;
 }
@@ -250,9 +252,9 @@ export const QUALITY_REFS = {
   ),
   startBacktest: makeFunctionReference<"mutation", StartBacktestArgs, string>("quality:startBacktest"),
   listRegressions: makeFunctionReference<"query", Record<string, never>, RegressionReport>("regressions:list"),
-  inspectCorrection: makeFunctionReference<"action", { reviewId: string }, CorrectionDetail>("regressions:inspect"),
+  inspectCorrection: makeFunctionReference<"action", CorrectionRef, CorrectionDetail>("regressions:inspect"),
   recordRegression: makeFunctionReference<"action", RecordRegressionArgs, string>("regressions:record"),
-  dismissCorrection: makeFunctionReference<"mutation", { reviewId: string }, null>("quality:dismissCorrection"),
+  dismissCorrection: makeFunctionReference<"mutation", CorrectionRef, null>("quality:dismissCorrection"),
   archiveRegression: makeFunctionReference<"mutation", { memoryId: string; archived: boolean }, null>(
     "regressions:setArchived",
   ),

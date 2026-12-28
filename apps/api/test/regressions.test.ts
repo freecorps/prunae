@@ -100,7 +100,9 @@ async function setup(options: { enabled?: boolean; diff?: string } = {}) {
   expect(await nominate()).toBe(1);
   const list = () => value(shard, "regressions:list");
   const block = { reviewId, path: "src/orders.ts", change: "added", line: 3, condition: CONDITION };
-  return { shard, repoId, reviewId, reads, list, block };
+  const nominateAll = (...links: { sha: string; push?: string }[]) => ok("/api/_ember/run", { fn: "quality:recordCorrections", shard,
+    args: { githubRepoId, links: links.map(link => ({ original: MERGE, kind: "fix", ...link })) } });
+  return { shard, repoId, reviewId, reads, list, block, nominateAll };
 }
 
 afterEach(() => setReviewRuntime(null));
@@ -160,6 +162,45 @@ describe("regression memory", () => {
     expect(await refused(t.shard, "regressions:record", { ...t.block, condition: " short " })).toContain("Describe when");
     expect((await t.list()).memories).toEqual([]);
   });
+
+  it("keeps every correction of a pull request, each with its own memory", async () => {
+    const t = await setup();
+    const [second, third] = ["e".repeat(40), "f".repeat(40)];
+    expect(await t.nominateAll({ sha: second }, { sha: second }, { sha: FIX }, { sha: third })).toBe(2);
+    const open = async () => (await t.list()).corrections.map((c: any) => c.fixSha);
+    expect(await open()).toEqual([FIX, second, third]);
+    await value(t.shard, "regressions:inspect", { reviewId: t.reviewId, fixSha: second });
+    expect(t.reads).toEqual([`${PARENT}...${second}`]);
+    const memoryId = await value(t.shard, "regressions:record", { ...t.block, fixSha: second });
+    expect((await t.list()).memories).toMatchObject([{ id: memoryId, fixSha: second }]);
+    expect(await open()).toEqual([FIX, third]);
+    expect(await refused(t.shard, "regressions:record", { ...t.block, fixSha: second })).toContain("not open");
+    await value(t.shard, "quality:dismissCorrection", { reviewId: t.reviewId, fixSha: third });
+    expect(await open()).toEqual([FIX]);
+    await value(t.shard, "quality:dismissCorrection", { reviewId: t.reviewId });
+    expect(await open()).toEqual([]);
+    expect(await t.nominateAll({ sha: third })).toBe(0);
+  });
+
+  it("takes a merge commit and the commits it merges for one correction, whichever arrives first", async () => {
+    const [merge, commit] = ["e".repeat(40), "f".repeat(40)];
+    const pushed = [{ sha: commit, push: merge }, { sha: merge, push: merge }];
+    const first = await setup();
+    expect(await first.nominateAll({ sha: merge })).toBe(1);
+    expect(await first.nominateAll(...pushed)).toBe(0);
+    const later = await setup();
+    expect(await later.nominateAll(...pushed)).toBe(1);
+    expect(await later.nominateAll({ sha: merge })).toBe(0);
+  });
+
+  it("finds a memory's history behind hundreds of other entries", async () => {
+    const t = await setup();
+    const memoryId = await value(t.shard, "regressions:record", t.block);
+    for (let i = 0; i < 26; i++) {
+      await Promise.all(Array.from({ length: 20 }, (_, n) => value(t.shard, "profiles:setOrgDefaults", { values: { "regression.enabled": true, "comments.max_inline": 1 + ((i + n) % 9) } })));
+    }
+    for (const args of [{ memoryId }, {}]) expect(await value(t.shard, "regressions:history", args)).toMatchObject([{ action: "regression.recorded", memoryId }]);
+  }, 60_000);
 
   it("keeps one memory when two people record the same correction", async () => {
     const t = await setup();

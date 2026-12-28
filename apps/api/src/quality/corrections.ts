@@ -9,6 +9,17 @@ export function correctionLink(message: string, sha: string) {
   return { original: match[2].toLowerCase(), sha: sha.toLowerCase(), kind: /revert/i.test(match[1]) ? "revert" as const : "fix" as const };
 }
 
+export interface CorrectionRef {
+  sha: string;
+  /** Head of the push that brought it. A merge commit and the commits it merges tell the same correction. */
+  push?: string;
+}
+
+/** Whether two leads are one correction, told by a pull request and again by its own commits. */
+export function isSameCorrection(a: CorrectionRef, b: CorrectionRef): boolean {
+  return a.sha === b.sha || a.sha === b.push || b.sha === a.push;
+}
+
 /** Shorter lines (`return;`, `} else {`) are everywhere and identify nothing. */
 const MIN_LINE_CHARS = 8;
 

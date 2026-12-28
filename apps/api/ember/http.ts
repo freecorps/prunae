@@ -661,7 +661,8 @@ async function dispatch(ctx: ActionCtx, event: string, action: string, payload: 
       const links = payload.commits.slice(-100).flatMap(raw => {
         const c = obj(raw);
         const link = correctionLink(str(c, "message") ?? "", str(c, "id") ?? "");
-        return link ? [link] : [];
+        const push = str(payload, "after")?.toLowerCase();
+        return link ? [{ ...link, ...(push ? { push } : {}) }] : [];
       }).slice(-10);
       if (!links.length) return { kind: "ignored", reason: "no_correction" };
       const route = await resolveRoute(ctx, repo);

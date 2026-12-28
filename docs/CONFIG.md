@@ -262,7 +262,8 @@ Enable regression memory in the organization or repository profile. It defaults 
 from YAML. The GitHub App needs read access to Contents, which reviews already use.
 
 A default-branch commit or a merged pull request body that says `This reverts commit <sha>` or `Fixes: <sha>`,
-with the full SHA of a merge Prunae reviewed, is listed under Quality Lab → Regressions. It is only a lead.
+with the full SHA of a merge Prunae reviewed, is listed under Quality Lab → Regressions. It is only a lead. A pull
+request corrected more than once is listed once per correction, and each can become a memory.
 A person picks the block of code that corrected the bug, says when the bug shows up and may name a test the
 correction changed. Any member of the organization can do this. The stored code is read again from GitHub when
 saving and redacted. Diffs over 80,000 characters are refused. Tests, comments, documentation, default file
@@ -278,7 +279,9 @@ memory is checked only when the pull request removes lines of a remembered prote
 of a remembered faulty block, in the same file or in another file under the same symbol. Lines that moved within a
 file do not count, nor do copies in tests. When the same lines show up in another file, the model decides whether they
 moved or only look alike. Up to three memories per review part go to the critique model, one at a time, in
-the background lane; usage is recorded under the regression stage. Without a match there is no model call.
+the background lane; usage is recorded under the regression stage. Without a match there is no model call. Memories over
+that limit, and those whose file GitHub did not give, are listed as not checked. When the protected file is deleted and
+at least three lines and a fifth of its code show up in another file, the protection is looked for there.
 
 A confirmed failure, decided by a line the pull request changed, appears in the review page as "Known regressions",
 with the original pull request, the correction and the line. Unsettled checks are listed as such, and a check that
