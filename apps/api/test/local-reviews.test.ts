@@ -171,6 +171,18 @@ describe("a review of local changes", () => {
     expect(body).toMatchObject({ coverage: "complete", result: { findings: [], needsHumanLook: [], notReviewed: [] } });
   });
 
+  it("is complete for a file with a byte order mark, which GitHub's text comes without, and for a symlink", async () => {
+    const typechange = [`diff --git a/${PATH} b/${PATH}`, "deleted file mode 100644", `--- a/${PATH}`, "+++ /dev/null", "@@ -1,4 +0,0 @@",
+      ...BASE_TEXT.trimEnd().split("\n").map(line => `-${line}`), `diff --git a/${PATH} b/${PATH}`, "new file mode 120000", "--- /dev/null", `+++ b/${PATH}`,
+      "@@ -0,0 +1 @@", "+other.ts", "\\ No newline at end of file", ""].join("\n");
+    for (const diff of [DIFF.replace(" export function", " \uFEFFexport function"), typechange]) {
+      const t = await setup({ clean: true });
+      const { value } = await t.token();
+      const { body } = await t.settled(value, (await t.submit(value, diff)).body.id);
+      expect(body).toMatchObject({ coverage: "complete", result: { filesChanged: 1, filesReviewed: 1, limitations: [] } });
+    }
+  });
+
   it("is partial, never clean, without the base commit, on another base, or with an unproven claim", async () => {
     for (const options of [{ base: null, clean: true }, { base: "something else\n", clean: true }, { verdict: "undetermined" as const }, { runtime: { maxVerifiedDrafts: 0 } }]) {
       const t = await setup(options);
