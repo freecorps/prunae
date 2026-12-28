@@ -37,10 +37,20 @@ describe("which memories a diff undoes", () => {
     expect(found).toMatchObject({ line: 1067, lines: [FIXED_LINE] });
   });
 
-  it("stays silent when the same protection moved, in the file or to another one", () => {
+  it("stays silent when the same protection moved within the file", () => {
     const moved = [before, `-${FIXED_LINE}`, after, " ", "+  async #download(target: URL) {", `+  ${FIXED_LINE}`, "+  }"];
     expect(match(hunk(PATH, moved))).toEqual([]);
-    expect(match(hunk(PATH, [before, `-${FIXED_LINE}`, after]) + hunk("apps/api/src/github/logs.ts", [" x", `+${FIXED_LINE}`]))).toEqual([]);
+  });
+
+  it("leaves the same line in another file to the verifier, after the clear cases", () => {
+    const logs = "apps/api/src/github/logs.ts";
+    const diff = hunk(PATH, [before, `-${FIXED_LINE}`, after]) + hunk(logs, [" x", `+${FIXED_LINE}`]);
+    const [found] = match(diff, [protection]);
+    expect(found).toMatchObject({ path: PATH, elsewhere: [logs] });
+    expect(regressionClaim(found!).body).toContain(`adds the same lines in ${logs}`);
+    const clear = { ...protection, id: "clear", code: "    checkHost(target.hostname);" };
+    const both = hunk(PATH, [before, `-${FIXED_LINE}`, `-${clear.code}`, after]) + hunk(logs, [" x", `+${FIXED_LINE}`]);
+    expect(match(both, [protection, clear]).map(m => m.memory.id)).toEqual(["clear", "m1"]);
   });
 
   it("does not take a copy in a test for a moved protection", () => {
@@ -98,7 +108,7 @@ async function post(path: string, body: unknown): Promise<any> {
 }
 
 type Verdict = "confirmed" | "refuted" | "down";
-interface Options { enabled?: boolean; diff?: string; verdict?: Verdict; memory?: Record<string, unknown>; endpoint?: boolean; head?: () => string; onCall?: () => Promise<void>; baseText?: string }
+interface Options { enabled?: boolean; diff?: string; verdict?: Verdict; memory?: Record<string, unknown>; endpoint?: boolean; head?: () => string; state?: "open" | "closed"; onCall?: () => Promise<void>; baseText?: string }
 
 async function setup(options: Options = {}) {
   const org = `consult-${Date.now().toString(36)}-${++seq}`;
@@ -125,10 +135,10 @@ async function setup(options: Options = {}) {
     line: 1068, endLine: 1069, status: "active", createdAt: 1, updatedAt: 1, ...options.memory });
   const reviewId = await review(120, "publishing");
 
-  const seen = { github: 0, prompts: [] as string[] };
+  const seen = { github: 0, prompts: [] as string[], hosts: [] as string[] };
   setReviewRuntime({
     github: () => ({
-      getPullRequest: async () => { seen.github++; return { number: 120, title: "Tidy the client", body: "", state: "open", author: { login: "octo" },
+      getPullRequest: async () => { seen.github++; return { number: 120, title: "Tidy the client", body: "", state: options.state ?? "open", author: { login: "octo" },
         base: { ref: "main", sha: BASE_SHA }, head: { ref: "x", sha: options.head?.() ?? HEAD_SHA } }; },
       getPullRequestDiff: async () => options.diff ?? REVERT,
       getFileContent: async (_o: string, _r: string, path: string, ref: string) => {
@@ -137,7 +147,10 @@ async function setup(options: Options = {}) {
       },
       getRepoTree: async () => ({ sha: HEAD_SHA, truncated: false, entries: [] }),
     }) as any,
-    llmFetch: async (_url, init) => {
+    llmFetch: async (url, init) => {
+      const host = new URL(String(url)).host;
+      seen.hosts.push(host);
+      if (host === "spent.test") return new Response(JSON.stringify({ error: { message: "quota spent" } }), { status: 402 });
       seen.prompts.push(String(init.body));
       await options.onCall?.();
       if (options.verdict === "down") return new Response(JSON.stringify({ error: { message: "no balance" } }), { status: 402 });
@@ -157,7 +170,8 @@ async function setup(options: Options = {}) {
     }
     throw new Error("the consultation never settled");
   };
-  return { shard, call, memoryId, reviewId, seen, get, complete, settled, review };
+  const patch = (table: string, id: string, fields: unknown) => post("/api/_ember/data/patch", { shard, table, id, fields });
+  return { shard, call, insert, patch, endpointId, memoryId, reviewId, seen, get, complete, settled, review };
 }
 
 afterEach(() => setReviewRuntime(null));
@@ -224,7 +238,7 @@ describe("consulting memories after a review", () => {
       await t.complete();
       const { review } = await t.settled();
       expect(review.regressionStatus).toBeUndefined();
-      expect(t.seen).toEqual({ github: 0, prompts: [] });
+      expect(t.seen).toEqual({ github: 0, prompts: [], hosts: [] });
     }
   });
 
@@ -249,6 +263,41 @@ describe("consulting memories after a review", () => {
     await t.complete();
     expect((await t.settled()).regressions).toBeUndefined();
     expect(called).toBe(true);
+  });
+
+  it("still checks a pull request that was merged right after its review", async () => {
+    const t = await setup({ state: "closed" });
+    await t.complete();
+    expect((await t.settled()).regressions).toMatchObject({ checks: [{ status: "alert" }] });
+  });
+
+  it("shows a comparison still going, and reports one that died", async () => {
+    let answered = false;
+    // Polled: a promise settled from the test would cross Durable Objects.
+    const t = await setup({ onCall: async () => { while (!answered) await new Promise(resolve => setTimeout(resolve, 10)); } });
+    await t.complete();
+    expect((await t.get()).regressions).toEqual({ unavailable: false, pending: true, checks: [] });
+    while (!t.seen.prompts.length) await new Promise(resolve => setTimeout(resolve, 10));
+    await t.call("regressionConsult:settled", { workId: "w", context: { reviewId: t.reviewId }, result: { kind: "failed", error: "gone" } });
+    expect((await t.get()).regressions).toEqual({ unavailable: true, checks: [] });
+    // An answer that arrives after all changes nothing.
+    answered = true;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect((await t.get()).regressions).toEqual({ unavailable: true, checks: [] });
+  });
+
+  it("moves to the fallback endpoint while the quota is spent", async () => {
+    for (const known of [true, false]) {
+      const t = await setup();
+      const fallback = await t.insert(t.shard, "llmEndpoints", { name: "spare", provider: "opendesign", baseUrl: "https://spare.test/v1", secretRef: "",
+        maxConcurrency: 4, headroomSlots: 0, costScale: 1, enabled: true, updatedAt: 1 });
+      await t.patch("llmEndpoints", t.endpointId!, { baseUrl: "https://spent.test/v1", fallbackEndpointId: fallback, ...(known ? { exhaustedUntil: Date.now() + 3_600_000 } : {}) });
+      await t.complete();
+      expect((await t.settled()).regressions).toMatchObject({ checks: [{ status: "alert" }] });
+      expect(t.seen.hosts).toEqual(known ? ["spare.test"] : ["spent.test", "spare.test"]);
+      const listed: any = await (await SELF.fetch(`${BASE}/api/_ember/data/list?shard=${encodeURIComponent(t.shard)}&table=usageLedger&limit=10`, { headers: ADMIN })).json();
+      expect(listed.value.page ?? listed.value.rows ?? listed.value).toMatchObject([{ stage: "regression", endpointId: fallback }]);
+    }
   });
 
   it("says when nothing could be checked instead of looking clean", async () => {

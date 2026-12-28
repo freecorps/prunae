@@ -242,7 +242,7 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   (`ember/regressions.ts`): the block a correction added or removed, its symbol, the failure condition and the
   commits. It never silences a draft, and no gate or review prompt reads it. After a review completes,
   `ember/regressionConsult.ts` compares the active ones with the full PR diff: a deterministic match (remembered lines
-  removed, or faulty ones added back, and not merely moved) picks at most three per part, and the finding verifier
+  removed, or faulty ones added back, and not merely moved within the file) picks at most three per part, and the finding verifier
   settles each. Results live in `regressionChecks`, only for the dashboard.
 - **Local reviews are separate too.** `ember/localReviews.ts` runs a diff sent to `/local-reviews/…` through the same
   prompts, gates and verifier (`src/review/local.ts`), in one item of the review lane. `LocalHead` rebuilds the changed

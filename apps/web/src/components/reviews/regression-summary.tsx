@@ -20,6 +20,9 @@ export function RegressionSummary({
           Regression memory could not be compared with this pull request. It may still bring a corrected bug back.
         </p>
       ) : null}
+      {regressions.pending ? (
+        <p className="mt-1 text-muted-foreground">Comparing this pull request with corrected bugs…</p>
+      ) : null}
       <ul className="divide-y">
         {regressions.checks.map((check) => (
           <li key={check.id} className="space-y-1 py-2 wrap-anywhere last:pb-0">

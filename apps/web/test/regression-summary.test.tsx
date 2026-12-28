@@ -38,6 +38,10 @@ it("tells an unsettled check and an unavailable comparison from a clean review",
   expect(container.textContent).toContain("Not settled");
   rerender(<RegressionSummary regressions={{ unavailable: true, checks: [] }} repo="acme/app" sha="abc" />);
   expect(container.textContent).toContain("could not be compared");
+  rerender(
+    <RegressionSummary regressions={{ unavailable: false, pending: true, checks: [] }} repo="acme/app" sha="abc" />,
+  );
+  expect(container.textContent).toContain("Comparing this pull request");
   rerender(<RegressionSummary regressions={undefined} repo="acme/app" sha="abc" />);
   expect(container.textContent).toBe("");
 });
