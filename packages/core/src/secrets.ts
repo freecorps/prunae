@@ -45,6 +45,11 @@ export interface SecretScanOptions {
   maxFindings?: number;
   /** Ignore added lines longer than this (minified bundles; default 4 000 characters). */
   maxLineLength?: number;
+  /**
+   * Skip a line that reads as a fake anywhere, such as in a comment (default true). With false only the matched value
+   * is judged: for text about to leave a machine, a real key next to the word "example" is still a leak.
+   */
+  skipPlaceholderLines?: boolean;
 }
 
 interface SecretRule {
@@ -143,6 +148,13 @@ function looksLikePlaceholder(secret: string): boolean {
   return secret.length >= 12 && new Set(secret).size < 8;
 }
 
+const TEMPLATE_NAME = /\.(?:example|sample|template|tmpl|dist)(?:\.\w+)?$/i;
+
+/** Whether a file name says it is a template (`.env.example`), whatever folder it is in. */
+export function isTemplatePath(path: string): boolean {
+  return TEMPLATE_NAME.test(path);
+}
+
 const FIXTURE_PATH = /(?:^|\/)(?:__fixtures__|fixtures?|testdata|test-data|__mocks__|mocks?|examples?|samples?)(?:\/|$)|\.(?:example|sample|template|tmpl|dist)(?:\.[\w]+)?$|(?:^|\/)\.env\.(?:example|sample|template|dist)$/i;
 
 /** Whether a path is a test, fixture or sample file the scanner skips by default. */
@@ -181,6 +193,7 @@ function findingFor(rule: SecretRule, path: string, line: number, masked: string
 export function scanDiffForSecrets(files: readonly DiffFile[], options: SecretScanOptions = {}): SecretFinding[] {
   const max = Math.max(1, options.maxFindings ?? 50);
   const maxLineLength = Math.max(1, options.maxLineLength ?? 4_000);
+  const skipLines = options.skipPlaceholderLines ?? true;
   const out: SecretFinding[] = [];
   for (const file of files) {
     if (file.isBinary || file.status === "deleted") continue;
@@ -191,12 +204,13 @@ export function scanDiffForSecrets(files: readonly DiffFile[], options: SecretSc
         if (line.kind !== "add" || line.newLine === null) continue;
         const text = line.content;
         if (text.length > maxLineLength || text.trim() === "") continue;
-        if (PLACEHOLDER_LINE.test(text)) continue;
+        if (skipLines && PLACEHOLDER_LINE.test(text)) continue;
         for (const rule of RULES) {
           rule.pattern.lastIndex = 0;
           for (let m = rule.pattern.exec(text); m !== null; m = rule.pattern.exec(text)) {
             if (rule.reject?.(m)) continue;
-            if (looksLikePlaceholder(rule.secretPart(m))) continue;
+            const secret = rule.secretPart(m);
+            if (looksLikePlaceholder(secret) || PLACEHOLDER_LINE.test(secret)) continue;
             const masked = rule.mask ? rule.mask(m) : maskSecret(rule.visiblePrefix(m));
             out.push(findingFor(rule, path, line.newLine, masked));
             break; // one finding per rule per line

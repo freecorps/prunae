@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyFileDiff, checkLocalDiff, isSafeRepoPath, LOCAL_DIFF_MAX_BYTES, parseUnifiedDiff } from "../src/index.ts";
+import { applyFileDiff, checkLocalDiff, isSafeRepoPath, LOCAL_DIFF_MAX_BYTES, parseLocalDiff, parseUnifiedDiff, scanDiffForSecrets } from "../src/index.ts";
 
 const diffOf = (path: string, hunk: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${hunk}`;
 const SMALL = diffOf("src/a.ts", "@@ -1,2 +1,2 @@\n one\n-two\n+2\n");
@@ -55,6 +55,30 @@ describe("checkLocalDiff", () => {
     expect(checkLocalDiff(renamed)).toMatchObject({ code: "secrets_detected", secrets: [{ path: ".env", what: "credential file" }] });
     expect(code(diffOf(".env.example", "@@ -1 +1 @@\n-A=1\n+A=2\n"))).toBe("ok");
   });
+
+  it("refuses a credential file in a test or example folder, but not source code or templates there", () => {
+    for (const path of ["test/.env", "tests/fixtures/server.key", "examples/.env"]) expect(code(diffOf(path, "@@ -1 +1 @@\n-A=1\n+A=2\n")), path).toBe("secrets_detected");
+    for (const path of ["test/credentials.ts", "test/.env.example", "test/credentials.sample.json"]) expect(code(diffOf(path, "@@ -1 +1 @@\n-A=1\n+A=2\n")), path).toBe("ok");
+  });
+
+  it("finds a real key on a line that mentions an example, and lets a made-up key through", () => {
+    const add = (line: string) => diffOf("src/a.ts", `@@ -1 +1 @@\n-a\n+${line}\n`);
+    for (const note of ["see example", "mock", "TEST_KEY", "placeholder"]) expect(code(add(`const t = "${TOKEN}"; // ${note}`)), note).toBe("secrets_detected");
+    expect(code(add(`const t = "${["gh", "p_"].join("")}EXAMPLE8vKq2LmZ9xT4bWn7YcH3jDf6GpS1aEu5`))).toBe("ok");
+    // Reviews of pull requests keep skipping such lines.
+    expect(scanDiffForSecrets(parseUnifiedDiff(add(`const t = "${TOKEN}"; // see example`)))).toEqual([]);
+  });
+
+  it("takes a file that became a symlink as one modified file", () => {
+    const typechange = "diff --git a/l b/l\ndeleted file mode 100644\n--- a/l\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"
+      + "diff --git a/l b/l\nnew file mode 120000\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+k.ts\n\\ No newline at end of file\n";
+    const result = checkLocalDiff(typechange + SMALL);
+    expect(result.ok && result.files.map(f => [f.newPath, f.status, f.additions, f.deletions])).toEqual([["l", "modified", 1, 2], ["src/a.ts", "modified", 1, 1]]);
+    expect(applyFileDiff("x\ny\n", parseLocalDiff(typechange)[0]!)).toBe("k.ts\n");
+    // Any other repetition is still refused, and so is a secret in either half.
+    expect(code(typechange + typechange)).toBe("invalid_diff");
+    expect(code(typechange.replace("-x", `-${TOKEN}`))).toBe("secrets_detected");
+  });
 });
 
 describe("applyFileDiff", () => {
@@ -73,6 +97,15 @@ describe("applyFileDiff", () => {
     expect(apply(null, "diff --git a/n.ts b/n.ts\nnew file mode 100644\n--- /dev/null\n+++ b/n.ts\n@@ -0,0 +1,2 @@\n+a\n+b\n")).toBe("a\nb\n");
     expect(apply("a\n", diffOf("a.ts", "@@ -1 +0,0 @@\n-a\n"))).toBe("");
     expect(apply("same\n", "diff --git a/a.ts b/b.ts\nsimilarity index 100%\nrename from a.ts\nrename to b.ts\n")).toBe("same\n");
+  });
+
+  it("ignores a byte order mark, which the base read from GitHub does not have", () => {
+    const edit = diffOf("a.cs", "@@ -1,2 +1,2 @@\n \uFEFFusing A;\n-b\n+c\n");
+    for (const base of ["using A;\nb\n", "\uFEFFusing A;\nb\n"]) expect(apply(base, edit)).toBe("using A;\nc\n");
+    expect(apply("a\n", diffOf("a.cs", "@@ -1 +1 @@\n-\uFEFFa\n+a\n"))).toBe("a\n");
+    expect(apply(null, "diff --git a/n.cs b/n.cs\nnew file mode 100644\n--- /dev/null\n+++ b/n.cs\n@@ -0,0 +1 @@\n+\uFEFFa\n")).toBe("a\n");
+    // Anywhere else it is part of the code.
+    expect(apply("a\nb\n", diffOf("a.cs", "@@ -1,2 +1,2 @@\n a\n-\uFEFFb\n+c\n"))).toBeNull();
   });
 
   it("gives nothing when the base is another revision", () => {

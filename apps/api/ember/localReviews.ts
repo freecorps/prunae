@@ -13,7 +13,7 @@
  */
 import { EmberError, v } from "@freecorps/ember-server";
 import { vOnCompleteArgs } from "@freecorps/ember-workpool";
-import { parseUnifiedDiff } from "@freecorps/prunae-core";
+import { parseLocalDiff } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader, type MutationCtx } from "./_generated/server";
@@ -321,7 +321,7 @@ async function review(ctx: ActionCtx, id: Id<"localReviews">, onCost: (usd: numb
   const org = orgKeyOfShard(ctx.shard);
   const stored = bucket ? await bucket.get(localDiffKey(org, id)) : null;
   if (!bucket || !stored) throw new ReviewSetupError("storage_unavailable", "the diff could not be read");
-  const files = parseUnifiedDiff(await stored.text());
+  const files = parseLocalDiff(await stored.text());
 
   const route = await ctx.onShard("global:main").runQuery(internal.installations.resolveRepository, { fullName: repo.fullName });
   const github = route && !route.suspended ? await githubForRepo(ctx, repo) : null;
