@@ -54,6 +54,7 @@ describe("web worker: forwarded paths", () => {
     "/ws",
     "/webhooks/github",
     "/mcp",
+    "/local-reviews/acme/app",
     "/badges/freecorps/prunae.svg",
     "/traces/rev_1",
     "/health",

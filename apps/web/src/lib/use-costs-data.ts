@@ -550,6 +550,7 @@ export function formatResetIn(at: number, now: number): string {
 
 export const STAGE_LABEL: Record<string, string> = {
   review_part: "Review parts",
+  local_review: "Local reviews",
   critique: "Critique",
   system_pass: "System pass",
   security_pass: "Security pass",

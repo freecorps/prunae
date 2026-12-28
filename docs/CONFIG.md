@@ -287,3 +287,38 @@ posts nothing to GitHub and changes no finding, verdict or check run.
 A faulty block that returns in different words is not recognized. Declarations such as
 `export const save = mutation({...})` have no symbol for the extractor, so their memories are not followed to
 another file.
+
+## Local reviews (pilot)
+
+A local review reads a diff before it is pushed. Enable local reviews in the organization or repository profile. It
+defaults off and cannot be enabled from YAML. Each member then creates a token under Settings → Local review tokens.
+The browser makes the token and shows it once; the API stores only its SHA-256 hash. A token starts local reviews and
+reads its owner's, nothing else. It lasts 90 days and stops working when it is revoked, which also cancels the reviews
+it started, or when its owner leaves the organization. A member can have ten.
+
+| Request | Answer |
+|---|---|
+| `POST /local-reviews/<owner>/<repo>` with `{ "baseSha", "diff" }` | `202` with `id` and `expiresAt` |
+| `GET /local-reviews/<owner>/<repo>/<id>` | `status`, and `result` once `completed` |
+| `DELETE /local-reviews/<owner>/<repo>/<id>` | `status` after canceling |
+
+Send `Authorization: Token prl_…` (not `Bearer`, which carries dashboard sessions). A missing, expired or revoked token,
+an unknown repository and one of another organization all get the same `401`. `baseSha` is a full commit SHA and
+`diff` the output of `git diff` against it. Refusals: `400` malformed, `403` turned off, `409` no model or canceled,
+`410` expired, `413` over 512 KB or 300 files, `422` no changes, a path outside the repository or a possible secret,
+`429` over a limit (with `Retry-After`), `503` storage unavailable. A possible secret is reported by file and line,
+never by value, and nothing is stored.
+
+The base files are read from GitHub and the changed files are rebuilt in memory, so the review uses the same profile,
+instructions, learned rules, evidence gates and verifier as a pull request. It creates no pull request, comment, check
+run, finding or memory. The time budget is the profile's, up to five minutes. Each member can have two reviews going
+and start 20 an hour, and an organization can have five going. Sending the same diff again while it is being reviewed
+returns the same review. Usage is recorded under the local review stage.
+
+`coverage` is `partial`, with the reasons in `limitations`, when the base commit is not on GitHub or differs from the
+one the diff was taken from, when `.prunae.yaml` could not be read, when a part or a claim got no answer or a reduced check, or when a
+suspicion needs a human look. No findings in a partial review does not mean the change is clean.
+
+The diff and the result are private to the member who sent them and are deleted from R2 24 hours after the request.
+Canceling, revoking or failing deletes them at once. The rest of the row (who, when, status, counts and cost) stays,
+with no path or code. The diff is sent to the configured model endpoint, like that of a pull request.

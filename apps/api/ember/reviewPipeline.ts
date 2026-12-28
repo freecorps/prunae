@@ -319,6 +319,8 @@ interface PartInputRecord {
 // ---------------------------------------------------------------------------------------------------------------
 
 type PipelineContext = NonNullable<Awaited<ReturnType<typeof loadContext>>>;
+/** What choosing endpoints, models and the profile needs: a review of local changes has no `reviews` row. */
+type ModelContext = Pick<PipelineContext, "repo" | "endpoint" | "enabledEndpoints" | "allEndpoints" | "modelRoles" | "orgProfile">;
 
 export function loadContext(ctx: ActionCtx, reviewId: Id<"reviews">, partIndex?: number) {
   return ctx.runQuery(internal.reviews.pipelineContext, { reviewId, ...(partIndex !== undefined ? { partIndex } : {}) });
@@ -402,7 +404,7 @@ interface ResolvedPipelineModels {
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Resolves the review profile from the dashboard layers (org, repository) and, when given, `.prunae.yaml`. */
-function resolveProfile(context: PipelineContext, file?: LayerResult): ReviewProfile {
+export function resolveProfile(context: ModelContext, file?: LayerResult): ReviewProfile {
   const org = orgLayerFromSettings({ modelRoles: context.modelRoles ?? [], reviewDefaults: context.orgProfile?.reviewDefaults });
   const repo = repoLayerFromRow(context.repo);
   return resolveReviewProfile({
@@ -415,7 +417,7 @@ function resolveProfile(context: PipelineContext, file?: LayerResult): ReviewPro
 }
 
 /** The profile `prepare` resolved for this review, else (a record from before profiles) the dashboard layers. */
-export function profileOf(context: PipelineContext, record: Pick<PrepareRecord, "profile"> | null | undefined): ReviewProfile {
+export function profileOf(context: ModelContext, record: Pick<PrepareRecord, "profile"> | null | undefined): ReviewProfile {
   return reviveReviewProfile(record?.profile) ?? resolveProfile(context);
 }
 
@@ -428,16 +430,16 @@ function withInstructions(profile: ReviewProfile, text: string): string {
   return `## Review instructions (review profile)\n\n${instructions}\n\n${text}`;
 }
 
-function endpointById(context: PipelineContext, id: Id<"llmEndpoints"> | undefined) {
+function endpointById(context: ModelContext, id: Id<"llmEndpoints"> | undefined) {
   return id !== undefined ? (context.enabledEndpoints ?? []).find((e) => e._id === id) : undefined;
 }
 
-function roleOf(context: PipelineContext, role: "review" | "critique" | "chat" | "mechanical") {
+function roleOf(context: ModelContext, role: "review" | "critique" | "chat" | "mechanical") {
   return (context.modelRoles ?? []).find((r) => r.role === role);
 }
 
 /** `endpoint`, or the first usable endpoint of its fallback chain while its plan quota is spent. */
-function usableEndpoint(context: PipelineContext, endpoint: Doc<"llmEndpoints">): Doc<"llmEndpoints"> {
+function usableEndpoint(context: ModelContext, endpoint: Doc<"llmEndpoints">): Doc<"llmEndpoints"> {
   return activeEndpoint(endpoint, context.allEndpoints ?? context.enabledEndpoints ?? [], nowFn()());
 }
 
@@ -445,7 +447,7 @@ function usableEndpoint(context: PipelineContext, endpoint: Doc<"llmEndpoints">)
  * The review endpoint. Endpoints stay dashboard-only (role assignments), so no profile layer can change it. While its
  * plan quota is spent (`exhaustedUntil`), its fallback chain stands in.
  */
-function requireEndpoint(context: PipelineContext) {
+function requireEndpoint(context: ModelContext) {
   const endpoint =
     (context.repo.endpointId !== undefined ? context.endpoint : null) ??
     endpointById(context, roleOf(context, "review")?.endpointId) ??
@@ -454,7 +456,7 @@ function requireEndpoint(context: PipelineContext) {
   return usableEndpoint(context, endpoint);
 }
 
-function requireModels(context: PipelineContext, profile: ReviewProfile): ResolvedPipelineModels {
+export function requireModels(context: ModelContext, profile: ReviewProfile): ResolvedPipelineModels {
   // Models and reasoning come from the profile, which may include the `.prunae.yaml` layer.
   const critiqueRole = roleOf(context, "critique");
   const settings = profile.values;
@@ -497,6 +499,12 @@ function modelsTrace(models: ResolvedPipelineModels): NonNullable<PrepareRecord[
   };
 }
 
+/** A review of local changes: its calls are billed to the `local_review` stage and to no pull request. */
+export interface LocalSubject {
+  localReviewId: Id<"localReviews">;
+  onCost: (usd: number) => void;
+}
+
 /**
  * `CompleteFn` over the streaming client: one call, then a usage-ledger row rolled up onto the review. A ledger
  * failure never fails the call.
@@ -506,12 +514,14 @@ function modelsTrace(models: ResolvedPipelineModels): NonNullable<PrepareRecord[
  * its fallback chain, with the same model id and that endpoint's own key. Later calls through this completer stay on
  * the fallback. With no usable fallback the quota error is thrown as before.
  */
-function completer(
+export function completer(
   ctx: ActionCtx,
   start: Doc<"llmEndpoints">,
-  reviewId: Id<"reviews">,
+  subject: Id<"reviews"> | LocalSubject,
   endpoints: readonly Doc<"llmEndpoints">[],
 ): CompleteFn {
+  const local = typeof subject === "string" ? undefined : subject;
+  const reviewId = typeof subject === "string" ? subject : undefined;
   const runtime = getReviewRuntime();
   const now = runtime.now ?? Date.now;
   const optionsFor = (endpoint: Doc<"llmEndpoints">) => ({
@@ -528,7 +538,7 @@ function completer(
       sentTo.endpoint = using.endpoint;
       try {
         const result = await using.coordinate(using.options, request, (options, req) =>
-          governedStream(ctx, using.endpoint._id, options, req, false, reviewId));
+          governedStream(ctx, using.endpoint._id, options, req, false, reviewId, local?.localReviewId));
         return result;
       } catch (error) {
         if (!isLlmError(error) || error.category !== "quota_exhausted") throw error;
@@ -550,11 +560,12 @@ function completer(
   };
   const record = async (endpoint: Doc<"llmEndpoints">, model: string, usage: TokenUsage, durationMs: number, meta: Parameters<CompleteFn>[1]) => {
     const cost = estimateCallCost(endpoint, model, usage);
+    local?.onCost(cost.estimatedUsd);
     try {
       await ctx.runMutation(internal.usage.record, {
         endpointId: endpoint._id,
-        reviewId,
-        stage: meta.stage,
+        ...(reviewId !== undefined ? { reviewId } : {}),
+        stage: local ? "local_review" : meta.stage,
         model,
         inputTokens: usage.inputTokens,
         cachedInputTokens: usage.cachedInputTokens,

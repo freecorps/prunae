@@ -449,6 +449,30 @@ export function pipelineEndpoint(ctx: { db: DatabaseReader }, repo: Doc<"reposit
   return linked && linked.enabled ? linked : (ctx.db.query("llmEndpoints").collect().find((e) => e.enabled) ?? null);
 }
 
+/** The endpoints, model roles, org profile and active learned rules a review of this repository runs with. */
+export function repoContext(ctx: { db: DatabaseReader }, repo: Doc<"repositories">) {
+  const endpoint = pipelineEndpoint(ctx, repo);
+  const settings = ctx.db.query("orgSettings").first();
+  const modelRoles = settings?.modelRoles ?? [];
+  // The org layer of the review profile (models and reasoning come from `modelRoles`).
+  const orgProfile = { reviewDefaults: settings?.reviewDefaults ?? null, repoFileOverrides: settings?.repoFileOverrides ?? null };
+  // Every endpoint, for fallback chains (a disabled link is skipped, not the end of the chain).
+  const allEndpoints = ctx.db.query("llmEndpoints").collect();
+  const enabledEndpoints = allEndpoints.filter((e) => e.enabled);
+  const learnedRules = [
+    ...ctx.db
+      .query("learnedRules")
+      .withIndex("by_repo_active", (q) => q.eq("repoId", repo._id).eq("active", true))
+      .collect(),
+    ...ctx.db
+      .query("learnedRules")
+      .withIndex("by_active", (q) => q.eq("active", true))
+      .collect()
+      .filter((r) => r.repoId === undefined),
+  ];
+  return { repo, endpoint, enabledEndpoints, allEndpoints, modelRoles, orgProfile, learnedRules };
+}
+
 /**
  * Everything a pipeline step needs about one review: the review, its repository, the LLM endpoint it runs on (the
  * repository's, else the first enabled one), active learned rules for the repository, and optionally one part.
@@ -460,25 +484,6 @@ export const pipelineContext = internalQuery({
     if (!review) return null;
     const repo = ctx.db.get(review.repoId);
     if (!repo) return null;
-    const endpoint = pipelineEndpoint(ctx, repo);
-    const settings = ctx.db.query("orgSettings").first();
-    const modelRoles = settings?.modelRoles ?? [];
-    // The org layer of the review profile (models and reasoning come from `modelRoles`).
-    const orgProfile = { reviewDefaults: settings?.reviewDefaults ?? null, repoFileOverrides: settings?.repoFileOverrides ?? null };
-    // Every endpoint, for fallback chains (a disabled link is skipped, not the end of the chain).
-    const allEndpoints = ctx.db.query("llmEndpoints").collect();
-    const enabledEndpoints = allEndpoints.filter((e) => e.enabled);
-    const learnedRules = [
-      ...ctx.db
-        .query("learnedRules")
-        .withIndex("by_repo_active", (q) => q.eq("repoId", repo._id).eq("active", true))
-        .collect(),
-      ...ctx.db
-        .query("learnedRules")
-        .withIndex("by_active", (q) => q.eq("active", true))
-        .collect()
-        .filter((r) => r.repoId === undefined),
-    ];
     const part =
       partIndex === undefined
         ? null
@@ -487,7 +492,7 @@ export const pipelineContext = internalQuery({
             .withIndex("by_review", (q) => q.eq("reviewId", reviewId).eq("partIndex", partIndex))
             .first() ?? null);
     const priorBaseSha = review.priorReviewId ? ctx.db.get(review.priorReviewId)?.baseSha : undefined;
-    return { review, ...(priorBaseSha ? { priorBaseSha } : {}), repo, endpoint, enabledEndpoints, allEndpoints, modelRoles, orgProfile, learnedRules, part };
+    return { review, ...(priorBaseSha ? { priorBaseSha } : {}), ...repoContext(ctx, repo), part };
   },
 });
 

@@ -1,11 +1,13 @@
 import { correctionLink } from "../src/quality/corrections.ts";
 import { httpRouter } from "@freecorps/ember-server";
+import { checkLocalDiff, LOCAL_DIFF_MAX_BYTES } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import type { AutofixRequestResult } from "./autofix";
 import type { ChatHandleResult } from "./chat";
 import type { ThreadSyncResult } from "./findings";
+import { localDiffKey, localResultKey, sha256Hex } from "./localReviews";
 import type { WebhookEnqueueSkipReason } from "./reviews";
 import type { RecordPreviewResult } from "./visual";
 import { getGitHubAppAuth, GitHubAuthError } from "../src/github/auth.ts";
@@ -15,6 +17,7 @@ import { badgeFor, renderBadge, type BadgeState } from "../src/badges/svg.ts";
 import type { SnapshotCache } from "../src/context/snapshotCache.ts";
 import { verifyGitHubSignature } from "../src/github/signature.ts";
 import { handleMcpBody, MCP_PROTOCOL_VERSION, type McpToolHost } from "../src/mcp/server.ts";
+import { orgKeyOfShard } from "../src/review/trace.ts";
 
 const http = httpRouter();
 
@@ -879,6 +882,140 @@ http.route({
   path: "/mcp",
   method: "GET",
   handler: httpAction(async () => new Response(null, { status: 405, headers: { allow: "POST" } })),
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Local reviews (localReviews.ts): POST /local-reviews/<owner>/<repo>, then GET or DELETE …/<id>
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The diff with its line breaks and quotes escaped, and the base commit around it. */
+const LOCAL_MAX_BODY_BYTES = LOCAL_DIFF_MAX_BYTES * 2 + 1024;
+const PRIVATE_JSON = { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store" };
+
+const localJson = (body: unknown, status: number, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { ...PRIVATE_JSON, ...headers } });
+
+/**
+ * The repository and token of a request, checked before its body is read. The scheme is `Token`: Ember verifies a
+ * `Bearer` value as a session of its own. An unknown repository, a bad token and somebody else's all get the same 401.
+ */
+async function localAccess(ctx: ActionCtx, request: Request) {
+  const [owner, name, id, ...rest] = new URL(request.url).pathname.slice("/local-reviews/".length).replace(/\/+$/, "").split("/").map(decodeSegment);
+  const token = /^Token (prl_[A-Za-z0-9_-]{43})$/.exec(request.headers.get("authorization") ?? "")?.[1];
+  const refused = () => localJson({ error: "unauthorized", message: "The token is missing, expired or revoked, or has no access to this repository." }, 401, { "www-authenticate": 'Token realm="prunae-local-reviews"' });
+  if (!owner || !name || rest.length > 0) return localJson({ error: "not_found" }, 404);
+  if (!token) return refused();
+  // Read from the directory first: a caller cannot make shards by naming organizations.
+  const fullName = `${owner}/${name}`;
+  const route = await ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepoRoute, { fullName });
+  if (!route) return refused();
+  const shard = orgShard(route.orgShardKey);
+  const access = await ctx.onShard(shard).runMutation(internal.localReviews.access, { hash: await sha256Hex(token), fullName });
+  if (!access) return refused();
+  return { ...access, id, shard };
+}
+
+/** The body as text, or `null` past `limit` bytes, whatever the request declares. */
+async function readLimited(request: Request, limit: number): Promise<string | null> {
+  if (Number(request.headers.get("content-length") ?? "0") > limit) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+http.route({
+  pathPrefix: "/local-reviews/",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const access = await localAccess(ctx, request);
+    if (access instanceof Response) return access;
+    if (access.id) return localJson({ error: "not_found" }, 404);
+    if (!access.enabled) return localJson({ error: "disabled", message: "Local reviews are off for this repository. An owner can turn them on in its review profile." }, 403);
+    const tooLarge = (message: string) => localJson({ error: "too_large", message }, 413);
+    const text = await readLimited(request, LOCAL_MAX_BODY_BYTES);
+    if (text === null) return tooLarge("The request is too large. Review fewer files at a time.");
+    let body: Record<string, unknown> | null = null;
+    try {
+      body = obj(JSON.parse(text));
+    } catch {
+      // Answered below.
+    }
+    const baseSha = body?.baseSha;
+    const diff = body?.diff;
+    if (typeof baseSha !== "string" || !/^[0-9a-f]{40}$/.test(baseSha) || typeof diff !== "string") {
+      return localJson({ error: "bad_request", message: "Send { baseSha, diff }: a full commit SHA and a unified diff." }, 400);
+    }
+    const checked = checkLocalDiff(diff);
+    if (!checked.ok) {
+      if (checked.code === "too_large") return tooLarge(checked.message);
+      return localJson({ error: checked.code, message: checked.message, ...(checked.secrets ? { secrets: checked.secrets } : {}) }, 422);
+    }
+    const bucket = ctx.env.EMBER_FILES as Bucket | undefined;
+    const org = ctx.onShard(access.shard);
+    const unavailable = () => localJson({ error: "storage_unavailable", message: "The diff could not be stored. Try again later." }, 503);
+    if (!bucket || typeof bucket.put !== "function") return unavailable();
+    const created = await org.runMutation(internal.localReviews.create, { caller: access.caller, baseSha, diffHash: await sha256Hex(diff) });
+    if (!created.ok) {
+      if (created.code === "no_model") return localJson({ error: created.code, message: "No model is set up for this repository." }, 409);
+      return localJson({ error: created.code, message: "Too many local reviews. Try again later." }, 429, { "retry-after": String(created.retryAfterSeconds) });
+    }
+    const { id, expiresAt } = created;
+    // Also when this request repeats one that may never have finished storing the diff.
+    if (created.receiving) {
+      let stored = true;
+      try {
+        await bucket.put(localDiffKey(orgKeyOfShard(access.shard), id), diff, { httpMetadata: { contentType: "text/x-diff; charset=utf-8" } });
+      } catch {
+        stored = false;
+      }
+      const queued = await org.runMutation(internal.localReviews.submit, { id, stored });
+      if (!stored) return unavailable();
+      // Turned off, or its token revoked, while the diff was on its way.
+      if (!queued) return localJson({ error: "canceled", message: "The review was canceled." }, 409);
+    }
+    return localJson({ id, status: "queued", expiresAt }, 202);
+  }),
+});
+
+http.route({
+  pathPrefix: "/local-reviews/",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const access = await localAccess(ctx, request);
+    if (access instanceof Response) return access;
+    const found = access.id ? await ctx.onShard(access.shard).runQuery(internal.localReviews.status, { caller: access.caller, id: access.id }) : null;
+    if (!found) return localJson({ error: "not_found" }, 404);
+    const { expired, ...review } = found;
+    if (expired) return localJson({ error: "expired", message: "The result was deleted 24 hours after the review was requested." }, 410);
+    if (review.status !== "completed") return localJson(review, 200);
+    const bucket = ctx.env.EMBER_FILES as Bucket | undefined;
+    const object = await bucket?.get(localResultKey(orgKeyOfShard(access.shard), review.id));
+    if (!object) return localJson({ error: "storage_unavailable", message: "The result could not be read." }, 503);
+    return localJson({ ...review, result: JSON.parse(await object.text()) }, 200);
+  }),
+});
+
+http.route({
+  pathPrefix: "/local-reviews/",
+  method: "DELETE",
+  handler: httpAction(async (ctx, request) => {
+    const access = await localAccess(ctx, request);
+    if (access instanceof Response) return access;
+    const canceled = access.id ? await ctx.onShard(access.shard).runMutation(internal.localReviews.cancel, { caller: access.caller, id: access.id }) : null;
+    return canceled ? localJson(canceled, 200) : localJson({ error: "not_found" }, 404);
+  }),
 });
 
 http.route({

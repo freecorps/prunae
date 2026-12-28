@@ -1,4 +1,4 @@
-import { classifyDiffFile, matchGlob, isSecretScanExempt, parseUnifiedDiff, scanDiffForSecrets } from "@freecorps/prunae-core";
+import { classifyDiffFile, isCredentialPath, matchGlob, isSecretScanExempt, parseUnifiedDiff, scanDiffForSecrets } from "@freecorps/prunae-core";
 import type { CompleteFn } from "../checks/runner.ts";
 import { isCommentLine } from "./commentLine.ts";
 import { isAddedLine, parseFixVerdict } from "./critique.ts";
@@ -23,7 +23,6 @@ const tool = {
 };
 
 const docs = /(?:^|\/)(?:docs?|documentation)\/|\.(?:mdx?|rst|txt|adoc)$/i;
-const sensitive = /(?:^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_rsa|credentials(?:\..*)?)$|\.(?:pem|key|p12|pfx)$/i;
 
 /** Longest diff read whole. */
 export const INTENT_DIFF_LIMIT = 80_000;
@@ -33,7 +32,7 @@ export function intentDiff(diff: string, exclude: readonly string[], limit = INT
   return diff.split(/(?=^diff --git )/m).filter(chunk => {
     const [file] = parseUnifiedDiff(chunk);
     if (!file?.newPath || classifyDiffFile(file, { exclude: [...exclude] })) return false;
-    if ([file.oldPath, file.newPath].some(path => sensitive.test(path) || docs.test(path) || exclude.some(pattern => matchGlob(pattern, path)))) return false;
+    if ([file.oldPath, file.newPath].some(path => isCredentialPath(path) || docs.test(path) || exclude.some(pattern => matchGlob(pattern, path)))) return false;
     return !scanDiffForSecrets([file], { includeTestFiles: true }).length;
   }).join("");
 }

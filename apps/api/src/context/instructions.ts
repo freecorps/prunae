@@ -66,7 +66,7 @@ export interface LoadInstructionsOptions {
 
 /** Loads the instruction files that apply to `changedPaths` at `sha`, root first. */
 export async function loadInstructionFiles(
-  cache: SnapshotCache,
+  cache: Pick<SnapshotCache, "getFiles">,
   sha: string,
   changedPaths: Iterable<string>,
   options: LoadInstructionsOptions = {},
@@ -123,7 +123,7 @@ export function selectLearnedRules(
 
 /** Instruction files plus matching learned rules for a set of changed paths. */
 export async function resolveInstructions(
-  cache: SnapshotCache,
+  cache: Pick<SnapshotCache, "getFiles">,
   sha: string,
   paths: readonly string[],
   rules: readonly LearnedRuleInput[] = [],

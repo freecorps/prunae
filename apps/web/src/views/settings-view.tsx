@@ -11,6 +11,7 @@ import { GITHUB_APP_INSTALL_URL, VIEWS } from "@/lib/views";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/common/page-header";
 import { OrgReviewDefaults } from "@/components/profile/review-profile-forms";
+import { LocalReviewTokens } from "@/components/settings/local-review-tokens";
 
 /* -------------------------------------------------------------------------------------------------------------------
  * Workspace preferences kept per org in this browser (review behaviour lives in the org's review defaults)
@@ -151,6 +152,13 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
             aside={<span className="font-mono text-[11px] text-muted-foreground">quiet · balanced · thorough</span>}
           >
             <OrgReviewDefaults />
+          </Card>
+
+          <Card
+            title="Local review tokens"
+            description="To review changes before you push them. Local reviews must be on in the review profile. A token can only start local reviews and read yours, and expires in 90 days."
+          >
+            <LocalReviewTokens />
           </Card>
 
           <Card

@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+import { applyFileDiff, checkLocalDiff, isSafeRepoPath, LOCAL_DIFF_MAX_BYTES, parseUnifiedDiff } from "../src/index.ts";
+
+const diffOf = (path: string, hunk: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${hunk}`;
+const SMALL = diffOf("src/a.ts", "@@ -1,2 +1,2 @@\n one\n-two\n+2\n");
+// Assembled at runtime so no secret-looking literal is committed.
+const TOKEN = ["gh", "p_", "R8vKq2LmZ9xT4bWn7YcH3jDf6GpS1aEu5NkV"].join("");
+const code = (diff: string) => {
+  const result = checkLocalDiff(diff);
+  return result.ok ? "ok" : result.code;
+};
+
+describe("checkLocalDiff", () => {
+  it("accepts a git diff, spaces in paths included", () => {
+    expect(code(SMALL)).toBe("ok");
+    const spaced = "diff --git a/my dir/a b.ts b/my dir/a b.ts\n--- a/my dir/a b.ts\t\n+++ b/my dir/a b.ts\t\n@@ -1 +1 @@\n-a\n+b\n";
+    const result = checkLocalDiff(spaced);
+    expect(result.ok && result.files[0]!.newPath).toBe("my dir/a b.ts");
+  });
+
+  it("refuses empty, foreign, oversized and cut-short input", () => {
+    expect(code(" \n")).toBe("empty_diff");
+    expect(code("hello")).toBe("invalid_diff");
+    expect(code(diffOf("a.ts", `@@ -0,0 +1 @@\n+${"x".repeat(LOCAL_DIFF_MAX_BYTES)}\n`))).toBe("too_large");
+    expect(code(SMALL.replace("+2\n", ""))).toBe("invalid_diff");
+    expect(code(SMALL + SMALL)).toBe("invalid_diff");
+    expect(code(diffOf("bun.lock", "@@ -1 +1 @@\n-a\n+b\n"))).toBe("nothing_to_review");
+  });
+
+  it("refuses paths that leave the repository", () => {
+    expect(code(diffOf("../outside.ts", "@@ -1 +1 @@\n-a\n+b\n"))).toBe("invalid_path");
+    for (const path of ["/etc/passwd", "C:/x", "a/../b", "a\\b", ".git/config", "a//b", ""]) expect(isSafeRepoPath(path), path).toBe(false);
+    expect(isSafeRepoPath("a dir/.github/x.yml")).toBe(true);
+  });
+
+  it("finds credentials on added, removed and context lines, in hunk headers and in tests, without echoing them", () => {
+    const line = `const t = "${TOKEN}";`;
+    for (const diff of [
+      diffOf("src/a.ts", `@@ -1 +1 @@\n-a\n+${line}\n`),
+      diffOf("src/a.ts", `@@ -1 +1 @@\n-${line}\n+b\n`),
+      diffOf("src/a.ts", `@@ -1,2 +1,2 @@\n ${line}\n-a\n+b\n`),
+      diffOf("src/a.ts", `@@ -9 +9 @@ ${line}\n-a\n+b\n`),
+      diffOf("test/a.test.ts", `@@ -1 +1 @@\n-a\n+${line}\n`),
+      diffOf("src/min.ts", `@@ -1 +1 @@\n-a\n+${"y".repeat(5_000)} ${line}\n`),
+    ]) {
+      const result = checkLocalDiff(diff);
+      expect(result).toMatchObject({ ok: false, code: "secrets_detected", secrets: [{ what: "GitHub token" }] });
+      expect(JSON.stringify(result)).not.toContain(TOKEN.slice(4));
+    }
+  });
+
+  it("refuses credential files by name, but not their templates", () => {
+    expect(checkLocalDiff(diffOf(".env", "@@ -1 +1 @@\n-A=1\n+A=2\n"))).toMatchObject({ code: "secrets_detected", secrets: [{ path: ".env", what: "credential file" }] });
+    const renamed = "diff --git a/.env b/notes.txt\nsimilarity index 50%\nrename from .env\nrename to notes.txt\n--- a/.env\n+++ b/notes.txt\n@@ -1 +1 @@\n-A=1\n+A=2\n";
+    expect(checkLocalDiff(renamed)).toMatchObject({ code: "secrets_detected", secrets: [{ path: ".env", what: "credential file" }] });
+    expect(code(diffOf(".env.example", "@@ -1 +1 @@\n-A=1\n+A=2\n"))).toBe("ok");
+  });
+});
+
+describe("applyFileDiff", () => {
+  const apply = (base: string | null, diff: string) => applyFileDiff(base, parseUnifiedDiff(diff)[0]!);
+
+  it("rebuilds the changed file across several hunks and CRLF", () => {
+    const base = Array.from({ length: 12 }, (_, i) => `l${i + 1}`).join("\n") + "\n";
+    const diff = diffOf("a.ts", "@@ -1,2 +1,3 @@\n l1\n+new\n l2\n@@ -10,2 +11,1 @@\n l10\n-l11\n");
+    const expected = base.replace("l1\n", "l1\nnew\n").replace("l11\n", "");
+    expect(apply(base, diff)).toBe(expected);
+    expect(apply(base.replace(/\n/g, "\r\n"), diff)).toBe(expected);
+  });
+
+  it("inserts with no context, adds and empties files", () => {
+    expect(apply("a\nb\n", diffOf("a.ts", "@@ -1,0 +2 @@\n+x\n"))).toBe("a\nx\nb\n");
+    expect(apply(null, "diff --git a/n.ts b/n.ts\nnew file mode 100644\n--- /dev/null\n+++ b/n.ts\n@@ -0,0 +1,2 @@\n+a\n+b\n")).toBe("a\nb\n");
+    expect(apply("a\n", diffOf("a.ts", "@@ -1 +0,0 @@\n-a\n"))).toBe("");
+    expect(apply("same\n", "diff --git a/a.ts b/b.ts\nsimilarity index 100%\nrename from a.ts\nrename to b.ts\n")).toBe("same\n");
+  });
+
+  it("gives nothing when the base is another revision", () => {
+    expect(apply("one\nother\n", SMALL)).toBeNull();
+    expect(apply("one\n", diffOf("a.ts", "@@ -40 +40 @@\n-a\n+b\n"))).toBeNull();
+    expect(apply(null, SMALL)).toBeNull();
+  });
+});
