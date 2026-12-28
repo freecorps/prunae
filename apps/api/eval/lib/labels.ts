@@ -9,7 +9,7 @@ const positiveInt = (v: unknown): v is number => typeof v === "number" && Number
 /** Longest paraphrase we keep: a label is a one-line description, never a copied review comment. */
 export const MAX_DESCRIPTION_CHARS = 160;
 
-function labelErrors(label: unknown, where: string): string[] {
+function labelErrors(label: unknown, where: string, planted = false): string[] {
   if (!isObject(label)) return [`${where}: not an object`];
   const errors: string[] = [];
   const l = label as Partial<LabelInput>;
@@ -22,7 +22,7 @@ function labelErrors(label: unknown, where: string): string[] {
   if (!(LABEL_CATEGORIES as readonly unknown[]).includes(l.category)) errors.push(`${where}: unknown category ${String(l.category)}`);
   if (l.kind === "mustNotPost" && !(REJECTION_REASONS as readonly unknown[]).includes(l.reason)) errors.push(`${where}: mustNotPost needs a rejection reason`);
   if (l.kind === "mustFind" && l.reason !== undefined) errors.push(`${where}: only mustNotPost labels carry a reason`);
-  if (!Array.isArray(l.sources) || l.sources.length === 0) errors.push(`${where}: sources must list at least one bot comment`);
+  if (!Array.isArray(l.sources) || (l.sources.length === 0 && !planted)) errors.push(`${where}: sources must list at least one bot comment`);
   else for (const s of l.sources) {
     if (!isObject(s) || typeof s.bot !== "string" || !positiveInt(s.commentId)) errors.push(`${where}: bad source`);
   }
@@ -92,7 +92,7 @@ export function validateFixture(raw: unknown): string[] {
   if (!Array.isArray(fx.labels) || fx.labels.length === 0) return [...errors, "labels must be a non-empty array"];
   const ids = new Set<string>();
   fx.labels.forEach((label: EvalLabel, i) => {
-    errors.push(...labelErrors(label, `labels[${i}]`));
+    errors.push(...labelErrors(label, `labels[${i}]`, fx.source?.planted));
     if (typeof label.id !== "string" || ids.has(label.id)) errors.push(`labels[${i}]: missing or duplicate id`);
     ids.add(label.id);
     if (typeof label.inDiff !== "boolean") errors.push(`labels[${i}]: inDiff must be a boolean`);

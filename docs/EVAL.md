@@ -14,6 +14,7 @@ apps/api/eval/
   cli.ts                      bun run eval <build|stats|run|score|compare|list>
   labels/<repo>.json          curated labels: reviewed commit + paraphrased mustFind / mustNotPost issues
   fixtures/<repo>-<pr>.json.gz  frozen fixtures built from the labels (committed)
+  planted/                    defects planted on purpose, same format, never in the default dataset (committed)
   results/<runId>/            one run: run.json, labels.json, outputs/, score.json, report.md   (gitignored)
   .cache/                     LLM responses, judge verdicts and GitHub responses by request hash (gitignored)
 ```
@@ -75,6 +76,23 @@ rebuild is offline and byte-identical (gzip with a zero mtime). For each labelle
    dropped).
 
 To add a PR, append it to `labels/<repo>.json` (`validateLabelFile` explains any mistake) and run `build`.
+
+### Planted defects
+
+`eval/planted/` holds defects someone put into the code on purpose, after a review of them came back clean. They have no
+pull request and no bot comment (`source.planted`), so they stay out of the dataset and of every number above. Run them
+alone, with repeats, when a model or a prompt changes:
+
+```sh
+bun run eval run --fixtures apps/api/eval/planted --repeat 5 --label planted
+```
+
+| id | defect | production, 2026-12-28 |
+| --- | --- | --- |
+| `planted#1` | `exitCodeOf` (`packages/cli/src/cli.ts`) compares severities with `>=` instead of `<=`. `SEVERITIES` starts at `critical`, so a critical finding exits 0 | found in 1 of 5 local reviews; the 4 misses never reached the verifier |
+
+Naming the order and the rule in a comment next to the line did not help (0 of 6), while a plainly inverted `typeof` check was
+found every time (3 of 3): the reviewing turns, which run without thinking on DeepSeek, miss the index arithmetic.
 
 ## Running
 

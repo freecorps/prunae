@@ -4,6 +4,7 @@
  * ```text
  * eval/labels/<repo>.json         hand-curated labels: reviewed commit + paraphrased mustFind / mustNotPost issues
  * eval/fixtures/<repo>-<pr>.json.gz  built by `eval build`: a Quality Lab fixture bundle + the labels, frozen
+ * eval/planted/                   defects planted on purpose, same fixture format; never in the default dataset
  * eval/results/<runId>/           one run (gitignored): per-fixture outputs, score.json, report.md
  * eval/.cache/                    LLM responses and judge verdicts keyed by request hash (gitignored)
  * ```
@@ -84,6 +85,8 @@ export interface EvalFixture {
     baseStrategy: BaseStrategy;
     /** Diff sections dropped before archiving (lockfiles, generated and vendored files). */
     droppedDiffFiles: number;
+    /** The defect was put there on purpose, on top of `baseSha`: no pull request or bot comment backs its labels. */
+    planted?: true;
   };
 }
 
