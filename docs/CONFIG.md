@@ -325,3 +325,39 @@ suspicion needs a human look. No findings in a partial review does not mean the 
 The diff and the result are private to the member who sent them and are deleted from R2 24 hours after the request.
 Canceling, revoking or failing deletes them at once. The rest of the row (who, when, status, counts and cost) stays,
 with no path or code. The diff is sent to the configured model endpoint, like that of a pull request.
+
+### The `prunae review` command
+
+Requires Node 24 and Git. Build it with `bun run build:cli`, then run `node packages/cli/dist/prunae.mjs` (one file with no
+dependencies: copy it anywhere, or run `npm link` in `packages/cli` to get `prunae`). Put the token in `PRUNAE_TOKEN`;
+there is no option for it, so it stays out of the shell history of each run.
+
+```sh
+prunae review --dry-run         # what would be sent; makes no request
+prunae review                   # tracked changes since the last commit
+prunae review --staged          # only the index
+prunae review --base main       # everything since your branch left main, commits included (with --staged, minus what is not staged)
+```
+
+It prints the destination, base commit, files and volume before sending, and asks for confirmation the first time for each
+server and repository. Without a terminal it needs `--yes`. Binaries, files `.gitignore` names (even when tracked) and
+`--exclude` matches are left out, and untracked files are never sent. A possible secret blocks the whole request; there is
+no option to send it anyway. Lock and generated files are sent, but the repository's filters keep them from the model.
+The review compares with the base commit on GitHub: when the last commit is not pushed, use `--base <pushed branch>`.
+
+In a pre-commit hook, name a pushed base and stop the commit only on exit code `1`:
+
+```sh
+#!/bin/sh
+prunae review --staged --base origin/main --yes
+[ $? -ne 1 ]
+```
+
+Without `--base`, every commit after the first unpushed one gets an incomplete review. Exit code `2` also covers changes
+with nothing to review (only lock files, binaries or renames) and an unreachable server, so stopping on it would block
+ordinary commits. This hook therefore lets a commit through when its review is incomplete or refused, for example over a
+possible secret; read what it prints.
+
+Exit codes: `0` clean or no changes, `1` a finding at or above `--fail-on` (default `medium`), `2` an error, a canceled
+review, or an incomplete one, whatever it found. `--json` prints one object with `status`, `exitCode` and `result` or
+`error`. Ctrl+C cancels the review on the server. The command collects no telemetry.

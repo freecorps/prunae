@@ -81,6 +81,16 @@
         "vite-plus": "1.11.1",
       },
     },
+    "packages/cli": {
+      "name": "@freecorps/prunae-cli",
+      "version": "0.1.0",
+      "bin": {
+        "prunae": "./dist/prunae.mjs",
+      },
+      "devDependencies": {
+        "@freecorps/prunae-core": "workspace:*",
+      },
+    },
     "packages/core": {
       "name": "@freecorps/prunae-core",
       "version": "0.0.0",
@@ -239,6 +249,8 @@
     "@freecorps/ember-workpool": ["@freecorps/ember-workpool@0.12.3", "", { "dependencies": { "@freecorps/ember-server": "0.12.3", "@freecorps/ember-values": "0.12.3" } }, "sha512-GtKJZkQG7kR+S+7i9vjLCbP/Lxle1PjQPwL/hrYAZdR125iwcznblQqvlbzT0uB9FqlbkKYBKxhidwd6kN8Jrw=="],
 
     "@freecorps/prunae-api": ["@freecorps/prunae-api@workspace:apps/api"],
+
+    "@freecorps/prunae-cli": ["@freecorps/prunae-cli@workspace:packages/cli"],
 
     "@freecorps/prunae-core": ["@freecorps/prunae-core@workspace:packages/core"],
 
