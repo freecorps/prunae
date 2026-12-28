@@ -92,7 +92,7 @@ export function validateFixture(raw: unknown): string[] {
   if (!Array.isArray(fx.labels) || fx.labels.length === 0) return [...errors, "labels must be a non-empty array"];
   const ids = new Set<string>();
   fx.labels.forEach((label: EvalLabel, i) => {
-    errors.push(...labelErrors(label, `labels[${i}]`, fx.source?.planted));
+    errors.push(...labelErrors(label, `labels[${i}]`, fx.source?.planted === true));
     if (typeof label.id !== "string" || ids.has(label.id)) errors.push(`labels[${i}]: missing or duplicate id`);
     ids.add(label.id);
     if (typeof label.inDiff !== "boolean") errors.push(`labels[${i}]: inDiff must be a boolean`);

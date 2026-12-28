@@ -136,7 +136,9 @@ describe("planted defects", () => {
       expect(fx.labels.every((l) => l.inDiff), fx.id).toBe(true);
       // Only a planted fixture may have labels without a source comment.
       const { planted: _planted, ...source } = fx.source;
-      expect(validateFixture({ ...fx, source }).join("\n")).toMatch(/sources must list/);
+      for (const flag of [{}, { planted: false }, { planted: "false" }, { planted: 1 }]) {
+        expect(validateFixture({ ...fx, source: { ...source, ...flag } }).join("\n"), JSON.stringify(flag)).toMatch(/sources must list/);
+      }
     }
     expect(loadFixtures().some((f) => f.source.planted)).toBe(false);
   });
