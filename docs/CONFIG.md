@@ -332,7 +332,7 @@ there is no option for it, so it stays out of the shell history of each run.
 ```sh
 prunae review --dry-run         # what would be sent; makes no request
 prunae review                   # tracked changes since the last commit
-prunae review --staged          # only the index, for example in a pre-commit hook (add --yes)
+prunae review --staged          # only the index
 prunae review --base main       # everything since your branch left main, commits included (with --staged, minus what is not staged)
 ```
 
@@ -341,6 +341,19 @@ server and repository. Without a terminal it needs `--yes`. Binaries, files `.gi
 `--exclude` matches are left out, and untracked files are never sent. A possible secret blocks the whole request; there is
 no option to send it anyway. Lock and generated files are sent, but the repository's filters keep them from the model.
 The review compares with the base commit on GitHub: when the last commit is not pushed, use `--base <pushed branch>`.
+
+In a pre-commit hook, name a pushed base and stop the commit only on exit code `1`:
+
+```sh
+#!/bin/sh
+prunae review --staged --base origin/main --yes
+[ $? -ne 1 ]
+```
+
+Without `--base`, every commit after the first unpushed one gets an incomplete review. Exit code `2` also covers changes
+with nothing to review (only lock files, binaries or renames) and an unreachable server, so stopping on it would block
+ordinary commits. This hook therefore lets a commit through when its review is incomplete or refused, for example over a
+possible secret; read what it prints.
 
 Exit codes: `0` clean or no changes, `1` a finding at or above `--fail-on` (default `medium`), `2` an error, a canceled
 review, or an incomplete one, whatever it found. `--json` prints one object with `status`, `exitCode` and `result` or
