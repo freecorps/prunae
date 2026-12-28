@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { COST_SETTING_KEYS } from "@freecorps/prunae-core";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { PREVIEW_SESSION } from "../src/lib/session.ts";
 import {
   allowanceGauges,
@@ -14,6 +14,7 @@ import {
 } from "../src/lib/use-costs-data.ts";
 import { deriveRuleStatus, validatePathGlob } from "../src/lib/use-rules-data.ts";
 import { EndpointsTable } from "../src/components/costs/endpoints-table.tsx";
+import { TokenManager } from "../src/components/settings/local-review-tokens.tsx";
 import { renderApp, useCleanPage } from "./helpers.tsx";
 
 function openView(view: "costs" | "rules" | "settings") {
@@ -518,6 +519,34 @@ describe("workspace settings", () => {
     expect(localStorage.getItem("prunae-workspace-settings:org_freecorps")).toBeNull();
   });
 
+  it("creates a local review token, shows it once and revokes it", async () => {
+    openView("settings");
+    const card = await screen.findByRole("region", { name: "Local review tokens" });
+    fireEvent.change(within(card).getByRole("textbox", { name: "Token name" }), { target: { value: "laptop" } });
+    fireEvent.click(within(card).getByRole("button", { name: "Create token" }));
+    const shown = await within(card).findByRole("status");
+    const token = /prl_[A-Za-z0-9_-]{43}/.exec(shown.textContent ?? "")?.[0];
+    expect(token).toBeTruthy();
+    fireEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(card.textContent).not.toContain(token);
+    expect(card.textContent).toContain(`…${token!.slice(-4)}`);
+    fireEvent.click(within(card).getByRole("button", { name: "Revoke laptop" }));
+    expect(await within(card).findByText("You have no tokens.")).toBeTruthy();
+  });
+
+  it("shows no token the API refused", async () => {
+    const onCreate = vi.fn(() => Promise.reject(new Error("Revoke a token first")));
+    render(<TokenManager tokens={[]} error={null} onCreate={onCreate} onRevoke={async () => undefined} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Token name" }), { target: { value: "laptop" } });
+    const button = screen.getByRole("button", { name: "Create token" }) as HTMLButtonElement;
+    fireEvent.click(button);
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    await waitFor(() => expect(button.disabled).toBe(false));
+    // Only the hash was sent, and nothing to copy is shown.
+    expect(JSON.stringify(onCreate.mock.calls)).not.toContain("prl_");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("edits the org review defaults from the settings descriptor, with inherited values and sources", async () => {
     openView("settings");
     const card = await screen.findByRole("region", { name: "Review defaults" });
@@ -528,7 +557,7 @@ describe("workspace settings", () => {
     expect(within(card).queryByRole("button", { name: "Override Review model" })).toBeNull();
     expect(within(card).getByRole("button", { name: "Reset Review model to inherited" })).toBeTruthy();
     // Cost keys are dashboard-only under the default guard.
-    expect(within(card).getAllByText("Dashboard only")).toHaveLength(COST_SETTING_KEYS.length + 3);
+    expect(within(card).getAllByText("Dashboard only")).toHaveLength(COST_SETTING_KEYS.length + 4);
 
     const save = within(card).getByRole("button", { name: "Save" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
@@ -552,7 +581,7 @@ describe("workspace settings", () => {
         name: "Everything",
       }),
     );
-    await waitFor(() => expect(within(card).queryAllByText("Dashboard only")).toHaveLength(3));
+    await waitFor(() => expect(within(card).queryAllByText("Dashboard only")).toHaveLength(4));
     fireEvent.click(save);
     expect(await screen.findByText("Review defaults saved")).toBeTruthy();
     // The saved layer is the new baseline.
