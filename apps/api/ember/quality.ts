@@ -66,6 +66,7 @@ import {
   type BacktestFixtureBundle,
 } from "../src/quality/backtest.ts";
 import { vBacktestConfig } from "../src/quality/config.ts";
+import { isSameCorrection } from "../src/quality/corrections.ts";
 import { stagedArmRunner } from "../src/quality/staged.ts";
 import {
   BUGFIX_SOURCE,
@@ -447,10 +448,12 @@ export const schedulePeerRecall = internalMutation({
   },
 });
 
+const MAX_MORE_CORRECTIONS = 20;
+
 /** A correction is a lead for a person. Never count it as a miss or train a rule automatically. */
 export const recordCorrections = internalMutation({
   args: { githubRepoId: v.number(), links: v.array(v.object({
-    original: v.string(), sha: v.string(), kind: v.union(v.literal("revert"), v.literal("fix")),
+    original: v.string(), sha: v.string(), kind: v.union(v.literal("revert"), v.literal("fix")), push: v.optional(v.string()),
   })) },
   handler: (ctx, { githubRepoId, links }) => {
     const repo = ctx.db.query("repositories").withIndex("by_github_repo_id", q => q.eq("githubRepoId", githubRepoId)).first();
@@ -458,8 +461,12 @@ export const recordCorrections = internalMutation({
     let recorded = 0;
     for (const { original, ...correction } of links.slice(0, 10)) {
       const review = ctx.db.query("reviews").withIndex("by_merge", q => q.eq("repoId", repo._id).eq("mergeCommitSha", original)).first();
-      if (!review || review.correction || !review.r2DiffKey) continue;
-      ctx.db.patch(review._id, { correction, correctionPending: true });
+      if (!review?.r2DiffKey) continue;
+      const more = review.moreCorrections ?? [];
+      if (!review.correction) ctx.db.patch(review._id, { correction, correctionPending: true });
+      else if (more.length < MAX_MORE_CORRECTIONS && ![review.correction, ...more].some(known => isSameCorrection(known, correction))) {
+        ctx.db.patch(review._id, { moreCorrections: [...more, correction] });
+      } else continue;
       recorded++;
     }
     return recorded;
@@ -474,11 +481,18 @@ export const listCorrections = query({
       mergeCommitSha: r.mergeCommitSha, correction: r.correction })),
 });
 
+/** Without `fixSha`, the first correction of the review. */
 export const dismissCorrection = mutation({
   shard: { org: fromAuth("org") },
-  args: { reviewId: v.id("reviews") },
-  handler: (ctx, { reviewId }) => {
-    if (ctx.db.get(reviewId)?.correctionPending) ctx.db.patch(reviewId, { correctionPending: false });
+  args: { reviewId: v.id("reviews"), fixSha: v.optional(v.string()) },
+  handler: (ctx, { reviewId, fixSha }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review) return null;
+    if (fixSha === undefined || fixSha === review.correction?.sha) {
+      if (review.correctionPending) ctx.db.patch(reviewId, { correctionPending: false });
+    } else if (review.moreCorrections?.some(c => c.sha === fixSha)) {
+      ctx.db.patch(reviewId, { moreCorrections: review.moreCorrections.map(c => (c.sha === fixSha ? { ...c, dismissed: true } : c)) });
+    }
     return null;
   },
 });

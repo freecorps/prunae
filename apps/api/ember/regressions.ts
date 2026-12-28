@@ -26,6 +26,9 @@ import { redactText } from "../src/review/trace.ts";
 const MAX_CHANGES = 100;
 const CONDITION_MIN = 10;
 const CONDITION_MAX = 500;
+const HISTORY_LIMIT = 100;
+/** Pages of 500 audit entries looked through for it. */
+const HISTORY_PAGES = 10;
 
 function invalid(message: string): never {
   throw new EmberError("ValidationError", message);
@@ -36,18 +39,22 @@ export function regressionsEnabled(db: DatabaseReader, repo: Doc<"repositories">
     ?? orgProfileLayer(db.query("orgSettings").first() ?? null).layer["regression.enabled"] ?? false);
 }
 
-function memoryOf(db: DatabaseReader, reviewId: Id<"reviews">) {
-  return db.query("regressionMemories").withIndex("by_review", q => q.eq("reviewId", reviewId)).first();
+/** The corrections of a review that can still become memories: one memory each. */
+function openCorrections(db: DatabaseReader, review: Doc<"reviews"> | null) {
+  const originalSha = review?.mergeCommitSha;
+  const repo = review?.correction && originalSha ? db.get(review.repoId) : null;
+  if (!review?.correction || !originalSha || !repo || !regressionsEnabled(db, repo)) return [];
+  const recorded = new Set(db.query("regressionMemories").withIndex("by_review", q => q.eq("reviewId", review._id)).collect().map(m => m.fixSha));
+  return [
+    // The first one settled without a fixture means someone dismissed it as unrelated.
+    ...(review.correctionPending || review.correctionFixture ? [{ ...review.correction, dismissible: review.correctionPending === true }] : []),
+    ...(review.moreCorrections ?? []).filter(c => !c.dismissed).map(c => ({ ...c, dismissible: true })),
+  ].filter(c => !recorded.has(c.sha)).map(correction => ({ repo, review, correction, originalSha }));
 }
 
-/** The correction of a review, while it can still become a memory. */
-function openCorrection(db: DatabaseReader, review: Doc<"reviews"> | null) {
-  if (!review?.correction || !review.mergeCommitSha) return null;
-  // Settled without a fixture means someone dismissed it as unrelated.
-  if (!review.correctionPending && !review.correctionFixture) return null;
-  const repo = db.get(review.repoId);
-  if (!repo || !regressionsEnabled(db, repo) || memoryOf(db, review._id)) return null;
-  return { repo, review, correction: review.correction, originalSha: review.mergeCommitSha };
+/** One of them; without `fixSha`, the review's first correction. */
+function openCorrection(db: DatabaseReader, review: Doc<"reviews"> | null, fixSha = review?.correction?.sha) {
+  return openCorrections(db, review).find(open => open.correction.sha === fixSha) ?? null;
 }
 
 /** Corrections waiting for a person, and every memory of the org, newest first. */
@@ -57,11 +64,10 @@ export const list = query({
   handler: ctx => {
     const reviews = [true, false].flatMap(pending =>
       ctx.db.query("reviews").withIndex("by_correction", q => q.eq("correctionPending", pending)).order("desc").take(100));
-    const corrections = reviews.flatMap(row => {
-      const open = openCorrection(ctx.db, row);
-      return open ? [{ reviewId: row._id, repoFullName: open.repo.fullName, prNumber: row.prNumber, prTitle: row.prTitle,
-        fixSha: open.correction.sha, fixKind: open.correction.kind, dismissible: row.correctionPending === true }] : [];
-    });
+    const corrections = reviews.flatMap(row => openCorrections(ctx.db, row).map(({ repo, correction }) => ({
+      reviewId: row._id, repoFullName: repo.fullName, prNumber: row.prNumber, prTitle: row.prTitle,
+      fixSha: correction.sha, fixKind: correction.kind, dismissible: correction.dismissible,
+    })));
     const memories = ctx.db.query("regressionMemories").order("desc").take(200).flatMap(memory => {
       const repo = ctx.db.get(memory.repoId);
       if (!repo) return [];
@@ -79,24 +85,33 @@ export const list = query({
 export const history = query({
   shard: { org: fromAuth("org") },
   args: { memoryId: v.optional(v.id("regressionMemories")) },
-  handler: (ctx, { memoryId }) =>
-    auditLog.list(ctx, { paginationOpts: { numItems: 500, cursor: null } }).page
-      .filter(entry => entry.op === "log" && entry.action?.startsWith("regression.") && (memoryId === undefined || entry.docId === memoryId))
-      .slice(0, 100)
-      .map(entry => ({ action: entry.action ?? "", memoryId: entry.docId, actor: entry.actor, at: entry.at, data: entry.data ?? null })),
+  handler: (ctx, { memoryId }) => {
+    // The log also holds everything else the organization does, so one page may have none of these.
+    const entries: { action: string; memoryId: string; actor: string | null; at: number; data: unknown }[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; pages < HISTORY_PAGES && entries.length < HISTORY_LIMIT; pages++) {
+      const page: Awaited<ReturnType<typeof auditLog.list>> = auditLog.list(ctx, { op: "log", ...(memoryId !== undefined ? { docId: memoryId } : {}), paginationOpts: { numItems: 500, cursor } });
+      for (const { action, docId, actor, at, data } of page.page) {
+        if (action?.startsWith("regression.")) entries.push({ action, memoryId: docId, actor, at, data: data ?? null });
+      }
+      if (page.isDone) break;
+      cursor = page.continueCursor;
+    }
+    return entries.slice(0, HISTORY_LIMIT);
+  },
 });
 
 export const source = internalQuery({
-  args: { reviewId: v.id("reviews") },
-  handler: (ctx, { reviewId }) => {
-    const open = openCorrection(ctx.db, ctx.db.get(reviewId));
+  args: { reviewId: v.id("reviews"), fixSha: v.optional(v.string()) },
+  handler: (ctx, { reviewId, fixSha }) => {
+    const open = openCorrection(ctx.db, ctx.db.get(reviewId), fixSha);
     return open ? { repo: open.repo, fixSha: open.correction.sha } : null;
   },
 });
 
 /** The correction as GitHub has it now. Credential files, documentation and files holding secrets are left out. */
-async function readCorrection(ctx: ActionCtx, reviewId: Id<"reviews">) {
-  const found = await ctx.runQuery(internal.regressions.source, { reviewId });
+async function readCorrection(ctx: ActionCtx, reviewId: Id<"reviews">, of: string | undefined) {
+  const found = await ctx.runQuery(internal.regressions.source, { reviewId, ...(of !== undefined ? { fixSha: of } : {}) });
   if (!found) invalid("This correction is not open for recording.");
   const { repo, fixSha } = found;
   const route = await ctx.onShard("global:main").runQuery(internal.installations.resolveRepository, { fullName: repo.fullName });
@@ -120,9 +135,9 @@ async function readCorrection(ctx: ActionCtx, reviewId: Id<"reviews">) {
 /** The blocks of code a correction changed, for a person to pick the one that fixed the bug. */
 export const inspect = action({
   shard: { org: fromAuth("org") },
-  args: { reviewId: v.id("reviews") },
-  handler: async (ctx, { reviewId }): Promise<{ changes: CorrectionChange[]; total: number; tests: string[] }> => {
-    const { changes, tests } = await readCorrection(ctx, reviewId);
+  args: { reviewId: v.id("reviews"), fixSha: v.optional(v.string()) },
+  handler: async (ctx, { reviewId, fixSha }): Promise<{ changes: CorrectionChange[]; total: number; tests: string[] }> => {
+    const { changes, tests } = await readCorrection(ctx, reviewId, fixSha);
     return { changes: changes.slice(0, MAX_CHANGES).map(c => ({ ...c, code: redactText(c.code) })), total: changes.length, tests: tests.slice(0, MAX_CHANGES) };
   },
 });
@@ -132,13 +147,13 @@ const vChange = v.union(v.literal("added"), v.literal("removed"));
 /** Records a memory. The caller names a block; its code always comes from GitHub. */
 export const record = action({
   shard: { org: fromAuth("org") },
-  args: { reviewId: v.id("reviews"), path: v.string(), change: vChange, line: v.number(), condition: v.string(), testPath: v.optional(v.string()) },
+  args: { reviewId: v.id("reviews"), fixSha: v.optional(v.string()), path: v.string(), change: vChange, line: v.number(), condition: v.string(), testPath: v.optional(v.string()) },
   handler: async (ctx, args): Promise<Id<"regressionMemories">> => {
     const condition = redactText(args.condition.trim());
     if (condition.length < CONDITION_MIN || condition.length > CONDITION_MAX) {
       invalid(`Describe when the bug shows up in ${CONDITION_MIN} to ${CONDITION_MAX} characters.`);
     }
-    const { repo, github, parent, fixSha, files, changes, tests } = await readCorrection(ctx, args.reviewId);
+    const { repo, github, parent, fixSha, files, changes, tests } = await readCorrection(ctx, args.reviewId, args.fixSha);
     const picked = changes.find(c => c.path === args.path && c.change === args.change && c.line === args.line);
     if (!picked) invalid("Pick a block of code the correction changed.");
     if (args.testPath !== undefined && !tests.includes(args.testPath)) invalid("Pick a test the correction changed.");
@@ -164,8 +179,8 @@ export const save = internalMutation({
   },
   handler: (ctx, args): Id<"regressionMemories"> | null => {
     // Someone else may have recorded, dismissed or switched it off while GitHub was read.
-    const open = openCorrection(ctx.db, ctx.db.get(args.reviewId));
-    if (!open || open.correction.sha !== args.fixSha) return null;
+    const open = openCorrection(ctx.db, ctx.db.get(args.reviewId), args.fixSha);
+    if (!open) return null;
     const id = ctx.db.insert("regressionMemories", {
       ...args, repoId: open.repo._id, prNumber: open.review.prNumber, originalSha: open.originalSha, fixKind: open.correction.kind,
       status: "active", createdAt: ctx.now, updatedAt: ctx.now,

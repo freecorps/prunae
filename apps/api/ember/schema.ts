@@ -68,6 +68,9 @@ const vFixVerdict = v.union(v.literal("fixed"), v.literal("still_open"), v.liter
 const vRuleStatus = v.union(v.literal("pending"), v.literal("active"), v.literal("disabled"), v.literal("rejected"));
 
 /** One arm's replay of one fixture, as its settle reports it (`error` when it failed). */
+/** The commit that corrected a merged pull request, and the head of the push that brought it. */
+const correctionFields = { sha: v.string(), kind: v.union(v.literal("revert"), v.literal("fix")), push: v.optional(v.string()) };
+
 const vBacktestArmResult = v.object({
   found: v.number(),
   matched: v.number(),
@@ -280,8 +283,10 @@ export default defineSchema({
       githubCheckRunId: v.optional(v.number()),
       r2DiffKey: v.optional(v.string()),
       mergeCommitSha: v.optional(v.string()),
-      correction: v.optional(v.object({ sha: v.string(), kind: v.union(v.literal("revert"), v.literal("fix")) })),
+      correction: v.optional(v.object(correctionFields)),
       correctionPending: v.optional(v.boolean()),
+      /** Later corrections of the same pull request, for regression memory only: a fixture labels the whole diff once. */
+      moreCorrections: v.optional(v.array(v.object({ ...correctionFields, dismissed: v.optional(v.boolean()) }))),
       correctionFixture: v.optional(v.id("backtestFixtures")),
       r2TraceKey: v.optional(v.string()),
       filesChanged: v.number(),

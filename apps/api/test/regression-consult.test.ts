@@ -69,7 +69,23 @@ describe("which memories a diff undoes", () => {
     const other = hunk("src/copy.ts", [" x", `-${FIXED_LINE}`]);
     expect(match(other, [protection])).toMatchObject([{ path: "src/copy.ts", samePath: false }]);
     const many = match(REVERT, Array.from({ length: 5 }, (_, i) => ({ ...protection, id: `m${i}` })));
-    expect(limitMatches([...many, ...many], [{ files: [PATH] }]).map(m => m.memory.id)).toEqual(["m0", "m1", "m2"]);
+    const { kept, skipped } = limitMatches([...many, ...many], [{ files: [PATH] }]);
+    expect(kept.map(m => m.memory.id)).toEqual(["m0", "m1", "m2"]);
+    expect(skipped.map(m => m.memory.id)).toEqual(["m3", "m4"]);
+  });
+
+  it("follows a file deleted and written again elsewhere, up to where the protection should be", () => {
+    const kept = ["  const target = locate(job);", "  checkHost(target.hostname);", "  const reader = first(target);", "  return decode(reader);"];
+    const gone = [...kept.slice(0, 2), FIXED_LINE, ...kept.slice(2), ...Array.from({ length: 8 }, (_, i) => `  oldHelper${i}(target);`)];
+    const deleted = `diff --git a/${PATH} b/${PATH}\ndeleted file mode 100644\n--- a/${PATH}\n+++ /dev/null\n@@ -1,${gone.length} +0,0 @@\n${gone.map(l => `-${l}\n`).join("")}`;
+    const written = (lines: string[]) => `diff --git a/src/logs.ts b/src/logs.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/logs.ts\n@@ -0,0 +1,${lines.length} @@\n${lines.map(l => `+${l}\n`).join("")}`;
+    const [found, ...rest] = match(deleted + written(["// Logs", ...kept]), [protection]);
+    expect(rest).toEqual([]);
+    expect(found).toMatchObject({ path: "src/logs.ts", sourcePath: PATH, line: 3, lines: [FIXED_LINE], samePath: true });
+    expect(regressionClaim(found!).body).toContain(`its code is now in src/logs.ts`);
+    // The protection went along, or the new file has other code.
+    expect(match(deleted + written([...kept.slice(0, 2), FIXED_LINE, ...kept.slice(2)]), [protection])).toEqual([]);
+    expect(match(deleted + written([kept[0]!, "  somethingElse(entirely);"]), [protection])).toEqual([]);
   });
 
   it("states the historical reference in the claim", () => {
@@ -108,7 +124,7 @@ async function post(path: string, body: unknown): Promise<any> {
 }
 
 type Verdict = "confirmed" | "refuted" | "down";
-interface Options { enabled?: boolean; diff?: string; verdict?: Verdict; memory?: Record<string, unknown>; endpoint?: boolean; head?: () => string; state?: "open" | "closed"; onCall?: () => Promise<void>; baseText?: string }
+interface Options { enabled?: boolean; diff?: string; verdict?: Verdict; memory?: Record<string, unknown>; endpoint?: boolean; head?: () => string; state?: "open" | "closed"; onCall?: () => Promise<void>; baseText?: string; githubDown?: boolean }
 
 async function setup(options: Options = {}) {
   const org = `consult-${Date.now().toString(36)}-${++seq}`;
@@ -142,6 +158,7 @@ async function setup(options: Options = {}) {
         base: { ref: "main", sha: BASE_SHA }, head: { ref: "x", sha: options.head?.() ?? HEAD_SHA } }; },
       getPullRequestDiff: async () => options.diff ?? REVERT,
       getFileContent: async (_o: string, _r: string, path: string, ref: string) => {
+        if (options.githubDown) throw new Error("502");
         const text = ref === BASE_SHA ? options.baseText ?? "" : "line\n".repeat(1100);
         return { kind: "text", path, sha: "s", size: text.length, text };
       },
@@ -307,6 +324,28 @@ describe("consulting memories after a review", () => {
     const down = await setup({ verdict: "down" });
     await down.complete();
     expect((await down.settled()).regressions).toMatchObject({ checks: [{ status: "inconclusive", path: PATH }] });
+  });
+
+  it("reports the memories over the limit instead of leaving them out", async () => {
+    const guards = [1, 2, 3, 4].map(n => `    assertProtection${n}(target.hostname);`);
+    const t = await setup({ verdict: "refuted", memory: { code: guards[0] }, diff: hunk(PATH, [before, ...guards.map(g => `-${g}`), after]) });
+    const { review } = await t.get();
+    const { id: _, ...stored } = protection;
+    for (const [i, code] of guards.slice(1).entries()) {
+      await t.insert(t.shard, "regressionMemories", { ...stored, code, repoId: review.repoId, reviewId: await t.review(96 + i, "publishing"), originalSha: "b".repeat(40),
+        fixKind: "fix", line: 1068, endLine: 1068, status: "active", createdAt: 1, updatedAt: 1 });
+    }
+    await t.complete();
+    expect((await t.settled()).regressions).toMatchObject({ unavailable: false, checks: [{ status: "inconclusive", path: PATH, reason: expect.stringContaining("more remembered corrections") }] });
+    expect(t.seen.prompts).toHaveLength(3);
+  });
+
+  it("says when GitHub did not give the file that would tell the symbol", async () => {
+    const diff = hunk("src/logs.ts", ["   async jobLog(target: URL) {", `-${FIXED_LINE}`, "     return log;"], 2);
+    const t = await setup({ diff, githubDown: true });
+    await t.complete();
+    expect((await t.settled()).regressions).toMatchObject({ checks: [{ status: "inconclusive", path: "src/logs.ts", reason: expect.stringContaining("could not be read") }] });
+    expect(t.seen.prompts).toEqual([]);
   });
 
   it("deletes the checks of a deleted memory", async () => {

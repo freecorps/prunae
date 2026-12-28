@@ -10,6 +10,7 @@ import {
   type QualityDataValue,
   type QualityOutcome,
   type ActionOutcome,
+  type CorrectionRef,
   type RegressionActions,
   type RegressionReport,
   type StartBacktestArgs,
@@ -90,9 +91,9 @@ function useLiveRegressions(shard: string) {
   const remove = useMutation(QUALITY_REFS.removeRegression, { shard });
   const regressionActions = useMemo<RegressionActions>(
     () => ({
-      inspect: (reviewId) => outcome(inspect.safe({ reviewId })),
+      inspect: (correction) => outcome(inspect.safe(correction)),
       record: (args) => outcome(record.safe(args)),
-      dismiss: (reviewId) => outcome(dismiss.safe({ reviewId })),
+      dismiss: (correction) => outcome(dismiss.safe(correction)),
       setArchived: (memoryId, archived) => outcome(archive.safe({ memoryId, archived })),
       remove: (memoryId) => outcome(remove.safe({ memoryId })),
     }),
@@ -189,23 +190,24 @@ function usePreviewRegressions() {
   const [regressions, setRegressions] = useState<RegressionReport>(() => createPreviewRegressions(Date.now()));
   const actions = useMemo<RegressionActions>(() => {
     const done = { ok: true, value: null } as const;
-    const withoutCorrection = (report: RegressionReport, reviewId: string) =>
-      report.corrections.filter((c) => c.reviewId !== reviewId);
+    const isSame = (a: CorrectionRef, b: CorrectionRef) => a.reviewId === b.reviewId && a.fixSha === b.fixSha;
+    const withoutCorrection = (report: RegressionReport, settled: CorrectionRef) =>
+      report.corrections.filter((c) => !isSame(c, settled));
     return {
       inspect: async () => ({ ok: true, value: previewCorrection() }),
-      record: async ({ reviewId, condition, testPath, ...picked }) => {
-        const id = `memory_${reviewId}`;
+      record: async ({ reviewId, fixSha, condition, testPath, ...picked }) => {
+        const id = `memory_${reviewId}_${fixSha}`;
         setRegressions((report) => {
-          const correction = report.corrections.find((c) => c.reviewId === reviewId);
+          const correction = report.corrections.find((c) => isSame(c, { reviewId, fixSha }));
           const change = previewCorrection().changes.find(
             (c) => c.path === picked.path && c.change === picked.change && c.line === picked.line,
           );
           if (!correction || !change) return report;
-          const { repoFullName, prNumber, fixSha, fixKind } = correction;
+          const { repoFullName, prNumber, fixKind } = correction;
           const memory = { id, repoFullName, prNumber, fixSha, fixKind, ...change, symbol: "Orders.charge", condition };
           return {
             ...report,
-            corrections: withoutCorrection(report, reviewId),
+            corrections: withoutCorrection(report, correction),
             memories: [
               {
                 ...memory,
@@ -221,8 +223,8 @@ function usePreviewRegressions() {
         });
         return { ok: true, value: id };
       },
-      dismiss: async (reviewId) => {
-        setRegressions((report) => ({ ...report, corrections: withoutCorrection(report, reviewId) }));
+      dismiss: async (correction) => {
+        setRegressions((report) => ({ ...report, corrections: withoutCorrection(report, correction) }));
         return done;
       },
       setArchived: async (memoryId, archived) => {

@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type {
   CorrectionChange,
   CorrectionDetail,
+  CorrectionRef,
   RegressionActions,
   RegressionCorrection,
   RegressionMemory,
@@ -29,6 +30,8 @@ const NO_TEST = "none";
 const MIN_CONDITION = 10;
 const MAX_CONDITION = 500;
 
+const correctionKey = (c: CorrectionRef) => `${c.reviewId}:${c.fixSha}`;
+const correctionRef = ({ reviewId, fixSha }: CorrectionRef): CorrectionRef => ({ reviewId, fixSha });
 const changeKey = (c: CorrectionChange) => `${c.change}:${c.path}:${c.line}`;
 const lineRange = (c: { line: number; endLine: number }) =>
   c.endLine > c.line ? `${c.line}–${c.endLine}` : String(c.line);
@@ -78,7 +81,7 @@ export function RegressionMemoryPanel({
             <ul className="m-0 list-none p-0">
               {report.corrections.map((correction) => (
                 <li
-                  key={correction.reviewId}
+                  key={correctionKey(correction)}
                   className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/60 px-4 py-2.5 last:border-0"
                 >
                   <div className="min-w-0 flex-1 basis-64">
@@ -95,12 +98,12 @@ export function RegressionMemoryPanel({
                       size="sm"
                       variant="ghost"
                       className="pressable h-7 px-2.5 text-[12px]"
-                      aria-label={`Dismiss the correction of ${prLabel(correction)}`}
-                      disabled={busy === correction.reviewId}
+                      aria-label={`Dismiss the correction of ${prLabel(correction)} in ${correction.fixSha.slice(0, 7)}`}
+                      disabled={busy === correctionKey(correction)}
                       onClick={() =>
                         void run(
-                          correction.reviewId,
-                          actions.dismiss(correction.reviewId),
+                          correctionKey(correction),
+                          actions.dismiss(correctionRef(correction)),
                           "Couldn't dismiss the correction",
                         )
                       }
@@ -113,7 +116,7 @@ export function RegressionMemoryPanel({
                     size="sm"
                     variant="outline"
                     className="pressable h-7 px-2.5 text-[12px]"
-                    aria-label={`Record the correction of ${prLabel(correction)}`}
+                    aria-label={`Record the correction of ${prLabel(correction)} in ${correction.fixSha.slice(0, 7)}`}
                     onClick={() => setRecording(correction)}
                   >
                     Record
@@ -148,7 +151,7 @@ export function RegressionMemoryPanel({
 
       {recording ? (
         <RecordDialog
-          key={recording.reviewId}
+          key={correctionKey(recording)}
           correction={recording}
           actions={actions}
           onClose={() => setRecording(null)}
@@ -288,7 +291,7 @@ function RecordDialog({
 }) {
   const id = useId();
   const { inspect } = actions;
-  const { reviewId } = correction;
+  const { reviewId, fixSha } = correction;
   const [detail, setDetail] = useState<CorrectionDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -299,7 +302,7 @@ function RecordDialog({
 
   useEffect(() => {
     let current = true;
-    void inspect(reviewId).then((result) => {
+    void inspect({ reviewId, fixSha }).then((result) => {
       if (!current) return;
       if (result.ok) setDetail(result.value);
       else setLoadError(result.error);
@@ -307,7 +310,7 @@ function RecordDialog({
     return () => {
       current = false;
     };
-  }, [inspect, reviewId]);
+  }, [inspect, reviewId, fixSha]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -325,6 +328,7 @@ function RecordDialog({
     setSaving(true);
     const result = await actions.record({
       reviewId,
+      fixSha,
       path: change.path,
       change: change.change,
       line: change.line,
