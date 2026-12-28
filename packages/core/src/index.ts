@@ -11,6 +11,8 @@ export * from "./symbols.ts";
 export * from "./grouping.ts";
 export * from "./verdict.ts";
 export * from "./secrets.ts";
+export * from "./localDiff.ts";
+export * from "./localReview.ts";
 export * from "./walkthrough.ts";
 export * from "./quality.ts";
 export * from "./dependencies.ts";

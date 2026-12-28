@@ -244,6 +244,10 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   `ember/regressionConsult.ts` compares the active ones with the full PR diff: a deterministic match (remembered lines
   removed, or faulty ones added back, and not merely moved) picks at most three per part, and the finding verifier
   settles each. Results live in `regressionChecks`, only for the dashboard.
+- **Local reviews are separate too.** `ember/localReviews.ts` runs a diff sent to `/local-reviews/…` through the same
+  prompts, gates and verifier (`src/review/local.ts`), in one item of the review lane. `LocalHead` rebuilds the changed
+  files in memory over the base commit; only base files enter the snapshot cache. The `localReviews` row is metadata, and
+  the diff and result live in R2 under `local/<org>/<id>/` for at most 24 hours.
 - **Absence claims.** "`x` does not exist / is not exported / is not imported", a missing module or file: checked
   against the head tree and files (declarations, export lists, `export *` re-exports, CommonJS, imports, package.json
   dependencies and workspace names) through the R2 snapshot cache, with a bounded scan. Found: `absence_refuted`,

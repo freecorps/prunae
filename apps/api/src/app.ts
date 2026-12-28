@@ -13,6 +13,7 @@ import * as gates from "../ember/gates.ts";
 import * as intent from "../ember/intent.ts";
 import * as installations from "../ember/installations.ts";
 import * as llm from "../ember/llm.ts";
+import * as localReviews from "../ember/localReviews.ts";
 import * as mcp from "../ember/mcp.ts";
 import * as outboundWebhooks from "../ember/outboundWebhooks.ts";
 import * as overview from "../ember/overview.ts";
@@ -40,6 +41,7 @@ export const functions = {
   intent,
   installations,
   llm,
+  localReviews,
   mcp,
   outboundWebhooks,
   overview,

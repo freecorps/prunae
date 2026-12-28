@@ -745,6 +745,48 @@ export default defineSchema({
       .index("by_repo_pr", ["repoId", "prNumber"])
       .index("by_trigger_comment", ["triggerCommentId"]),
 
+    /** Access tokens for reviews of local changes. Only the hash is stored. Good for nothing else in the API. */
+    localTokens: defineTable({
+      hash: v.string(),
+      /** Better Auth user id. The token stops working when that user leaves the organization. */
+      userId: v.string(),
+      name: v.string(),
+      /** Last characters, to tell tokens apart. */
+      hint: v.string(),
+      createdAt: v.number(),
+      expiresAt: v.number(),
+      lastUsedAt: v.optional(v.number()),
+    })
+      .index("by_hash", ["hash"])
+      .index("by_user", ["userId"]),
+
+    /**
+     * Reviews of local changes (`localReviews.ts`), apart from `reviews` so nothing that publishes, counts or learns from
+     * pull requests sees them. The diff and the result live in R2 until `expiresAt`; the row holds no path or code.
+     */
+    localReviews: defineTable({
+      repoId: v.id("repositories"),
+      tokenId: v.id("localTokens"),
+      userId: v.string(),
+      baseSha: v.string(),
+      diffHash: v.string(),
+      status: v.union(v.literal("receiving"), v.literal("queued"), v.literal("running"), v.literal("completed"), v.literal("failed"), v.literal("canceled")),
+      phase: v.optional(v.union(v.literal("reviewing"), v.literal("verifying"))),
+      coverage: v.optional(v.union(v.literal("complete"), v.literal("partial"))),
+      findings: v.optional(v.number()),
+      estimatedUsd: v.optional(v.number()),
+      /** Reason code of a failure. */
+      error: v.optional(v.string()),
+      workId: v.optional(v.string()),
+      createdAt: v.number(),
+      startedAt: v.optional(v.number()),
+      completedAt: v.optional(v.number()),
+      expiresAt: v.number(),
+    })
+      .index("by_user", ["userId", "createdAt"])
+      .index("by_token", ["tokenId", "createdAt"])
+      .index("by_created", ["createdAt"]),
+
     usageLedger: defineTable({
       endpointId: v.optional(v.id("llmEndpoints")),
       reviewId: v.optional(v.id("reviews")),

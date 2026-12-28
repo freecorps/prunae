@@ -22,8 +22,8 @@ export interface ExportedHandler<E> {
 
 /** Paths the browser app calls itself: cookie-authenticated, so their Origin is checked. */
 const BROWSER = /^\/(?:(?:api|traces)\/|ws$)/;
-/** Public, webhook and integration paths (GitHub webhooks, MCP clients, README badges, probes). */
-const INTEGRATION = /^\/(?:(?:webhooks|badges)\/|(?:mcp|health|status)$)/;
+/** Public, webhook and integration paths (GitHub webhooks, MCP clients, the CLI, README badges, probes). */
+const INTEGRATION = /^\/(?:(?:webhooks|badges|local-reviews)\/|(?:mcp|health|status)$)/;
 
 export function isForwarded(pathname: string): boolean {
   return BROWSER.test(pathname) || INTEGRATION.test(pathname);

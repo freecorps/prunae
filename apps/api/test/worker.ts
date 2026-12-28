@@ -8,7 +8,15 @@ export { Shard, System } from "@freecorps/ember-runtime";
 /** Empty object whose SQLite a test drives with its own engine (`rollups.test.ts`: a shard before and after a deploy). */
 export class Scratch extends DurableObject {}
 
+/** The copies of Better Auth's rows an organization's shard holds (production: `replicate` in `auth.config.ts`). */
+const field = (name: string) => ({ name, type: "string" as const, optional: false });
+const authReplicas = [
+  { name: "auth:member", source: "auth", shardKind: "org", idType: "string" as const, fields: ["organizationId", "userId", "role"].map(field), indexes: [{ name: "by_userId", fields: ["userId"] }] },
+  { name: "auth:user", source: "auth", shardKind: "org", idType: "string" as const, fields: ["name", "email"].map(field) },
+];
+
 export default createEmberWorker({
+  replicas: { tables: authReplicas, sources: {} },
   schema,
   functions: { ...functions, testSeed },
   triggers,

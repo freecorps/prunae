@@ -98,7 +98,7 @@ export interface ContextPack {
 }
 
 export interface ContextPackInput {
-  cache: SnapshotCache;
+  cache: Pick<SnapshotCache, "getFile" | "getFiles" | "getTree" | "getText" | "getSymbols" | "stats">;
   headSha: string;
   /** Lets deleted files contribute their enclosing blocks from the base revision. */
   baseSha?: string;

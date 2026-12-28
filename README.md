@@ -51,6 +51,7 @@ Every git worktree gets its own ports and Ember dev state: `bun run worktree:cre
 - **Dashboard:** [https://prunae.dev](https://prunae.dev)
 - **GitHub App:** **`@prunae`** ([github.com/apps/prunae](https://github.com/apps/prunae) / `prunae[bot]`)
 - **MCP Endpoint:** `POST https://prunae.dev/mcp` (JSON-RPC 2.0, Bearer JWT)
+- **Local Reviews:** `POST https://prunae.dev/local-reviews/<owner>/<repo>` (off by default; see [docs/CONFIG.md](docs/CONFIG.md#local-reviews-pilot))
 - **README Status Badge:** `https://prunae.dev/badges/<owner>/<repo>.svg`
 
 ## RouterPlus Pass

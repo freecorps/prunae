@@ -8,7 +8,17 @@
     "directory": "../dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/ws", "/webhooks/*", "/mcp", "/badges/*", "/traces/*", "/health", "/status"],
+    "run_worker_first": [
+      "/api/*",
+      "/ws",
+      "/webhooks/*",
+      "/mcp",
+      "/badges/*",
+      "/traces/*",
+      "/local-reviews/*",
+      "/health",
+      "/status",
+    ],
   },
   "routes": [{ "pattern": "prunae.dev", "custom_domain": true }],
   "vars": {

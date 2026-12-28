@@ -53,6 +53,7 @@ export const STAGE_LANE: Readonly<Record<string, LlmLane>> = {
   review_part: "review",
   system_pass: "review",
   critique: "review",
+  local_review: "review",
   walkthrough: "background",
   file_summary: "background",
   indexing: "background",
@@ -105,10 +106,11 @@ const INACTIVE_ENDPOINT = "Inactive LLM endpoint";
 
 /** A pool item can run multiple model calls. Admit each transport on the actual endpoint's shard. */
 export const acquireLease = internalMutation({
-  args: { endpointId: v.id("llmEndpoints"), chat: v.boolean(), ttl: v.number(), reviewId: v.optional(v.id("reviews")) },
-  handler: (ctx, { endpointId, chat, ttl, reviewId }): Id<"llmLeases"> | "canceled" | null => {
+  args: { endpointId: v.id("llmEndpoints"), chat: v.boolean(), ttl: v.number(), reviewId: v.optional(v.id("reviews")), localReviewId: v.optional(v.id("localReviews")) },
+  handler: (ctx, { endpointId, chat, ttl, reviewId, localReviewId }): Id<"llmLeases"> | "canceled" | null => {
     // Canceling a review's workflow does not stop a stage that is already running: refuse its next call here.
     if (reviewId && ctx.db.get(reviewId)?.status === "canceled") return "canceled";
+    if (localReviewId && ctx.db.get(localReviewId)?.status !== "running") return "canceled";
     const endpoint = ctx.db.get(endpointId);
     if (!endpoint?.enabled) throw new EmberError("ValidationError", INACTIVE_ENDPOINT);
     const caps = laneCaps(endpoint, ctx.now);
@@ -149,6 +151,7 @@ const ASK_FAULT_MS = 60_000;
 
 export async function governedStream(
   ctx: ActionCtx, endpointId: Id<"llmEndpoints">, options: LlmClientOptions, request: LlmRequest, chat = false, reviewId?: Id<"reviews">,
+  localReviewId?: Id<"localReviews">,
 ): Promise<LlmResult> {
   const queuedAt = Date.now();
   const runMs = request.deadlineMs ?? 600_000;
@@ -156,6 +159,7 @@ export async function governedStream(
   const until = queuedAt + Math.max(runMs, request.admissionMs ?? 0);
   const acquire = () => ctx.runMutation(internal.llm.acquireLease, {
     endpointId, chat, ttl: Math.max(1, Math.min(runMs, until - Date.now())) + 5_000, ...(reviewId ? { reviewId } : {}),
+    ...(localReviewId ? { localReviewId } : {}),
   });
   const leases: Id<"llmLeases">[] = [];
   let admittedAt: number | undefined;

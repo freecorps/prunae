@@ -35,7 +35,8 @@ const EVIDENCE_RULES = `Ground rules:
  * correct" framing measurably lowers how many defects a reviewer model finds. Only the intent pass reads them.
  */
 function repoHeader(pr: PullRequestFacts): string {
-  return `Repository: ${pr.owner}/${pr.repo} · pull request #${pr.number}`;
+  // Number 0: local changes that are not in a pull request yet.
+  return `Repository: ${pr.owner}/${pr.repo} · ${pr.number === 0 ? "local changes before a push" : `pull request #${pr.number}`}`;
 }
 
 function clippedDescription(pr: PullRequestFacts): string {
