@@ -41,7 +41,7 @@ const HOURLY_PER_USER = 20;
 const ACTIVE_PER_ORG = 5;
 /** A review waits for a slot and runs within this, or is given up on. */
 const GIVE_UP_MS = 30 * 60_000;
-/** One invocation runs the whole review and its queue takes the job back after 15 minutes. */
+/** One invocation runs the whole review. Cloudflare ends a queue consumer after 15 minutes: give up before that. */
 const RUN_LIMIT_MS = 14 * 60_000;
 const MAX_BUDGET_SECONDS = 300;
 const REJECTED_MEMORY_LIMIT = 500;
@@ -135,7 +135,7 @@ export const access = internalMutation({
 });
 
 export type CreateResult =
-  | { ok: true; id: Id<"localReviews">; expiresAt: number; created: boolean }
+  | { ok: true; id: Id<"localReviews">; expiresAt: number; receiving: boolean }
   | { ok: false; code: "too_many_active" | "hourly_limit" | "organization_busy" | "no_model"; retryAfterSeconds: number };
 
 export const create = internalMutation({
@@ -144,8 +144,8 @@ export const create = internalMutation({
     const { repoId, userId, tokenId } = caller;
     const recent = ctx.db.query("localReviews").withIndex("by_user", q => q.eq("userId", userId).gte("createdAt", ctx.now - HOUR_MS)).order("desc").collect();
     // A retried request must not pay for the same review twice.
-    const same = recent.find(r => (r.status === "queued" || r.status === "running") && r.repoId === repoId && r.baseSha === baseSha && r.diffHash === diffHash);
-    if (same) return { ok: true, id: same._id, expiresAt: same.expiresAt, created: false };
+    const same = recent.find(r => isActive(r) && r.repoId === repoId && r.baseSha === baseSha && r.diffHash === diffHash);
+    if (same) return { ok: true, id: same._id, expiresAt: same.expiresAt, receiving: same.status === "receiving" };
     if (recent.filter(isActive).length >= ACTIVE_PER_USER) return { ok: false, code: "too_many_active", retryAfterSeconds: 60 };
     if (recent.length >= HOURLY_PER_USER) {
       const oldest = recent[recent.length - 1]!;
@@ -160,16 +160,17 @@ export const create = internalMutation({
     // Both are scheduled before the diff is stored: whatever happens next, it is deleted.
     ctx.scheduler.runAfter(LOCAL_ARTIFACT_TTL_MS, internal.localReviews.purge, { id });
     ctx.scheduler.runAfter(GIVE_UP_MS, internal.localReviews.giveUp, { id });
-    return { ok: true, id, expiresAt, created: true };
+    return { ok: true, id, expiresAt, receiving: true };
   },
 });
 
-/** The diff is in R2 (`stored`) or could not be written. */
+/** The diff is in R2 (`stored`) or could not be written. True when the review goes on, whichever of its requests queued it. */
 export const submit = internalMutation({
   args: { id: v.id("localReviews"), stored: v.boolean() },
   handler: (ctx, { id, stored }): boolean => {
     const row = ctx.db.get(id);
     const repo = row ? ctx.db.get(row.repoId) : null;
+    if (row && (row.status === "queued" || row.status === "running" || row.status === "completed")) return true;
     if (!row || row.status !== "receiving" || !repo) {
       // Ended while the diff was being stored: the purge that ran then did not see it.
       ctx.scheduler.runAfter(0, internal.localReviews.purge, { id });

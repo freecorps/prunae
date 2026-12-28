@@ -28,7 +28,7 @@ function answer(name: string, args: unknown): Response {
   return new Response(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
 }
 
-interface Options { enabled?: boolean; endpoint?: boolean; clean?: boolean; down?: boolean; verdict?: "confirmed" | "undetermined"; base?: string | null; onCall?: () => Promise<void>; members?: string[] }
+interface Options { enabled?: boolean; endpoint?: boolean; clean?: boolean; down?: boolean; verdict?: "confirmed" | "undetermined"; base?: string | null; runtime?: Record<string, unknown>; onCall?: () => Promise<void>; members?: string[] }
 
 async function setup(options: Options = {}) {
   const org = `local-${Date.now().toString(36)}-${++seq}`;
@@ -75,6 +75,7 @@ async function setup(options: Options = {}) {
   setReviewRuntime({
     generation: { concernPasses: ["logic"], lookupRounds: 1, intentPass: false, fixRegressionPass: false },
     sleep: async () => undefined,
+    ...options.runtime,
     // Any other GitHub call (a review, a comment, a check run) is recorded and fails.
     github: () => new Proxy(reader, { get: (target, name) => { if (typeof name === "string" && name !== "then") seen.github.push(String(name)); return Reflect.get(target, name); } }) as any,
     llmFetch: async (_url, init) => {
@@ -171,7 +172,7 @@ describe("a review of local changes", () => {
   });
 
   it("is partial, never clean, without the base commit, on another base, or with an unproven claim", async () => {
-    for (const options of [{ base: null, clean: true }, { base: "something else\n", clean: true }, { verdict: "undetermined" as const }]) {
+    for (const options of [{ base: null, clean: true }, { base: "something else\n", clean: true }, { verdict: "undetermined" as const }, { runtime: { maxVerifiedDrafts: 0 } }]) {
       const t = await setup(options);
       const { value } = await t.token();
       const { body } = await t.settled(value, (await t.submit(value)).body.id);
@@ -271,6 +272,18 @@ describe("limits and endings", () => {
     expect(Number(third.headers.get("retry-after"))).toBeGreaterThan(0);
     g.open();
     await Promise.all([t.settled(value, first.body.id), t.settled(value, second.body.id)]);
+  });
+
+  it("takes over a request that never finished storing its diff, and queues it once", async () => {
+    const t = await setup({ clean: true });
+    const { value, id: tokenId } = await t.token();
+    const [repo] = await t.rows("repositories");
+    const id = await t.insert(t.shard, "localReviews", { repoId: repo._id, tokenId, userId: "ana", baseSha: BASE_SHA, diffHash: await hex(DIFF), status: "receiving", createdAt: Date.now(), expiresAt: Date.now() + 1e6 });
+    const answers = await Promise.all([t.submit(value), t.submit(value)]);
+    expect(answers.map(a => [a.status, a.body.id])).toEqual([[202, id], [202, id]]);
+    expect((await t.settled(value, id)).body).toMatchObject({ status: "completed" });
+    expect(await t.rows("localReviews")).toHaveLength(1);
+    expect(t.seen.prompts).toHaveLength(1);
   });
 
   it("holds each person to 20 an hour", async () => {

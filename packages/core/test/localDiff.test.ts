@@ -51,6 +51,8 @@ describe("checkLocalDiff", () => {
 
   it("refuses credential files by name, but not their templates", () => {
     expect(checkLocalDiff(diffOf(".env", "@@ -1 +1 @@\n-A=1\n+A=2\n"))).toMatchObject({ code: "secrets_detected", secrets: [{ path: ".env", what: "credential file" }] });
+    const renamed = "diff --git a/.env b/notes.txt\nsimilarity index 50%\nrename from .env\nrename to notes.txt\n--- a/.env\n+++ b/notes.txt\n@@ -1 +1 @@\n-A=1\n+A=2\n";
+    expect(checkLocalDiff(renamed)).toMatchObject({ code: "secrets_detected", secrets: [{ path: ".env", what: "credential file" }] });
     expect(code(diffOf(".env.example", "@@ -1 +1 @@\n-A=1\n+A=2\n"))).toBe("ok");
   });
 });

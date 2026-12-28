@@ -168,7 +168,6 @@ export async function runLocalReview(input: LocalReviewInput): Promise<LocalRevi
     owner: input.owner, repo: input.repo, number: 0, title: "Local changes", author: input.author, description: "", baseSha: head.baseSha, headSha: head.headId,
   };
   const gaps = [...input.gaps];
-  const limitations: string[] = [];
 
   const lookupContext = { source: head, headSha: head.headId, baseSha: head.baseSha, priorityPaths: paths };
   const deps = {
@@ -211,7 +210,7 @@ export async function runLocalReview(input: LocalReviewInput): Promise<LocalRevi
   const failed = new Set<string>();
   partOutcomes.forEach((outcome, i) => {
     if (outcome.status === "failed") for (const f of parts[i]?.files ?? []) failed.add(f.path);
-    if (outcome.status === "degraded") limitations.push(`Part ${i + 1} of ${parts.length} got a reduced review (${outcome.fallbackCode ?? "a pass failed"}).`);
+    if (outcome.status === "degraded") gaps.push(`Part ${i + 1} of ${parts.length} got a reduced review (${outcome.fallbackCode ?? "a pass failed"}).`);
   });
   if (failed.size > 0) gaps.push(`${failed.size} file(s) were not reviewed: the model did not answer.`);
   for (const outcome of passOutcomes) {
@@ -252,7 +251,7 @@ export async function runLocalReview(input: LocalReviewInput): Promise<LocalRevi
   // One verification per distinct claim.
   const { findings: distinct } = dedupeFindings(surviving);
   const { kept: toVerify, skipped: overflow } = selectDraftsToVerify(distinct, runtime.maxVerifiedDrafts ?? MAX_VERIFIED_DRAFTS);
-  if (overflow.length > 0) limitations.push(`${overflow.length} lower-priority suspicion(s) were not checked.`);
+  if (overflow.length > 0) gaps.push(`${overflow.length} lower-priority suspicion(s) were not checked.`);
   if (toVerify.length > 0) await input.onVerifying?.();
   const items = toVerify.map((draft): VerifyItem => {
     const text = texts.get(draft.path) ?? null;
@@ -317,6 +316,6 @@ export async function runLocalReview(input: LocalReviewInput): Promise<LocalRevi
     filesReviewed: paths.length - failed.size,
     skipped: skipped.map(s => ({ path: diffFilePath(s.file), reason: s.reason })),
     notReviewed: [...failed].sort(),
-    limitations: [...gaps, ...limitations],
+    limitations: gaps,
   };
 }

@@ -972,7 +972,8 @@ http.route({
       return localJson({ error: created.code, message: "Too many local reviews. Try again later." }, 429, { "retry-after": String(created.retryAfterSeconds) });
     }
     const { id, expiresAt } = created;
-    if (created.created) {
+    // Also when this request repeats one that may never have finished storing the diff.
+    if (created.receiving) {
       let stored = true;
       try {
         await bucket.put(localDiffKey(orgKeyOfShard(access.shard), id), diff, { httpMetadata: { contentType: "text/x-diff; charset=utf-8" } });

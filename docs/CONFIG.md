@@ -316,7 +316,7 @@ and start 20 an hour, and an organization can have five going. Sending the same 
 returns the same review. Usage is recorded under the local review stage.
 
 `coverage` is `partial`, with the reasons in `limitations`, when the base commit is not on GitHub or differs from the
-one the diff was taken from, when `.prunae.yaml` could not be read, when a part or a claim got no answer, or when a
+one the diff was taken from, when `.prunae.yaml` could not be read, when a part or a claim got no answer or a reduced check, or when a
 suspicion needs a human look. No findings in a partial review does not mean the change is clean.
 
 The diff and the result are private to the member who sent them and are deleted from R2 24 hours after the request.

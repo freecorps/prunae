@@ -51,8 +51,10 @@ export function outgoingSecrets(files: readonly DiffFile[]): LocalDiffSecret[] {
   const found: LocalDiffSecret[] = [];
   for (const file of files) {
     const path = diffFilePath(file);
-    if (isCredentialPath(path) && !isSecretScanExempt(path)) {
-      found.push({ path, what: "credential file" });
+    // Both names: a rename out of a credential file still carries its lines.
+    const credential = [file.newPath, file.oldPath].find(name => isCredentialPath(name) && !isSecretScanExempt(name));
+    if (credential !== undefined) {
+      found.push({ path: credential, what: "credential file" });
       continue;
     }
     const lines = file.hunks.flatMap(hunk => [
