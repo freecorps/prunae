@@ -75,7 +75,7 @@ export function ReviewDetailPanel({ detail, tab, onTabChange, onFeedback, onBack
       ref={ref}
       tabIndex={-1}
       aria-label="Review detail"
-      className="@container h-full overflow-y-auto outline-none focus-visible:shadow-[inset_2px_0_0_var(--ember)]"
+      className="@container relative h-full overflow-y-auto outline-none focus-visible:shadow-[inset_2px_0_0_var(--ember)]"
     >
       <DetailBody detail={detail} tab={tab} onTabChange={onTabChange} onFeedback={onFeedback} onBack={onBack} />
     </section>

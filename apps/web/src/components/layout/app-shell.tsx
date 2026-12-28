@@ -214,9 +214,11 @@ export function AppShell({ view, onNavigate, children }: AppShellProps) {
           <ModeBadge mode={session?.mode ?? "preview"} />
         </header>
         {/* `relative`: absolutely positioned descendants (sr-only text, progress fills) resolve against the scroll
-            container instead of the initial containing block, which would otherwise grow the document itself. */}
+            container instead of the initial containing block, which would otherwise grow the document itself.
+            App views use `clip`, not `hidden`: `main` is shared by every view, and a hidden box keeps the scroll offset
+            of the previous one with no way to scroll back. */}
         <main
-          className={cn("relative min-h-0 flex-1", meta.layout === "app" ? "overflow-hidden" : "overflow-y-auto")}
+          className={cn("relative min-h-0 flex-1", meta.layout === "app" ? "overflow-clip" : "overflow-y-auto")}
           aria-label={label}
         >
           <ShellToolbarContext.Provider value={toolbarTarget}>
