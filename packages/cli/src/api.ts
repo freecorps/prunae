@@ -1,6 +1,6 @@
 /** The Prunae API for reviews of local changes. The token goes in one header and into no message. */
 import { setTimeout as sleep } from "node:timers/promises";
-import type { LocalReviewResult, LocalReviewStatus } from "@freecorps/prunae-core";
+import { LOCAL_REVIEW_STATUSES, type LocalReviewResult, type LocalReviewStatus } from "@freecorps/prunae-core";
 import { CliError } from "./errors.ts";
 
 const REQUEST_MS = 60_000;
@@ -90,6 +90,8 @@ export class LocalReviewApi {
       options.signal.throwIfAborted();
       try {
         const state = (await this.#request("GET", `/${encodeURIComponent(id)}`)).body as ReviewState;
+        // Not an answer of the API, whoever sent it: ask again.
+        if (!LOCAL_REVIEW_STATUSES.includes(state.status)) throw new CliError("server_unavailable", "Prunae did not answer correctly. Try again later.");
         misses = 0;
         if (!["receiving", "queued", "running"].includes(state.status)) return state;
         options.onState(state);

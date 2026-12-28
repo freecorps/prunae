@@ -333,7 +333,7 @@ there is no option for it, so it stays out of the shell history of each run.
 prunae review --dry-run         # what would be sent; makes no request
 prunae review                   # tracked changes since the last commit
 prunae review --staged          # only the index, for example in a pre-commit hook (add --yes)
-prunae review --base main       # everything since your branch left main
+prunae review --base main       # everything since your branch left main, commits included (with --staged, minus what is not staged)
 ```
 
 It prints the destination, base commit, files and volume before sending, and asks for confirmation the first time for each

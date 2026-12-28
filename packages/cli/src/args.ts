@@ -6,7 +6,7 @@ export const HELP = `Usage: prunae review [options]
 
 Reviews your local changes with Prunae. Nothing is written to GitHub.
 
-  --staged            Review only what is staged
+  --staged            Leave out what is not staged
   --base <ref>        Compare with where your branch left <ref> (default: HEAD)
   --exclude <glob>    Leave matching files out (repeatable)
   --dry-run           Show what would be sent, without any request

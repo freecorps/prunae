@@ -114,6 +114,11 @@ describe("what is sent", () => {
     const { code, out, err } = await command(repo, ["review", "--base", "main", "--dry-run", "--json"]);
     expect(code, out + err).toBe(0);
     expect(JSON.parse(out)).toMatchObject({ status: "dry_run", baseSha: fork, files: [{ path: "src/a file.ts", additions: 1, deletions: 1 }, { path: "src/b.ts" }] });
+    // The branch's commits and the index, without what is not staged.
+    repo.write("src/c.ts", "staged\n");
+    repo.git("add", "src/c.ts");
+    const staged = JSON.parse((await command(repo, ["review", "--staged", "--base", "main", "--dry-run", "--json"])).out);
+    expect(staged.files.map((f: any) => f.path)).toEqual(["src/b.ts", "src/c.ts"]);
     expect(await command(repo, ["review", "--base", "--output=x", "--dry-run"])).toMatchObject({ code: 2 });
     expect(await command(repo, ["review", "--base=nope", "--dry-run"])).toMatchObject({ code: 2, err: expect.stringContaining("nope") });
   });
@@ -217,7 +222,7 @@ describe("how it ends", () => {
   it("rides out a short outage, and cancels on the server when interrupted", async () => {
     const repo = repository();
     repo.write("src/b.ts", "changed\n");
-    const flaky = await server((call, nth) => (nth === 2 ? { status: 503, body: {} } : completed()(call)));
+    const flaky = await server((call, nth) => (nth === 2 ? { status: 503, body: {} } : nth === 3 ? { body: { page: "maintenance" } } : completed()(call)));
     expect(await inProcess(repo, flaky.url, {}, ["--yes"])).toMatchObject({ code: 0 });
 
     const stop = new AbortController();
