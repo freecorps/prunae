@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { assembleFixture, planSnapshot, relativeImports, resolveImport, siblingTests, splitDiffSections, trimDiff } from "../lib/dataset.ts";
-import { loadFixtures, loadLabelFiles } from "../lib/io.ts";
+import { PLANTED_DIR, loadFixtures, loadLabelFiles } from "../lib/io.ts";
 import { anchorableLines, labelInDiff, validateFixture, validateLabelFile, MAX_DESCRIPTION_CHARS } from "../lib/labels.ts";
 import { datasetStats } from "../lib/report.ts";
 import type { LabelledPr } from "../lib/types.ts";
@@ -122,6 +122,30 @@ describe("fixture assembly", () => {
     expect(bad.join("\n")).toMatch(/duplicate PR/);
     expect(bad.join("\n")).toMatch(/rejection reason/);
     expect(bad.join("\n")).toMatch(/one short plain line/);
+  });
+});
+
+describe("planted defects", () => {
+  const planted = loadFixtures(PLANTED_DIR);
+
+  it("are valid, anchored in their diff and apart from the dataset", () => {
+    expect(planted.map((f) => f.id)).toEqual(["planted#1"]);
+    for (const fx of planted) {
+      expect(validateFixture(fx), fx.id).toEqual([]);
+      expect(fx.source.planted, fx.id).toBe(true);
+      expect(fx.labels.every((l) => l.inDiff), fx.id).toBe(true);
+      // Only a planted fixture may have labels without a source comment.
+      const { planted: _planted, ...source } = fx.source;
+      expect(validateFixture({ ...fx, source }).join("\n")).toMatch(/sources must list/);
+    }
+    expect(loadFixtures().some((f) => f.source.planted)).toBe(false);
+  });
+
+  it("#1 archives the defect and the order of the severities it depends on", () => {
+    const files = new Map(planted[0]!.bundle.files.map((f) => [f.path, f.content]));
+    const { path, line } = planted[0]!.labels[0]!;
+    expect(files.get(path)!.split("\n")[line - 1]).toContain("SEVERITIES.indexOf(finding.severity) >= limit");
+    expect(files.get("packages/core/src/types.ts")).toContain('SEVERITIES = ["critical", "high"');
   });
 });
 

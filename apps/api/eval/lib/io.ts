@@ -8,6 +8,8 @@ import type { EvalFixture, LabelFile } from "./types.ts";
 export const EVAL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const LABELS_DIR = join(EVAL_DIR, "labels");
 export const FIXTURES_DIR = join(EVAL_DIR, "fixtures");
+/** Defects planted on purpose, apart from the real pull requests: `run --fixtures` picks them. */
+export const PLANTED_DIR = join(EVAL_DIR, "planted");
 export const RESULTS_DIR = join(EVAL_DIR, "results");
 export const CACHE_DIR = join(EVAL_DIR, ".cache");
 
