@@ -299,7 +299,7 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
           </button>
         ) : null}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="relative min-h-0 flex-1 overflow-y-auto">
         <ReviewList
           ref={listRef}
           reviews={visible}
