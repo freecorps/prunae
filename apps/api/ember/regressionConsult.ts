@@ -4,6 +4,7 @@
  * ```text
  * reviews → completed (triggers.ts) ─▶ queueRegressions: setting on, latest review, active memories ─▶ background lane
  *   run: full PR diff from GitHub → regressionMatches (no model) → ≤ 3 per part → finding verifier, one claim each
+ *   settled: a run that died without an answer becomes `unavailable`
  *   save: setting, latest review and each memory checked again → regressionChecks rows
  * ```
  *
@@ -11,16 +12,18 @@
  * was derived from it.
  */
 import { v } from "@freecorps/ember-server";
+import { vOnCompleteArgs } from "@freecorps/ember-workpool";
 import { enclosingSymbolName, locateQuote, parseUnifiedDiff, reviveReviewProfile } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type ActionCtx, type DatabaseReader, type MutationCtx } from "./_generated/server";
-import { completer } from "./checks";
 import { bucketOf, describeError, githubForRepo } from "./githubAccess";
 import { analysisModel, latestReview } from "./intent";
 import { enqueueLaneAction } from "./llm";
 import { regressionsEnabled } from "./regressions";
+import { completer } from "./reviewPipeline";
 import { SnapshotCache } from "../src/context/snapshotCache.ts";
+import { activeEndpoint } from "../src/llm/failover.ts";
 import { limitMatches, regressionClaim, regressionMatches, regressionStatus, type RegressionMatch } from "../src/quality/regressions.ts";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../src/review/budget.ts";
 import {
@@ -67,12 +70,23 @@ export const start = internalMutation({
     }
     enqueueLaneAction(ctx, {
       endpointId: endpoint._id, stage: "regression", lane: "background", fn: internal.regressionConsult.run,
-      args: { reviewId, endpointId: endpoint._id, model },
+      args: { reviewId, endpointId: endpoint._id, model }, onComplete: internal.regressionConsult.settled, context: { reviewId },
     });
   },
 });
 
-/** What the review page shows: failures that came back, and checks nobody could settle. */
+/** The lane item is over. Only a run that died without reporting is still pending here. */
+export const settled = internalMutation({
+  args: vOnCompleteArgs,
+  handler: (ctx, { context }) => {
+    const id = ctx.db.normalizeId("reviews", String((context as { reviewId?: unknown } | undefined)?.reviewId ?? ""));
+    const review = id ? ctx.db.get(id) : null;
+    if (review?.regressionStatus !== "pending") return;
+    ctx.db.patch(review._id, { regressionStatus: eligible(ctx.db, review) ? "unavailable" : undefined });
+  },
+});
+
+/** What the review page shows: failures that came back, checks nobody could settle, and a comparison still going. */
 export function regressionSummary(db: DatabaseReader, review: Doc<"reviews">) {
   const repo = db.get(review.repoId);
   if (!review.regressionStatus || !repo || !regressionsEnabled(db, repo)) return null;
@@ -83,8 +97,9 @@ export function regressionSummary(db: DatabaseReader, review: Doc<"reviews">) {
       condition: memory.condition, prNumber: memory.prNumber, fixSha: memory.fixSha, fixKind: memory.fixKind,
     }];
   });
-  if (review.regressionStatus !== "unavailable" && !checks.length) return null;
-  return { unavailable: review.regressionStatus === "unavailable", checks };
+  const pending = review.regressionStatus === "pending";
+  if (review.regressionStatus === "checked" && !checks.length) return null;
+  return { unavailable: review.regressionStatus === "unavailable", ...(pending ? { pending } : {}), checks };
 }
 
 export const context = internalQuery({
@@ -94,7 +109,8 @@ export const context = internalQuery({
     const repo = eligible(ctx.db, review);
     if (!review || !repo || review.regressionStatus !== "pending") return null;
     const parts = ctx.db.query("reviewParts").withIndex("by_review", q => q.eq("reviewId", reviewId)).collect().map(({ files }) => ({ files }));
-    return { repo, review, parts, memories: activeMemories(ctx.db, repo._id).take(MAX_MEMORIES), endpoint: analysisModel(ctx.db, repo).endpoint };
+    return { repo, review, parts, memories: activeMemories(ctx.db, repo._id).take(MAX_MEMORIES), endpoint: analysisModel(ctx.db, repo).endpoint,
+      endpoints: ctx.db.query("llmEndpoints").collect() };
   },
 });
 
@@ -137,7 +153,8 @@ async function consult(ctx: ActionCtx, { reviewId, endpointId, model }: RunArgs)
   const bucket = bucketOf(ctx);
   if (!github || !bucket) return null;
   const pr = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
-  if (pr.state !== "open" || pr.head.sha !== review.headSha) return [];
+  // Merged or closed is no reason to stop: a bug that came back with a quick merge is the one that matters most.
+  if (pr.head.sha !== review.headSha) return [];
 
   // The review's own diff may hold only its incremental round, and a correction can be undone in an earlier one.
   const raw = await github.getPullRequestDiff(repo.owner, repo.name, review.prNumber);
@@ -181,7 +198,7 @@ async function consult(ctx: ActionCtx, { reviewId, endpointId, model }: RunArgs)
     owner: repo.owner, repo: repo.name, number: review.prNumber, title: pr.title, author: pr.author?.login ?? "",
     description: redactText(pr.body ?? ""), baseSha: pr.base.sha, headSha: pr.head.sha,
   }, items, {
-    complete: completer(ctx, fresh.endpoint, reviewId, "regression"),
+    complete: completer(ctx, activeEndpoint(fresh.endpoint, fresh.endpoints, now()), reviewId, fresh.endpoints, "regression"),
     budget: new BudgetTracker(planReviewBudget(now(), resolveBudgetSettings({ timeBudgetSeconds: BUDGET_SECONDS })), now),
     model,
     // This action holds one background slot, so it makes one call at a time.
@@ -193,7 +210,7 @@ async function consult(ctx: ActionCtx, { reviewId, endpointId, model }: RunArgs)
     }, now),
   });
   const current = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
-  if (current.state !== "open" || current.head.sha !== review.headSha) return [];
+  if (current.head.sha !== review.headSha) return [];
   return matches.map(({ memory, path, line }, i) => {
     const verdict = results[i]?.verdict;
     return { memoryId: memory.id, path, line, status: regressionStatus(verdict, files), ...(verdict?.reason ? { reason: redactText(verdict.reason) } : {}) };

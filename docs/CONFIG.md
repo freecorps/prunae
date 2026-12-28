@@ -266,7 +266,8 @@ with the full SHA of a merge Prunae reviewed, is listed under Quality Lab → Re
 A person picks the block of code that corrected the bug, says when the bug shows up and may name a test the
 correction changed. Any member of the organization can do this. The stored code is read again from GitHub when
 saving and redacted. Diffs over 80,000 characters are refused. Tests, comments, documentation, default file
-filters, common credential paths and files with detected secrets are not offered.
+filters, common credential paths and files with detected secrets are not offered. Neither are blocks where every line
+has fewer than eight characters besides spaces: they could not be recognized later.
 
 Archiving, restoring and deleting are audited. Only an archived memory can be deleted, and its correction can
 then be recorded again. Turning the setting off stops recording; existing memories stay visible and manageable.
@@ -274,14 +275,16 @@ Memories are private to the organization. Recording calls no model.
 
 When a review completes, the active memories of the repository are compared with the whole pull request diff. A
 memory is checked only when the pull request removes lines of a remembered protection, or adds back at least half
-of a remembered faulty block, in the same file or in another file under the same symbol. Lines that only moved do
-not count, nor do copies in tests. Up to three memories per review part go to the critique model, one at a time, in
+of a remembered faulty block, in the same file or in another file under the same symbol. Lines that moved within a
+file do not count, nor do copies in tests. When the same lines show up in another file, the model decides whether they
+moved or only look alike. Up to three memories per review part go to the critique model, one at a time, in
 the background lane; usage is recorded under the regression stage. Without a match there is no model call.
 
 A confirmed failure, decided by a line the pull request changed, appears in the review page as "Known regressions",
 with the original pull request, the correction and the line. Unsettled checks are listed as such, and a check that
-could not run (no endpoint, no access to GitHub, a diff over 1,000,000 characters) is reported instead of looking
-clean. Answers for a superseded head are discarded. Archiving a memory hides everything derived from it. The pilot
+could not run (no endpoint, no access to GitHub, a diff over 1,000,000 characters, an interrupted run) is reported
+instead of looking clean, and so is one still going. A pull request merged or closed meanwhile is still checked. While
+the endpoint's quota is spent, its fallback answers. Answers for a superseded head are discarded. Archiving a memory hides everything derived from it. The pilot
 posts nothing to GitHub and changes no finding, verdict or check run.
 
 A faulty block that returns in different words is not recognized. Declarations such as

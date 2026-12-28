@@ -115,6 +115,8 @@ describe("blocks of a correction", () => {
     expect(correctionTests(files)).toEqual(["test/orders.test.ts"]);
     const noise = parseUnifiedDiff("diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,4 @@\n x();\n+// note\n+  }\n y();\n");
     expect(correctionChanges(noise)).toEqual([]);
+    const short = parseUnifiedDiff("diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,3 @@\n x();\n+  n += 1;\n y();\n");
+    expect(correctionChanges(short)).toEqual([]);
   });
 
   it("splits a long block and keeps its line numbers", () => {

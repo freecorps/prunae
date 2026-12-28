@@ -9,6 +9,14 @@ export function correctionLink(message: string, sha: string) {
   return { original: match[2].toLowerCase(), sha: sha.toLowerCase(), kind: /revert/i.test(match[1]) ? "revert" as const : "fix" as const };
 }
 
+/** Shorter lines (`return;`, `} else {`) are everywhere and identify nothing. */
+const MIN_LINE_CHARS = 8;
+
+/** Whether a line can be recognized in a later diff. `before` holds the lines above it. */
+export function isTellingLine(path: string, line: string, before: readonly string[]): boolean {
+  return line.replace(/\s/g, "").length >= MIN_LINE_CHARS && /[\p{L}\p{N}]/u.test(line) && !isCommentLine(path, line, before);
+}
+
 /** Longest block offered as one choice: a longer one is split, so a memory always points at a readable excerpt. */
 export const MAX_CHANGE_LINES = 20;
 
@@ -21,7 +29,10 @@ export interface CorrectionChange {
   code: string;
 }
 
-/** The blocks of implementation code a correction changed. Tests, comments and lone punctuation prove no protection. */
+/**
+ * The blocks of implementation code a correction changed. Tests and comments prove no protection, and a block with only
+ * short lines could never be recognized when it is undone.
+ */
 export function correctionChanges(files: readonly DiffFile[]): CorrectionChange[] {
   const changes: CorrectionChange[] = [];
   for (const file of files) {
@@ -37,8 +48,7 @@ export function correctionChanges(files: readonly DiffFile[]): CorrectionChange[
         const added = first.kind === "add";
         const at = (line: DiffLine) => (added ? line.newLine : line.oldLine) ?? 0;
         const before = hunk.lines.slice(0, hunk.lines.indexOf(first)).filter(l => l.kind !== (added ? "del" : "add")).map(l => l.content);
-        const code = lines.some((line, i) => /[\p{L}\p{N}]/u.test(line.content) &&
-          !isCommentLine(path, line.content, [...before, ...lines.slice(0, i).map(l => l.content)]));
+        const code = lines.some((line, i) => isTellingLine(path, line.content, [...before, ...lines.slice(0, i).map(l => l.content)]));
         if (!code) return;
         changes.push({ path, change: added ? "added" : "removed", line: at(first), endLine: at(lines[lines.length - 1] ?? first),
           code: lines.map(l => l.content).join("\n") });

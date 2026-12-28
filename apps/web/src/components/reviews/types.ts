@@ -170,6 +170,8 @@ export interface ReviewDetail {
   regressions?: {
     /** The memories could not be compared with the pull request. */
     unavailable: boolean;
+    /** The comparison has not finished yet. */
+    pending?: boolean;
     checks: {
       id: string;
       status: "alert" | "inconclusive";

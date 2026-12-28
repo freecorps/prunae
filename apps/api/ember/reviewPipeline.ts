@@ -519,6 +519,8 @@ export function completer(
   start: Doc<"llmEndpoints">,
   subject: Id<"reviews"> | LocalSubject,
   endpoints: readonly Doc<"llmEndpoints">[],
+  /** Ledger stage of every call, when it is not the one each call names. */
+  stage?: string,
 ): CompleteFn {
   const local = typeof subject === "string" ? undefined : subject;
   const reviewId = typeof subject === "string" ? subject : undefined;
@@ -565,7 +567,7 @@ export function completer(
       await ctx.runMutation(internal.usage.record, {
         endpointId: endpoint._id,
         ...(reviewId !== undefined ? { reviewId } : {}),
-        stage: local ? "local_review" : meta.stage,
+        stage: local ? "local_review" : stage ?? meta.stage,
         model,
         inputTokens: usage.inputTokens,
         cachedInputTokens: usage.cachedInputTokens,
