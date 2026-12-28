@@ -16,6 +16,7 @@ components freshly using Ember and FreeCorps conventions.
 | Path | Package | Responsibility |
 |---|---|---|
 | `packages/core` | `@freecorps/prunae-core` | Pure, runtime-agnostic TypeScript: unified diff parser, file filters, PR chunking, finding/verdict/grouping logic, token & OpenDesign cost math. Zero `node:*` or Cloudflare-only imports. |
+| `packages/cli` | `@freecorps/prunae-cli` | The `prunae review` command (Node). The only package that runs local Git, always with fixed arguments and no shell. Never logs the token or sends anything it did not list first. |
 | `apps/api` | `@freecorps/prunae-api` | Ember `0.12.x` backend: schema, `global:main` webhook directory, per-org shard functions, GitHub App auth & API client, LLM gateway, `@freecorps/ember-workflows` staged pipeline, `@freecorps/ember-workpool` concurrency governor, `@freecorps/ember-agent` PR chat. |
 | `apps/web` | `@freecorps/prunae-web` | Reactive dashboard: Vite+ (`vp`), React 19, Tailwind CSS, Better Auth client, `@freecorps/ember-react`. Must remain same-origin with `apps/api`. |
 
@@ -84,7 +85,7 @@ bun run check
 This runs:
 1. `bun run typecheck` (`packages/core`, `apps/api` with `ember codegen`, `apps/web`)
 2. `bun run lint` (`vp check` on `apps/web`)
-3. `bun run test` (`packages/core` Vitest, `apps/api` real `workerd`/Miniflare Vitest, `apps/web` happy-dom Vitest)
+3. `bun run test` (`packages/core` Vitest, `packages/cli` against real Git repositories, `apps/api` real `workerd`/Miniflare Vitest, `apps/web` happy-dom Vitest)
 4. `bun run build:web` (`vp build`)
 
 ## Security rules

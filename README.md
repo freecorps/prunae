@@ -25,6 +25,7 @@
 | `packages/core` | Pure TypeScript domain engine (`@freecorps/prunae-core`): unified diff parser, file filter, hunk line-mapper, PR chunker, zero-dep symbol/import extractor, secret scanner, Mermaid walkthrough, grouping/verdict, quality scoring, dependency parser & autofix path guards |
 | `apps/api` | Ember `0.12.x` backend (`@freecorps/prunae-api`): 279 functions & 41 tables across `global:main` routing directory and isolated per-org SQLite Durable Objects (`org:<key>`), R2 storage, Workflows, Workpool, Webhooks, Audit & MCP |
 | `apps/web` | Reactive web dashboard + Cloudflare Worker same-origin proxy (`@freecorps/prunae-web`): Overview/Onboarding, Live Reviews & Findings, Repositories, Ask `@prunae` Chat, Quality Lab, Learned Rules, Costs & Models, Settings |
+| `packages/cli` | `prunae review` (`@freecorps/prunae-cli`): sends local changes for a private review before a push |
 | `docs/PLAN.md` | Product specification & roadmap |
 | `docs/ARCHITECTURE.md` | Technical contracts: sharding, R2 blob layout, staged workflow DAG, workpool lanes |
 | `docs/CONFIG.md` | Review configuration: levels, org/repository/`.prunae.yaml` precedence, every key, the cost guard |
@@ -51,7 +52,7 @@ Every git worktree gets its own ports and Ember dev state: `bun run worktree:cre
 - **Dashboard:** [https://prunae.dev](https://prunae.dev)
 - **GitHub App:** **`@prunae`** ([github.com/apps/prunae](https://github.com/apps/prunae) / `prunae[bot]`)
 - **MCP Endpoint:** `POST https://prunae.dev/mcp` (JSON-RPC 2.0, Bearer JWT)
-- **Local Reviews:** `POST https://prunae.dev/local-reviews/<owner>/<repo>` (off by default; see [docs/CONFIG.md](docs/CONFIG.md#local-reviews-pilot))
+- **Local Reviews:** `POST https://prunae.dev/local-reviews/<owner>/<repo>` or the `prunae review` command (off by default; see [docs/CONFIG.md](docs/CONFIG.md#local-reviews-pilot))
 - **README Status Badge:** `https://prunae.dev/badges/<owner>/<repo>.svg`
 
 ## RouterPlus Pass
