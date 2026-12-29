@@ -250,7 +250,7 @@ function FindingItem({
 
       <CollapsibleContent className="data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-150 motion-reduce:animate-none">
         <div className="space-y-3 border-t border-border bg-muted/20 px-3 py-3 pl-9">
-          <p className="text-[12.5px] leading-relaxed text-foreground/90">
+          <p className="text-[12.5px] leading-relaxed whitespace-pre-line text-foreground/90">
             <InlineCode text={finding.body} />
           </p>
 

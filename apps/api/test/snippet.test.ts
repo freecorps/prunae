@@ -47,6 +47,15 @@ describe("findingSnippet", () => {
     expect(findingSnippet(added(code), 3)!.code).toBe("[REDACTED]\n[REDACTED]\ndone\n}");
   });
 
+  it("keeps the code after a line that only mentions a key mark", () => {
+    const code = ["const begins = /-----BEGIN [A-Z ]+-----/.test(line);", "const ends = isEnd(line);", "return begins;"];
+    expect(findingSnippet(added(code), 2)!.code).toBe("const begins = /[REDACTED]\nconst ends = isEnd(line);\nreturn begins;");
+  });
+
+  it("still masks other credentials", () => {
+    expect(findingSnippet(added([`const t = "ghp_${"a".repeat(36)}";`]), 1)!.code).not.toContain("aaaa");
+  });
+
   it("stays fast on huge lines of base64 punctuation", () => {
     const huge = `${"/".repeat(100_000)} a b`;
     expect(findingSnippet(added([huge, huge]), 1)!.code).toHaveLength(1003);

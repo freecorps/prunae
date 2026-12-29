@@ -54,6 +54,12 @@ function maskPem(lines: readonly string[]): string[] {
   return lines.map((line, i) => (hidden[i] ? "[REDACTED]" : line));
 }
 
+/**
+ * Blanks a `BEGIN` mark up to the end of its line. Keys are gone by now (`maskPem`), so what is left is code that only
+ * mentions the mark, and `redactText` would hide everything after it.
+ */
+const maskPemMention = (line: string) => line.replace(/-----BEGIN.*?(?:-----END[^-]*-----|$)/g, "[REDACTED]");
+
 /** Head-side lines around `[line, endLine]`, within the hunk that holds `line`. `null` when the diff does not show it. */
 export function findingSnippet(file: DiffFile | undefined, line: number, endLine = line): FindingSnippet | null {
   for (const hunk of file?.hunks ?? []) {
@@ -62,7 +68,7 @@ export function findingSnippet(file: DiffFile | undefined, line: number, endLine
     const from = line - MARGIN;
     const masked = maskPem(head.map((l) => l.content));
     const shown = head.map((l, i) => ({ newLine: l.newLine!, content: masked[i]! })).filter((l) => l.newLine >= from && l.newLine <= Math.max(line, endLine) + MARGIN).slice(0, MAX_LINES);
-    const code = redactText(shown.map((l) => l.content).join("\n"));
+    const code = redactText(shown.map((l) => maskPemMention(l.content)).join("\n"));
     return {
       code: code.split("\n").map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l)).join("\n"),
       startLine: shown[0]!.newLine,
