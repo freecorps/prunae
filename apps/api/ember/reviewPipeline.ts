@@ -1906,6 +1906,9 @@ function errorStatus(error: unknown): number | null {
   return typeof status === "number" ? status : null;
 }
 
+const APPROVAL_PENDING = "\n\nApproval pending. Required checks are still running; Prunae approves this revision if they pass within an hour.";
+const APPROVAL_WITHHELD = "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+
 async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued: CritiqueStepSummary): Promise<PublishStepSummary> {
   const runtime = getReviewRuntime();
   const now = nowFn();
@@ -2036,9 +2039,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     if (state !== "ready") {
       publication.event = "COMMENT";
       approveLater = state === "pending";
-      const notice = approveLater
-        ? "\n\nApproval pending. Required checks are still running; Prunae approves this revision if they pass within an hour."
-        : "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+      const notice = approveLater ? APPROVAL_PENDING : APPROVAL_WITHHELD;
       publication.body += notice;
       publication.fallbackBody += notice;
       publication.checkRun.summary += notice;
@@ -2108,7 +2109,8 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     try {
       const summary = reviewPosted
         ? publication.checkRun.summary
-        : `${publication.checkRun.summary}\n\n> [!CAUTION]\n> The review could not be posted to the pull request: ${publishError ?? "unknown error"}`;
+        // Nothing looks at the checks again for a review that is not on the pull request.
+        : `${publication.checkRun.summary.replace(APPROVAL_PENDING, APPROVAL_WITHHELD)}\n\n> [!CAUTION]\n> The review could not be posted to the pull request: ${publishError ?? "unknown error"}`;
       await github.updateCheckRun(repo.owner, repo.name, review.githubCheckRunId, {
         status: "completed",
         conclusion: reviewPosted ? publication.checkRun.conclusion : "failure",

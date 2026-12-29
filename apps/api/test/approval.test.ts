@@ -25,7 +25,7 @@ function submitNothing(): Response {
 let seq = 0;
 
 /** A finished clean review, published while GitHub answered `state` about the PR. Later answers come from `gh.state`. */
-async function cleanReview(state: ApprovalState) {
+async function cleanReview(state: ApprovalState, options: { rejectReview?: boolean } = {}) {
   const org = `approval-${Date.now().toString(36)}-${++seq}`;
   const shard = `org:${org}`;
   const call = (fn: string, args: unknown) => post("/api/_ember/run", { fn, args, shard, as: { subject: "ana", claims: { org } } });
@@ -35,7 +35,7 @@ async function cleanReview(state: ApprovalState) {
   };
   const endpointId = await insert("llmEndpoints", { name: "llm", provider: "opendesign", baseUrl: "https://llm.test/v1", secretRef: "", maxConcurrency: 4, headroomSlots: 0, costScale: 1, enabled: true, updatedAt: 1 });
   const repoId = await insert("repositories", { githubRepoId: 1, owner: org, name: "app", fullName: `${org}/app`, defaultBranch: "main", enabled: true, autoReview: true, timeBudgetSeconds: 300, reviewModel: "test-model", endpointId, updatedAt: 1 });
-  const gh = { state: state as ApprovalState | Error, reviews: [] as { event: string; body: string; commitId: string }[] };
+  const gh = { state: state as ApprovalState | Error, reviews: [] as { event: string; body: string; commitId: string }[], checkSummary: "" };
   const github = {
     getPullRequest: async () => ({ title: "Totals", body: "", author: { login: "dev" }, changedFiles: 1, head: { sha: HEAD }, base: { sha: BASE_SHA } }),
     getPullRequestDiff: async () => DIFF,
@@ -43,12 +43,13 @@ async function cleanReview(state: ApprovalState) {
     getRepoTree: async (_o: string, _r: string, sha: string) => ({ sha, truncated: false, entries: [{ path: PATH, type: "blob", sha: "s", size: 60 }] }),
     getFileContent: async (_o: string, _r: string, path: string) => path === PATH
       ? { kind: "text", path, sha: "s", size: 60, text: "export function total(n: number) {\n  return n + 1;\n}\n" } : { kind: "missing", path },
-    createCheckRun: async () => ({ id: 1 }), updateCheckRun: async () => ({ id: 1 }),
+    createCheckRun: async () => ({ id: 1 }),
+    updateCheckRun: async (_o: string, _r: string, _id: number, update: any) => { gh.checkSummary = update.output?.summary ?? gh.checkSummary; return { id: 1 }; },
     approvalState: async () => {
       if (gh.state instanceof Error) throw gh.state;
       return gh.state;
     },
-    submitPullRequestReview: async (_o: string, _r: string, _n: number, review: any) => { gh.reviews.push(review); return { id: 70 + gh.reviews.length }; },
+    submitPullRequestReview: async (_o: string, _r: string, _n: number, review: any) => { if (options.rejectReview) throw new Error("refused"); gh.reviews.push(review); return { id: 70 + gh.reviews.length }; },
   };
   setReviewRuntime({
     generation: { concernPasses: ["logic"], lookupRounds: 1, intentPass: false, fixRegressionPass: false },
@@ -94,6 +95,14 @@ describe("approval of a clean review", () => {
     gh.state = "ready";
     expect(await retry(2)).toBe("approved");
     expect(gh.reviews[1]).toMatchObject({ event: "APPROVE", commitId: HEAD });
+  });
+
+  it("promises no approval when the review could not be posted", async () => {
+    const { gh, planned } = await cleanReview("pending", { rejectReview: true });
+    expect(gh.checkSummary).toContain("could not be posted");
+    expect(gh.checkSummary).toContain("Approval withheld.");
+    expect(gh.checkSummary).not.toContain("Approval pending.");
+    expect(await planned()).toBe(0);
   });
 
   it("gives up when something else is in the way or the hour is over", async () => {
