@@ -845,6 +845,10 @@ export default defineSchema({
       reviewDefaults: v.optional(v.any()),
       /** Which `.prunae.yaml` `review:` keys repositories may set (default `behavior`: no models, reasoning, budget). */
       repoFileOverrides: v.optional(v.union(v.literal("all"), v.literal("behavior"))),
+      /** Whether repositories the GitHub App gains access to start with auto-review on (default true). */
+      autoReviewNewRepos: v.optional(v.boolean()),
+      /** Whether draft pull requests are reviewed automatically (default false: they wait for "ready for review"). */
+      reviewDrafts: v.optional(v.boolean()),
       updatedAt: v.number(),
     }),
   },

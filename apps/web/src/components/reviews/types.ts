@@ -107,7 +107,8 @@ export interface ReviewPartRow {
 
 export interface CodeSnippet {
   code: string;
-  language: "typescript" | "tsx" | "javascript" | "go" | "json" | "diff";
+  /** Absent: shown without highlighting. */
+  language?: "typescript" | "tsx" | "javascript" | "go" | "json" | "diff";
   startLine: number;
 }
 

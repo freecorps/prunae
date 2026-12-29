@@ -36,6 +36,13 @@ export interface LiveRepositoryDoc {
 }
 
 /** The org layer of review profiles (`profiles:getOrgDefaults`). */
+export interface OrgAutomation {
+  /** Repositories the GitHub App gains access to start with auto-review on. */
+  autoReviewNewRepos: boolean;
+  /** Draft pull requests are reviewed like any other. */
+  reviewDrafts: boolean;
+}
+
 export interface OrgProfile {
   values: ProfileLayer;
   repoFileOverrides: RepoFileOverrides;
@@ -118,9 +125,14 @@ export const LIVE_REFS = {
   reviewsListByRepo: makeFunctionReference<"query", { repoId: string }, LiveReviewDoc[]>("reviews:listByRepo"),
   reviewsGet: makeFunctionReference<"query", { reviewId: string }, LiveReviewGet | null>("reviews:get"),
   /** Finding feedback (accept / dismiss). Lands with the learned-rules loop; until then the call fails loudly. */
+  findingSnippet: makeFunctionReference<"action", { findingId: string }, { code: string; startLine: number } | null>(
+    "findings:snippet",
+  ),
   findingFeedback: makeFunctionReference<"mutation", { findingId: string; feedback: FindingFeedback }, null>(
     "findings:feedback",
   ),
+  automation: makeFunctionReference<"query", Record<string, never>, OrgAutomation>("profiles:getAutomation"),
+  setAutomation: makeFunctionReference<"mutation", Partial<OrgAutomation>, null>("profiles:setAutomation"),
   orgDefaults: makeFunctionReference<"query", Record<string, never>, OrgProfile>("profiles:getOrgDefaults"),
   setOrgDefaults: makeFunctionReference<
     "mutation",
@@ -216,8 +228,13 @@ export interface ReviewsDataValue {
   watch: (reviewId: string | null) => void;
   updateReviewSettings: (updates: ReviewSettingsUpdate[]) => Promise<boolean>;
   sendFeedback: (findingId: string, feedback: FindingFeedback) => Promise<boolean>;
+  /** The code around a finding, or `null` when the diff does not show it. Rejects when it could not be read. */
+  loadSnippet: (findingId: string) => Promise<{ code: string; startLine: number } | null>;
   /** The org's review defaults: `undefined` while loading, `null` when unavailable. */
   orgProfile: OrgProfile | null | undefined;
+  /** When automatic reviews start. `undefined` while loading, `null` when unavailable. */
+  automation: OrgAutomation | null | undefined;
+  saveAutomation: (patch: Partial<OrgAutomation>) => Promise<boolean>;
   /** Replaces the org layer (and, when given, the `.prunae.yaml` cost guard). */
   saveOrgProfile: (values: ProfileLayer, repoFileOverrides?: RepoFileOverrides) => Promise<boolean>;
   /** Replaces one repository's layer. */

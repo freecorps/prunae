@@ -1,9 +1,10 @@
 import { v } from "@freecorps/ember-server";
 import { repoLayerFromRow } from "@freecorps/prunae-core";
 import { fromAuth, internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+import { orgAutomation } from "./profiles";
 
 /** Defaults for a repository Prunae learns about from a webhook (overridable from the dashboard). */
-export const REPO_DEFAULTS = { defaultBranch: "main", autoReview: true, timeBudgetSeconds: 300 } as const;
+export const REPO_DEFAULTS = { defaultBranch: "main", timeBudgetSeconds: 300 } as const;
 
 export const list = query({
   shard: { org: fromAuth("org") },
@@ -122,7 +123,7 @@ export function ensureInstalledRepository(
     fullName: repo.fullName.toLowerCase(),
     defaultBranch: repo.defaultBranch ?? REPO_DEFAULTS.defaultBranch,
     enabled: true,
-    autoReview: REPO_DEFAULTS.autoReview,
+    autoReview: orgAutomation(ctx).autoReviewNewRepos,
     timeBudgetSeconds: REPO_DEFAULTS.timeBudgetSeconds,
     updatedAt: ctx.now,
   });

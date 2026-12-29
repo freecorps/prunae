@@ -12,13 +12,15 @@
  */
 import { refreshPulse } from "./overview";
 import { EmberError, v } from "@freecorps/ember-server";
-import { findingFingerprint } from "@freecorps/prunae-core";
+import { diffFilePath, findingFingerprint, parseUnifiedDiff } from "@freecorps/prunae-core";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { fromAuth, internalMutation, mutation, type MutationCtx } from "./_generated/server";
+import { action, fromAuth, internalMutation, internalQuery, mutation, type MutationCtx } from "./_generated/server";
+import { bucketOf } from "./githubAccess";
 import { scheduleCompletion } from "./llm";
 import { auditLog } from "./rules";
 import { ruleCoversPath } from "../src/context/rulesRetrieval.ts";
+import { findingSnippet, type FindingSnippet } from "../src/review/snippet.ts";
 import { deterministicRuleDraft, ruleDraftMessages } from "../src/rules/draft.ts";
 
 export type FindingFeedback = "helpful" | "dismiss";
@@ -178,6 +180,31 @@ export const feedback = mutation({
       ...(proposeRule !== undefined ? { proposeRule } : {}),
     });
     return null;
+  },
+});
+
+/** Where a finding points, and the archived diff of its review. */
+export const anchor = internalQuery({
+  args: { findingId: v.id("findings") },
+  handler: (ctx, { findingId }) => {
+    const finding = ctx.db.get(findingId);
+    const key = finding && ctx.db.get(finding.reviewId)?.r2DiffKey;
+    if (!finding || !key) return null;
+    return { key, path: finding.path, line: finding.line, ...(finding.endLine !== undefined ? { endLine: finding.endLine } : {}) };
+  },
+});
+
+/** The code around a finding, read from R2 when its card opens. `null` when the review's diff does not show it. */
+export const snippet = action({
+  shard: { org: fromAuth("org") },
+  args: { findingId: v.id("findings") },
+  handler: async (ctx, { findingId }): Promise<FindingSnippet | null> => {
+    const at = await ctx.runQuery(internal.findings.anchor, { findingId });
+    const bucket = bucketOf(ctx);
+    const diff = at && bucket ? await bucket.get(at.key) : null;
+    if (!at || !diff) return null;
+    const file = parseUnifiedDiff(await diff.text()).find((f) => diffFilePath(f) === at.path);
+    return findingSnippet(file, at.line, at.endLine);
   },
 });
 

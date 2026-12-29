@@ -207,6 +207,14 @@ repository layer it is dropped silently, so dashboards saved before the change k
 Validation, the YAML reader, provenance, the dashboard editors, the effective config panel and the YAML export pick
 it up with no other change.
 
+## Automatic reviews
+
+Settings → Automatic reviews holds two switches for the whole organization. They are not review settings: neither
+`.prunae.yaml` nor a repository's profile can change them.
+
+- **Auto-review new repositories** (on): the auto-review state a repository starts with. Existing ones keep theirs.
+- **Review draft pull requests** (off): when off, a draft waits until it is marked ready. `@prunae review` always works.
+
 ## CI failure analysis (pilot)
 
 In GitHub App settings, grant **Actions: read-only**, subscribe to **Workflow run** and approve the

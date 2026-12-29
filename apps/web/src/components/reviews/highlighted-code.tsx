@@ -3,7 +3,7 @@ import type { CodeSnippet } from "./types";
 
 export interface HighlightedCodeProps {
   code: string;
-  language: CodeSnippet["language"];
+  language: NonNullable<CodeSnippet["language"]>;
   /** Adds AI Elements' copy button (committable suggestions). */
   onCopy?: () => void;
 }

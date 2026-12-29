@@ -1,9 +1,10 @@
 import { ChevronRight, ExternalLink, ThumbsDown, ThumbsUp } from "lucide-react";
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { InlineCode } from "@/components/common/inline-code";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { useReviewsData } from "@/lib/use-reviews-data";
 import { cn } from "@/lib/utils";
 import {
   dropExplanation,
@@ -11,13 +12,49 @@ import {
   githubCommentUrl,
   groupFindings,
   isRunning,
+  languageOf,
   SEVERITY_LABEL,
   type FindingGroup,
 } from "./format";
 import { GradeBadge, SeverityMark } from "./review-badges";
-import type { FindingFeedback, FindingRow, ReviewDetail } from "./types";
+import type { CodeSnippet, FindingFeedback, FindingRow, ReviewDetail } from "./types";
 
 const HighlightedCode = lazy(() => import("./highlighted-code"));
+
+/** The code a finding points at. Live findings read it from the archived diff when their card opens. */
+function FindingCode({ finding }: { finding: FindingRow }) {
+  const { loadSnippet } = useReviewsData();
+  const [snippet, setSnippet] = useState<CodeSnippet | "failed" | null>(finding.snippet ?? null);
+
+  useEffect(() => {
+    if (finding.snippet) return;
+    let current = true;
+    const language = languageOf(finding.path);
+    loadSnippet(finding.id).then(
+      (loaded) => current && setSnippet(loaded && { ...loaded, ...(language ? { language } : {}) }),
+      () => current && setSnippet("failed"),
+    );
+    return () => {
+      current = false;
+    };
+    // Once per opened card: the archived diff never changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finding.id]);
+
+  if (snippet === "failed") return <p className="text-[12px] text-muted-foreground">The code could not be loaded.</p>;
+  if (!snippet) return null;
+  return (
+    <Snippet label={`${finding.path} · L${snippet.startLine}`}>
+      {snippet.language ? (
+        <Suspense fallback={<PlainCode code={snippet.code} />}>
+          <HighlightedCode code={snippet.code} language={snippet.language} />
+        </Suspense>
+      ) : (
+        <PlainCode code={snippet.code} />
+      )}
+    </Snippet>
+  );
+}
 
 export interface FindingsInspectorProps {
   detail: ReviewDetail;
@@ -217,20 +254,14 @@ function FindingItem({
             <InlineCode text={finding.body} />
           </p>
 
-          {finding.snippet ? (
-            <Snippet label={`${finding.path} · L${finding.snippet.startLine}`}>
-              <Suspense fallback={<PlainCode code={finding.snippet.code} />}>
-                <HighlightedCode code={finding.snippet.code} language={finding.snippet.language} />
-              </Suspense>
-            </Snippet>
-          ) : null}
+          <FindingCode finding={finding} />
 
           {finding.suggestion ? (
             <Snippet label="Suggested change" accent>
               <Suspense fallback={<PlainCode code={finding.suggestion} />}>
                 <HighlightedCode
                   code={finding.suggestion}
-                  language={finding.snippet?.language ?? "typescript"}
+                  language={finding.snippet?.language ?? languageOf(finding.path) ?? "typescript"}
                   onCopy={() => toast.success("Suggestion copied")}
                 />
               </Suspense>

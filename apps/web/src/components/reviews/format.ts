@@ -1,6 +1,7 @@
 import {
   ACTIVE_STATUSES,
   SEVERITIES,
+  type CodeSnippet,
   type FindingRow,
   type ReviewDetail,
   type ReviewRow,
@@ -315,4 +316,22 @@ export function defaultDetailTab(detail: ReviewDetail | null | undefined): Detai
   if (!detail) return "findings";
   const visibleFindings = detail.findings.filter((f) => f.critiqueGrade !== "dismissed").length;
   return isRunning(detail.review.status) && visibleFindings === 0 ? "pipeline" : "findings";
+}
+
+const LANGUAGES: Readonly<Record<string, NonNullable<CodeSnippet["language"]>>> = {
+  ts: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  tsx: "tsx",
+  jsx: "tsx",
+  js: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  go: "go",
+  json: "json",
+};
+
+/** Highlighter grammar of a path, when the dashboard ships one. */
+export function languageOf(path: string): CodeSnippet["language"] {
+  return LANGUAGES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()];
 }

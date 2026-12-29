@@ -40,7 +40,8 @@ function LiveRulesData({ shard, children }: { shard: string; children: ReactNode
   const listState = useQueryState(RULES_REFS.list, {}, { shard });
   const createRule = useMutation(RULES_REFS.create, { shard });
   const updateRule = useMutation(RULES_REFS.update, { shard });
-  const removeRule = useMutation(RULES_REFS.remove, { shard });
+  const approveRule = useMutation(RULES_REFS.approve, { shard });
+  const rejectRule = useMutation(RULES_REFS.reject, { shard });
   const { repositories } = useReviewsData();
 
   const repoNames = useMemo(() => new Map(repositories.map((r) => [r.id, r.fullName])), [repositories]);
@@ -65,9 +66,8 @@ function LiveRulesData({ shard, children }: { shard: string; children: ReactNode
       rules,
       approve: (ruleId, edits) =>
         outcome(
-          updateRule.safe({
+          approveRule.safe({
             ruleId,
-            active: true,
             ...(edits
               ? {
                   rule: edits.rule.trim(),
@@ -78,7 +78,7 @@ function LiveRulesData({ shard, children }: { shard: string; children: ReactNode
           }),
           "The API did not approve the rule.",
         ),
-      reject: (ruleId) => outcome(removeRule.safe({ ruleId }), "The API did not reject the rule."),
+      reject: (ruleId) => outcome(rejectRule.safe({ ruleId }), "The API did not reject the rule."),
       create: (input) =>
         outcome(
           createRule.safe({
@@ -103,7 +103,7 @@ function LiveRulesData({ shard, children }: { shard: string; children: ReactNode
         ),
       setActive: (ruleId, active) => outcome(updateRule.safe({ ruleId, active }), "The API did not accept the change."),
     }),
-    [listState, rules, outcome, createRule, updateRule, removeRule],
+    [listState, rules, outcome, createRule, updateRule, approveRule, rejectRule],
   );
 
   return <RulesDataContext.Provider value={value}>{children}</RulesDataContext.Provider>;

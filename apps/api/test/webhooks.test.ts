@@ -210,6 +210,37 @@ describe("installation directory sync", () => {
 describe("pull_request dispatch", () => {
   const base = { installationId: 2001, repoId: 701, fullName: "Initech/tps", number: 7 };
 
+  it("follows the organization's automatic review settings", async () => {
+    const shard = "org:globex-auto";
+    const pr = { installationId: 2101, repoId: 751, fullName: "Globex-Auto/first", number: 1 };
+    await deliver("installation", installationCreated(2101, "Globex-Auto", [repo(751, "Globex-Auto/first")]));
+    expect(await runAsMember("profiles:getAutomation", {}, shard)).toEqual({ autoReviewNewRepos: true, reviewDrafts: false });
+
+    // Each switch is saved on its own, next to the review defaults.
+    await runAsMember("profiles:setAutomation", { reviewDrafts: true }, shard);
+    await runAsMember("profiles:setOrgDefaults", { values: { level: "quiet" } }, shard);
+    await runAsMember("profiles:setAutomation", { autoReviewNewRepos: false }, shard);
+    expect(await runAsMember("profiles:getAutomation", {}, shard)).toEqual({ autoReviewNewRepos: false, reviewDrafts: true });
+    expect((await runAsMember("profiles:getOrgDefaults", {}, shard)).values).toEqual({ level: "quiet" });
+
+    // A draft is reviewed when it opens; marking the same head ready does not review it again.
+    const opened = await deliver("pull_request", pullRequestEvent("opened", { ...pr, draft: true, headSha: "auto0001" }));
+    expect(opened.body.dispatch).toMatchObject({ kind: "review", trigger: "opened", status: "enqueued" });
+    const ready = await deliver("pull_request", pullRequestEvent("ready_for_review", { ...pr, headSha: "auto0001" }));
+    expect(ready.body.dispatch).toMatchObject({ status: "skipped", reason: "duplicate_head_sha" });
+
+    // A new repository starts with auto-review off, however Prunae learns about it; existing ones keep theirs.
+    await deliver("installation_repositories", {
+      action: "added", installation: { id: 2101, account: account("Globex-Auto"), suspended_at: null },
+      repositories_added: [repo(752, "Globex-Auto/second")], repositories_removed: [], sender: { login: "hhs0001", type: "User" },
+    });
+    const auto = Object.fromEntries((await rows(shard, "repositories")).map((r) => [r.githubRepoId, r.autoReview]));
+    expect(auto).toEqual({ 751: true, 752: false });
+    const second = { ...pr, repoId: 752, fullName: "Globex-Auto/second" };
+    expect((await deliver("pull_request", pullRequestEvent("opened", { ...second, headSha: "auto0002" }))).body.dispatch)
+      .toMatchObject({ status: "skipped", reason: "auto_review_off" });
+  });
+
   it("enqueues reviews on the org shard, skipping drafts and duplicate head SHAs", async () => {
     await deliver("installation", installationCreated(2001, "Initech", [repo(701, "Initech/tps")]));
 

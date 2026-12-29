@@ -9,6 +9,7 @@ import { WorkflowManager } from "@freecorps/ember-workflows";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { components, fromAuth, internalMutation, internalQuery, mutation, query, type DatabaseReader, type MutationCtx } from "./_generated/server";
+import { orgAutomation } from "./profiles";
 import { ensureInstalledRepository } from "./repos";
 import { SEVERITIES } from "@freecorps/prunae-core";
 import { vFindingVerifier } from "../src/review/verifierRow.ts";
@@ -236,7 +237,7 @@ export const enqueue = mutation({
   handler: (ctx, args) => startReview(ctx, args),
 });
 
-export type WebhookEnqueueSkipReason = "repo_disabled" | "auto_review_off" | "duplicate_head_sha" | "pr_ignored";
+export type WebhookEnqueueSkipReason = "repo_disabled" | "auto_review_off" | "duplicate_head_sha" | "pr_ignored" | "draft";
 
 export type WebhookEnqueueResult =
   | {
@@ -249,12 +250,13 @@ export type WebhookEnqueueResult =
       /** The completed review this follow-up round builds on (incremental diff, carried-forward findings). */
       priorReviewId?: Id<"reviews">;
     }
-  | { status: "skipped"; reason: WebhookEnqueueSkipReason; repoId: Id<"repositories">; reviewId?: Id<"reviews"> };
+  | { status: "skipped"; reason: WebhookEnqueueSkipReason; repoId?: Id<"repositories">; reviewId?: Id<"reviews"> };
 
 /**
  * Webhook entry point on `org:<key>` (called by `ember/http.ts` through `ctx.onShard`). Creates the repository row
  * if the directory routed an unseen repository here, then applies the review gates:
  * - the repository must be enabled;
+ * - automatic triggers skip a `draft` unless the org reviews drafts (a skipped draft creates no repository row);
  * - automatic triggers (`opened` / `synchronize`) need `autoReview` and skip a `(repoId, headSha)` that already has
  *   an active, completed or failed review (a re-sent event never retries a failed review on its own);
  * - `mention` (an explicit `@prunae review`) ignores `autoReview` and only skips while a review is still active;
@@ -275,14 +277,17 @@ export const enqueueFromWebhook = internalMutation({
     baseSha: v.string(),
     headSha: v.string(),
     trigger: vReviewTrigger,
+    draft: v.optional(v.boolean()),
     rest: v.optional(v.boolean()),
   },
-  handler: (ctx, { githubRepoId, fullName, defaultBranch, rest, ...pr }): WebhookEnqueueResult => {
+  handler: (ctx, { githubRepoId, fullName, defaultBranch, draft, rest, ...pr }): WebhookEnqueueResult => {
     const existing = ctx.db
       .query("repositories")
       .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", githubRepoId))
       .first();
     if (existing && !existing.enabled) return { status: "skipped", reason: "repo_disabled", repoId: existing._id };
+    const automatic = pr.trigger === "opened" || pr.trigger === "synchronize";
+    if (automatic && draft && !orgAutomation(ctx).reviewDrafts) return { status: "skipped", reason: "draft" };
 
     const repoId = existing
       ? existing._id
@@ -292,9 +297,7 @@ export const enqueueFromWebhook = internalMutation({
       ctx.db.patch(existing._id, { defaultBranch, updatedAt: ctx.now });
     }
 
-    const automatic = pr.trigger === "opened" || pr.trigger === "synchronize";
-    const autoReview = existing?.autoReview ?? true;
-    if (automatic && !autoReview) return { status: "skipped", reason: "auto_review_off", repoId };
+    if (automatic && ctx.db.get(repoId)?.autoReview === false) return { status: "skipped", reason: "auto_review_off", repoId };
     // `@prunae ignore` mutes automatic rounds of this PR; an explicit `@prunae review` still runs.
     if (automatic && isPullRequestIgnored(ctx, repoId, pr.prNumber)) return { status: "skipped", reason: "pr_ignored", repoId };
 

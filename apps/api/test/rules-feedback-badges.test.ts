@@ -301,6 +301,45 @@ describe("rules governance", () => {
   });
 });
 
+describe("findings:snippet", () => {
+  const PATH = "src/payments/charge.ts";
+  const FILE = [`diff --git a/${PATH} b/${PATH}`, `--- a/${PATH}`, `+++ b/${PATH}`];
+  const call = async (findingId: string, shard: string) => {
+    const res = await SELF.fetch(`${BASE}/api/action`, { method: "POST", headers: userOf(shard), body: JSON.stringify({ fn: "findings:snippet", args: { findingId }, shard }) });
+    return { status: res.status, body: (await res.json()) as any };
+  };
+
+  it("returns the head-side code around a finding from its review's diff, redacted", async () => {
+    const { shard, repoIds } = await install("Snipco", 8151, [{ id: 81_501, name: "pay" }]);
+    const repoId = repoIds.pay!;
+    const key = "diffs/snipco/pay/1/head.diff";
+    await env.EMBER_FILES.put(key, [
+      ...FILE, "@@ -8,9 +8,10 @@", ...["a8", "a9", "a10"].map((l) => ` ${l}`), "-old11", "+new11", '+const key = "sk-live-0123456789abcdefghijkl";',
+      ...["a13", "a14", "a15", "a16", "a17"].map((l) => ` ${l}`), "@@ -40,1 +41,1 @@", " far", "",
+    ].join("\n"));
+    const reviewId = await seedReview(shard, repoId, { r2DiffKey: key });
+    const inDiff = await seedFinding(shard, repoId, reviewId, { path: PATH, line: 12 });
+    const { status, body } = await call(inDiff, shard);
+    expect(status, JSON.stringify(body)).toBe(200);
+    expect(body.value.startLine).toBe(8);
+    const lines = body.value.code.split("\n");
+    expect(lines.slice(0, 4)).toEqual(["a8", "a9", "a10", "new11"]);
+    expect(lines.slice(5)).toEqual(["a13", "a14", "a15", "a16"]);
+    expect(body.value.code).not.toContain("sk-live-0123456789");
+
+    // Outside the diff, in another file, or without an archived diff: nothing to show.
+    for (const fields of [{ line: 30 }, { path: "src/other.ts" }]) {
+      expect((await call(await seedFinding(shard, repoId, reviewId, fields), shard)).body.value).toBeNull();
+    }
+    const bare = await seedFinding(shard, repoId, await seedReview(shard, repoId));
+    expect((await call(bare, shard)).body.value).toBeNull();
+
+    // Another organization cannot read it.
+    const other = await install("Snipother", 8152, [{ id: 81_502, name: "pay" }]);
+    expect((await call(inDiff, other.shard)).body.value ?? null).toBeNull();
+  });
+});
+
 describe("rule retrieval", () => {
   const rules: RetrievableRule[] = [
     { id: "sql", rule: "Use parameterized SQL queries; never interpolate user input into query strings.", pathGlob: "src/db/**", active: true, hitCount: 10 },
