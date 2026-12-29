@@ -37,7 +37,7 @@ export async function installationIdOf(ctx: ActionCtx, fullName: string): Promis
 }
 
 /** The repository's GitHub adapter, or `null` when none is configured. */
-export async function githubForRepo(ctx: ActionCtx, repo: Doc<"repositories">): Promise<ReviewGitHub | null> {
+export async function githubForRepo(ctx: ActionCtx, repo: Pick<Doc<"repositories">, "owner" | "name" | "fullName">): Promise<ReviewGitHub | null> {
   const runtime = getReviewRuntime();
   const installationId = await installationIdOf(ctx, repo.fullName);
   try {
