@@ -322,7 +322,8 @@ an unknown repository and one of another organization all get the same `401`. `b
 `410` expired, `413` over 512 KB or 300 files, `422` no changes, a path outside the repository or a possible secret,
 `429` over a limit (with `Retry-After`), `503` storage unavailable. A possible secret is reported by file and line,
 never by value, and nothing is stored. A real-looking key counts even beside a word like "example", and so does a
-credential file such as `.env` in a test folder; templates (`.env.example`) do not.
+credential file such as `.env` in a test folder; templates (`.env.example`) do not. Besides known key formats, it covers
+passwords written out next to their name (`password: "…"`), except in test and sample files.
 
 The base files are read from GitHub and the changed files are rebuilt in memory, so the review uses the same profile,
 instructions, learned rules, evidence gates and verifier as a pull request. It creates no pull request, comment, check
@@ -353,7 +354,8 @@ prunae review --base main       # everything since your branch left main, commit
 
 It prints the destination, base commit, files and volume before sending, and asks for confirmation the first time for each
 server and repository. Without a terminal it needs `--yes`. Binaries, files `.gitignore` names (even when tracked) and
-`--exclude` matches are left out, and untracked files are never sent. A possible secret blocks the whole request; there is
+`--exclude` matches are left out, and untracked files are never sent. `--exclude` globs start at the repository root, and
+one that matches no changed file prints a warning; on Windows, `\` works like `/`. A possible secret blocks the whole request; there is
 no option to send it anyway. Lock and generated files are sent, but the repository's filters keep them from the model.
 The review compares with the base commit on GitHub: when the last commit is not pushed, use `--base <pushed branch>`.
 

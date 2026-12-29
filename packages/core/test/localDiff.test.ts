@@ -69,6 +69,32 @@ describe("checkLocalDiff", () => {
     expect(scanDiffForSecrets(parseUnifiedDiff(add(`const t = "${TOKEN}"; // see example`)))).toEqual([]);
   });
 
+  it("refuses AWS secret keys, Prunae tokens and passwords, without echoing them", () => {
+    // Put together here, so no literal credential is committed.
+    const [aws, prl, pass] = ["wJq7rX9tnF2MIvK7+DbGzPx", "R8vKq2LmZ9xT4bWn7YcH3jDf6GpS", "Xk29!fjq"].map((s, i) => s + ["RfiC8Yq3LkEdTz4Mu", "1aEu5NkVq8Zt2Lw", "Lw83zP"][i]!) as [string, string, string];
+    const add = (line: string, path = "src/a.ts") => diffOf(path, `@@ -1 +1 @@\n-a\n+${line}\n`);
+    for (const [line, value, path] of [
+      [`AWS_SECRET_ACCESS_KEY=${aws}`, aws, "deploy.sh"], [`secretAccessKey: "${aws}",`, aws], [`const t = "prl_${prl}";`, prl],
+      [`password: '${pass}',`, pass], [`DB_PASSWORD=${pass}`, pass, "app.properties"], [`  password: ${pass} # prod`, pass, "config/app.yml"],
+    ] as [string, string, string?][]) {
+      const result = checkLocalDiff(add(line, path));
+      expect(result, line).toMatchObject({ code: "secrets_detected" });
+      expect(JSON.stringify(result)).not.toContain(value);
+    }
+  });
+
+  it("does not take ordinary code for a password or a key", () => {
+    const add = (line: string, path = "src/a.ts") => diffOf(path, `@@ -1 +1 @@\n-a\n+${line}\n`);
+    for (const line of [
+      "password = newPassword2", "password: hashPassword2(input),", 'type: "password"', 'password: "forgot-password-2"', 'password: "Enter your Password 1!"', 'password: "/Reset/v2/form"',
+      "const password = process.env.DB_PASSWORD_2;", 'password: "${DB_Password1}"', 'secretAccessKey: env.AWS_SECRET_ACCESS_KEY,', "const prl_total = 1;",
+    ]) expect(code(add(line)), line).toBe("ok");
+    expect(code(add("password: ${DB_PASSWORD1}", "app.yml"))).toBe("ok");
+    expect(code(add('password: "Xk29!fjqLw83zP"', "test/login.test.ts"))).toBe("ok");
+    // A guess is reason enough not to send, not to accuse a pull request.
+    expect(scanDiffForSecrets(parseUnifiedDiff(add('password: "Xk29!fjqLw83zP"')))).toEqual([]);
+  });
+
   it("takes a file that became a symlink as one modified file", () => {
     const typechange = "diff --git a/l b/l\ndeleted file mode 100644\n--- a/l\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"
       + "diff --git a/l b/l\nnew file mode 120000\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+k.ts\n\\ No newline at end of file\n";

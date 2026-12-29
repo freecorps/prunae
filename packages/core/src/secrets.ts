@@ -20,6 +20,9 @@ export const SECRET_RULE_IDS = [
   "slack_token",
   "private_key",
   "database_url",
+  "aws_secret_key",
+  "prunae_token",
+  "password",
 ] as const;
 export type SecretRuleId = (typeof SECRET_RULE_IDS)[number];
 
@@ -50,6 +53,11 @@ export interface SecretScanOptions {
    * is judged: for text about to leave a machine, a real key next to the word "example" is still a leak.
    */
   skipPlaceholderLines?: boolean;
+  /**
+   * Also report literal passwords (`password: "…"`), outside test and sample files (default false). They have no shape
+   * of their own, so a hit is a reason not to send the text, not a proven leak.
+   */
+  passwords?: boolean;
 }
 
 interface SecretRule {
@@ -63,7 +71,7 @@ interface SecretRule {
   /** Custom mask (connection strings keep their scheme, user and host). */
   mask?: (match: RegExpExecArray) => string;
   /** Extra veto on a match. */
-  reject?: (match: RegExpExecArray) => boolean;
+  reject?: (match: RegExpExecArray, path: string) => boolean;
 }
 
 const MASK = "****...****";
@@ -73,6 +81,14 @@ const prefixOf = (re: RegExp) => (m: RegExpExecArray) => re.exec(m[0])?.[0] ?? "
 const LOCAL_HOSTS = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|db|database|postgres|mysql|redis|mongo|mongodb)(?::\d+)?$/i;
 
 const PLACEHOLDER_PASSWORDS = /^(?:password|passwd|pass|pwd|secret|changeme|change_me|admin|root|postgres|mysql|redis|test|testing|example|dummy|sample|user|username|guest|default|\*+|x+|\.+|-+)$/i;
+
+/** Files whose unquoted values are text. In code, `password = newPassword2` names a variable. */
+const CONFIG_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$|\.(?:env|ya?ml|properties|ini|toml|conf|cfg)$/i;
+
+/** Upper case, lower case, digits, symbols: three of them read as a password, not as a word, a slug or a path. */
+function looksLikePassword(value: string): boolean {
+  return [/[a-z]/, /[A-Z]/, /\d/, /[^\w\s./:-]/].filter((kind) => kind.test(value)).length >= 3 && !/passw|secret|change/i.test(value);
+}
 
 const RULES: readonly SecretRule[] = [
   {
@@ -132,6 +148,33 @@ const RULES: readonly SecretRule[] = [
       if (/[${}<>%[\]]/.test(password)) return true; // templated: ${DB_PASSWORD}, {{pass}}, <password>, %s
       if (PLACEHOLDER_PASSWORDS.test(password)) return true;
       return LOCAL_HOSTS.test(host);
+    },
+  },
+  {
+    // No prefix of its own: the name next to it says what it is.
+    id: "aws_secret_key",
+    label: "AWS secret access key",
+    pattern: /(?:aws[_-]?secret(?:[_-]?access)?|secret[_-]?access)[_-]?key["'`]?\s*(?::\s*string\s*)?[:=]\s*["'`]?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])/gi,
+    visiblePrefix: () => "",
+    secretPart: (m) => m[1] ?? "",
+  },
+  {
+    id: "prunae_token",
+    label: "Prunae access token",
+    pattern: /\bprl_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g,
+    visiblePrefix: () => "prl_",
+    secretPart: (m) => m[0].slice(4),
+  },
+  {
+    id: "password",
+    label: "password",
+    pattern: /(?:password|passwd|pwd)["'`]?\s*(?::\s*string\s*)?[:=]\s*(?:"([^"\s]{8,128})"|'([^'\s]{8,128})'|([^\s"'`#]{8,128})\s*(?:#.*)?$)/gi,
+    visiblePrefix: () => "",
+    secretPart: (m) => m[1] ?? m[2] ?? m[3] ?? "",
+    reject: (m, path) => {
+      const value = m[1] ?? m[2] ?? m[3] ?? "";
+      if (m[3] !== undefined && !CONFIG_FILE.test(path)) return true;
+      return /^\.{0,2}\/|\$\{|\$\(|\{\{|^<.*>$|^\$\w+$/.test(value) || !looksLikePassword(value);
     },
   },
 ];
@@ -206,9 +249,10 @@ export function scanDiffForSecrets(files: readonly DiffFile[], options: SecretSc
         if (text.length > maxLineLength || text.trim() === "") continue;
         if (skipLines && PLACEHOLDER_LINE.test(text)) continue;
         for (const rule of RULES) {
+          if (rule.id === "password" && !(options.passwords && !isSecretScanExempt(path))) continue;
           rule.pattern.lastIndex = 0;
           for (let m = rule.pattern.exec(text); m !== null; m = rule.pattern.exec(text)) {
-            if (rule.reject?.(m)) continue;
+            if (rule.reject?.(m, path)) continue;
             const secret = rule.secretPart(m);
             if (looksLikePlaceholder(secret) || PLACEHOLDER_LINE.test(secret)) continue;
             const masked = rule.mask ? rule.mask(m) : maskSecret(rule.visiblePrefix(m));

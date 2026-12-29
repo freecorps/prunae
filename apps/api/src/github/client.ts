@@ -164,6 +164,9 @@ export type GitHubClientAuth =
   | { app: InstallationTokenProvider; installationId: InstallationId }
   | { token: string };
 
+/** Check conclusions that satisfy a required check on GitHub: a job skipped by its own `if:` does not block a merge. */
+const PASSING_CONCLUSIONS: ReadonlySet<unknown> = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
+
 /** Whether Prunae may approve a revision now: `pending` when only required checks still run, `blocked` for any other reason. */
 export type ApprovalState = "ready" | "pending" | "blocked";
 
@@ -1019,7 +1022,7 @@ export class GitHubClient {
       const c = asObject(node, "check");
       // Optional CI is advisory. Only this review's own running check can be ignored among required checks.
       if (c.isRequired === false || (checkId !== undefined && c.databaseId === checkId && c.status === "IN_PROGRESS")
-        || c.state === "SUCCESS" || (c.status === "COMPLETED" && c.conclusion === "SUCCESS")) continue;
+        || c.state === "SUCCESS" || (c.status === "COMPLETED" && PASSING_CONCLUSIONS.has(c.conclusion))) continue;
       // A check run has a `status`, a commit status only a `state`.
       const running = typeof c.status === "string" ? c.status !== "COMPLETED" : c.state === "PENDING" || c.state === "EXPECTED";
       if (!running) return "blocked";

@@ -16,6 +16,7 @@ export function describeChanges(changes: LocalChanges, bytes: number, destinatio
     out.push(`Left out: ${changes.leftOut.length}`);
     for (const file of changes.leftOut) out.push(`  ${line(file.path)}  (${file.reason})`);
   }
+  for (const glob of changes.unusedExcludes) out.push(`Warning: --exclude ${line(glob)} matches no changed file. Globs are case-sensitive and start at the repository root.`);
   if (changes.untracked > 0) out.push(`Not tracked by Git, so not sent: ${changes.untracked} file(s). Use git add to include them.`);
   if (!changes.baseIsPushed) out.push("Warning: no remote branch has the base commit, so the review may be partial. Push it or use --base <pushed branch>.");
   return out.join("\n");

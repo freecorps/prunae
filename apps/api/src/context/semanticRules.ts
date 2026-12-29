@@ -69,7 +69,14 @@ export async function searchSemanticRules(
         timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
       }),
     ]);
-    return { scores: new Map(hits.map((hit) => [hit._id, hit._score])) };
+    const scores = new Map(hits.map((hit) => [hit._id, hit._score]));
+    // A full answer was cut: a rule missing from it is at most as close as its last hit. Without a score it would keep
+    // its whole text score and rank above closer rules.
+    if (hits.length >= SEARCH_LIMIT) {
+      const furthest = Math.min(...scores.values());
+      for (const { id } of candidates) if (id !== undefined && !scores.has(id)) scores.set(id, furthest);
+    }
+    return { scores };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   } finally {

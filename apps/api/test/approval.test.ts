@@ -72,7 +72,11 @@ async function cleanReview(state: ApprovalState, options: { rejectReview?: boole
     return runInDurableObject(stub, (_: unknown, state: DurableObjectState) =>
       state.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM _jobs WHERE fn = 'gates:approveWhenReady'").one().n);
   };
-  return { gh, retry, insert, finding, repoId, planned };
+  const webhook = (doc: Record<string, unknown>) => call("reviews:enqueueFromWebhook", {
+    githubRepoId: 1, fullName: `${org}/app`, prNumber: 1, prTitle: "Totals", prAuthor: "dev", baseSha: BASE_SHA, headSha: HEAD, trigger: "opened", ...doc,
+  });
+  const withheld = async () => (await call("reviews:pipelineContext", { reviewId })).review.approvalWithheld;
+  return { withheld, webhook, gh, retry, insert, finding, repoId, planned };
 }
 
 afterEach(() => setReviewRuntime(null));
@@ -125,6 +129,22 @@ describe("approval of a clean review", () => {
     other.gh.state = "ready";
     await other.finding({});
     expect(await other.retry()).toBe("approved");
+  });
+
+  it("approves a clean draft once, when it is marked ready, without another review", async () => {
+    // GitHub's answer for a draft.
+    const { gh, webhook, retry, withheld } = await cleanReview("blocked");
+    gh.state = "ready";
+    // Another event for the same head changes nothing.
+    expect(await webhook({})).toMatchObject({ status: "skipped", reason: "duplicate_head_sha" });
+    expect(await webhook({ ready: true })).toMatchObject({ status: "skipped", reason: "duplicate_head_sha" });
+    for (let i = 0; (await withheld()) !== false && i < 200; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(gh.reviews.map((r) => r.event)).toEqual(["COMMENT", "APPROVE"]);
+    // Back to draft and ready again: it is already approved.
+    expect(await retry()).toBe("stopped");
+    await webhook({ ready: true });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(gh.reviews).toHaveLength(2);
   });
 
   it("does not approve once a newer review of the pull request exists", async () => {

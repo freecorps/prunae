@@ -278,9 +278,11 @@ export const enqueueFromWebhook = internalMutation({
     headSha: v.string(),
     trigger: vReviewTrigger,
     draft: v.optional(v.boolean()),
+    /** The PR just left draft: a review of the same head that could not approve it then gets to now. */
+    ready: v.optional(v.boolean()),
     rest: v.optional(v.boolean()),
   },
-  handler: (ctx, { githubRepoId, fullName, defaultBranch, draft, rest, ...pr }): WebhookEnqueueResult => {
+  handler: (ctx, { githubRepoId, fullName, defaultBranch, draft, ready, rest, ...pr }): WebhookEnqueueResult => {
     const existing = ctx.db
       .query("repositories")
       .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", githubRepoId))
@@ -309,7 +311,10 @@ export const enqueueFromWebhook = internalMutation({
       (r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha &&
         (ACTIVE_REVIEW_STATUSES.includes(r.status) || (automatic && (r.status === "completed" || r.status === "failed"))),
     );
-    if (blocking) return { status: "skipped", reason: "duplicate_head_sha", repoId, reviewId: blocking._id };
+    if (blocking) {
+      if (ready && blocking.approvalWithheld) ctx.scheduler.runAfter(0, internal.gates.approveWhenReady, { reviewId: blocking._id, attempt: 0 });
+      return { status: "skipped", reason: "duplicate_head_sha", repoId, reviewId: blocking._id };
+    }
 
     if (pr.trigger !== "synchronize") {
       const previous = rest ? sameHead.filter((r) => r.prNumber === pr.prNumber && r.baseSha === pr.baseSha && r.status === "completed")
@@ -925,6 +930,15 @@ export const recordCritique = internalMutation({
 /** Waits between looks at the required checks of a clean review: one hour in all. */
 export const APPROVAL_RETRY_MS: readonly number[] = [1, 2, 4, 8, 15, 30].map((minutes) => minutes * 60_000);
 
+/** The approval is on GitHub: no later look at the checks repeats it. */
+export const recordApproval = internalMutation({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    if (ctx.db.get(reviewId)) ctx.db.patch(reviewId, { approvalWithheld: false });
+    return null;
+  },
+});
+
 /**
  * Publication outcome: per-finding status, root-cause group and GitHub comment id, then the review's GitHub review id,
  * posted count and verdict. `status` is omitted for findings whose review could not be submitted (they stay drafts).
@@ -936,6 +950,8 @@ export const recordPublication = internalMutation({
     githubReviewId: v.optional(v.number()),
     /** Only required checks still running kept this review from approving: `gates:approveWhenReady` asks again. */
     approveLater: v.optional(v.boolean()),
+    /** The review is clean and its checks passed, but GitHub did not allow an approval at that moment. */
+    approvalWithheld: v.optional(v.boolean()),
     updates: v.array(
       v.object({
         findingId: v.id("findings"),
@@ -945,7 +961,7 @@ export const recordPublication = internalMutation({
       }),
     ),
   },
-  handler: (ctx, { reviewId, verdict, githubReviewId, approveLater, updates }) => {
+  handler: (ctx, { reviewId, verdict, githubReviewId, approveLater, approvalWithheld, updates }) => {
     const review = ctx.db.get(reviewId);
     if (!review) return { findingsPosted: 0 };
     for (const u of updates) {
@@ -964,6 +980,7 @@ export const recordPublication = internalMutation({
       verdict,
       findingsPosted,
       ...(githubReviewId !== undefined ? { githubReviewId } : {}),
+      ...(approvalWithheld ? { approvalWithheld } : {}),
     });
     if (approveLater) ctx.scheduler.runAfter(APPROVAL_RETRY_MS[0]!, internal.gates.approveWhenReady, { reviewId, attempt: 0 });
     return { findingsPosted };

@@ -23,6 +23,11 @@ describe("findingSnippet", () => {
     ["the last two lines of a key, with neither marker", [BODY[0]!, LAST], 2],
     ["one line of a key, alone in its hunk", [BODY[0]!], 1],
     ["a quoted key, with neither marker", BODY.slice(0, 7).map((l) => `  "${l}\\n" +`), 4],
+    ["a key in Python bytes, with neither marker", BODY.slice(0, 7).map((l) => `    b"${l}\\n"`), 4],
+    ["a key built by appending, with neither marker", [...BODY.slice(0, 7).map((l) => `key += "${l.replace("MIIE", "q7Zk")}";`), `key += "${LAST}";`], 7],
+    ["a key on one line, without its markers", [`KEY=${BODY.map((l) => l.replace("MIIE", "q7Zk")).join("\\n")}\\n${LAST}`], 1],
+    ["a key in one base64 run", ["a: 1", `key: ${BODY.join("")}`, "b: 2"], 2],
+    ["the first line of a key between code", ["const a = 1;", BODY[0]!, "const b = 2;"], 2],
     ["a key whose END is not in the hunk", ["before", BEGIN, ...BODY], 12],
   ])("never shows a private key: the finding is at %s", (_, lines, line) => {
     const snippet = findingSnippet(added(lines), line)!;
@@ -39,6 +44,15 @@ describe("findingSnippet", () => {
 
   it("leaves ordinary code alone", () => {
     const code = ["import { a } from './a.ts';", "const sha =", "  'da39a3ee5e6b4b0d3255bfef95601890afd80709';", "return", "}"];
+    expect(findingSnippet(added(code), 3)!.code).toBe(code.join("\n"));
+  });
+
+  it("leaves lists of hashes, long import paths and integrity values alone", () => {
+    const code = [
+      `a: "${"0a1b2c3d".repeat(8)}",`, `b: "${"4e5f6a7b".repeat(8)}",`,
+      'import { A } from "components/Reviews/FindingsInspector/Panels/index";', 'import { B } from "components/Reviews/FindingsInspector/Header/index";',
+      `"integrity": "sha512-${"aB3dE5gH".repeat(10)}==",`, `"integrity": "sha512-${"zY9xW7vU".repeat(10)}==",`,
+    ];
     expect(findingSnippet(added(code), 3)!.code).toBe(code.join("\n"));
   });
 
@@ -59,6 +73,8 @@ describe("findingSnippet", () => {
   it("stays fast on huge lines of base64 punctuation", () => {
     const huge = `${"/".repeat(100_000)} a b`;
     expect(findingSnippet(added([huge, huge]), 1)!.code).toHaveLength(1003);
+    const nearly = `${"MIIE".repeat(25_000)}!${"MHcC\\n".repeat(20_000)}`;
+    expect(findingSnippet(added([nearly]), 1)!.code.length).toBeLessThanOrEqual(501);
   }, 2_000);
 
   it("clips a minified line and starts a long range at its line", () => {
