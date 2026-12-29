@@ -68,6 +68,16 @@ export function exhaustedUntil(now: number, retryAfterMs: number | undefined): n
   return now + (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : QUOTA_EXHAUSTED_DEFAULT_MS);
 }
 
+/** Schedule one recovery after a known reset. An unmarked route has no reset to contribute. */
+export function quotaRecoveryAt(start: FailoverEndpoint, endpoints: readonly FailoverEndpoint[], now: number): number | undefined {
+  let first = Infinity;
+  for (const endpoint of fallbackChain(start, endpoints)) {
+    const reset = endpoint.exhaustedUntil;
+    if (endpoint.enabled && reset !== undefined && reset > now && reset < first) first = reset;
+  }
+  return Number.isFinite(first) ? Math.max(now + 60_000, first + 5_000) : undefined;
+}
+
 /** Whether pointing `id` at `fallbackId` would close a loop (or points at itself). */
 export function createsCycle<E extends FailoverEndpoint>(id: string, fallbackId: string, endpoints: readonly E[]): boolean {
   if (id === fallbackId) return true;

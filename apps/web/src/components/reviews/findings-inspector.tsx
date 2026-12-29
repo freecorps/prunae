@@ -63,14 +63,22 @@ export interface FindingsInspectorProps {
 
 /** Findings grouped by severity, one issue per row (its other locations folded under "Also at"). */
 export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps) {
-  const sections = groupFindings(detail.findings.filter((f) => f.status !== "dismissed"));
-  const hidden = detail.findings.filter((f) => f.status === "dismissed");
-  const userDismissed = (f: FindingRow) =>
-    f.feedback === "dismiss" || f.publication !== undefined || f.githubCommentId !== undefined;
-  const dismissed = groupFindings(hidden.filter(userDismissed)).flatMap((section) => section.groups);
-  const dropped = detail.findings.filter(
-    (f) => f.critiqueGrade === "dismissed" || (f.status === "dismissed" && !userDismissed(f)),
-  );
+  const visible: FindingRow[] = [];
+  const userDismissed: FindingRow[] = [];
+  const dropped: FindingRow[] = [];
+  for (const finding of detail.findings) {
+    if (finding.critiqueGrade === "dismissed") dropped.push(finding);
+    else if (finding.status !== "dismissed") visible.push(finding);
+    else if (
+      finding.feedback === "dismiss" ||
+      finding.publication !== undefined ||
+      finding.githubCommentId !== undefined
+    )
+      userDismissed.push(finding);
+    else dropped.push(finding);
+  }
+  const sections = groupFindings(visible);
+  const dismissed = groupFindings(userDismissed).flatMap((section) => section.groups);
   const [given, setGiven] = useState<Record<string, FindingFeedback>>({});
 
   const send = async (finding: FindingRow, feedback: FindingFeedback) => {

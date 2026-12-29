@@ -70,9 +70,10 @@ const STALLED_MS = 10 * 60 * 1000;
 
 /** Starts (or revives) the backfill when rows need it. Runs on every recorded call and new review: a few row reads. */
 export function ensureBackfill(ctx: WriteCtx): void {
-  if (ledgerState(ctx) === "ready" && reviewsState(ctx) === "ready" && ctx.db.query("pulseMigration").first()?.version === 2) return;
   const job = ctx.db.query("rollupBackfill").first();
   if (job && ctx.now - job.updatedAt < STALLED_MS) return;
+  // A stalled job must reach the version check even if an earlier job left a completion marker.
+  if (!job && ledgerState(ctx) === "ready" && reviewsState(ctx) === "ready" && ctx.db.query("pulseMigration").first()?.version === 2) return;
   if (job) ctx.db.patch(job._id, { updatedAt: ctx.now });
   else ctx.db.insert("rollupBackfill", { table: "reviews", pulseVersion: 2, cursor: null, updatedAt: ctx.now });
   ctx.scheduler.runAfter(0, internal.rollups.backfill, {});
@@ -86,7 +87,7 @@ export const backfill = internalMutation({
     const job = ctx.db.query("rollupBackfill").first();
     if (!job) return null;
     // A job started before this deployment may have already passed reviews with old counters.
-    if (job.pulseVersion !== 2 && !ctx.db.query("pulseMigration").first()) {
+    if (job.pulseVersion !== 2) {
       ctx.db.patch(job._id, { table: "reviews", cursor: null, pulseVersion: 2, updatedAt: ctx.now });
       ctx.scheduler.runAfter(0, internal.rollups.backfill, {});
       return null;
@@ -111,7 +112,9 @@ export const backfill = internalMutation({
     }
 
     if (isDone && job.table === "reviews") {
-      if (!ctx.db.query("pulseMigration").first()) ctx.db.insert("pulseMigration", { version: 2 });
+      const migration = ctx.db.query("pulseMigration").first();
+      if (!migration) ctx.db.insert("pulseMigration", { version: 2 });
+      else if (migration.version < 2) ctx.db.patch(migration._id, { version: 2 });
       // A dashboard-only upgrade need not page through millions of already stamped calls.
       if (ledgerState(ctx) === "ready" && reviewsState(ctx) === "ready") {
         ctx.db.delete(job._id);

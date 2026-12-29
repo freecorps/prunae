@@ -1,7 +1,7 @@
 // Overview pulse: rolling daily buckets, 7-day deltas, finding outcomes and spend, computed on the org shard.
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { buildPulse, DAY_MS, findingOutcome, median } from "../src/overview/pulse.ts";
+import { buildPulse, countFindings, DAY_MS, findingOutcome, median } from "../src/overview/pulse.ts";
 
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
@@ -37,6 +37,14 @@ describe("pulse aggregation", () => {
     expect(findingOutcome({ createdAt: 0, status: "posted", feedback: "dismiss" })).toBe("rejected");
     // A retraction is a negative vote even when an older verifier called it fixed.
     expect(findingOutcome({ createdAt: 0, status: "dismissed", publication: "inline", feedback: "dismiss", verification: "fixed" })).toBe("rejected");
+  });
+
+  it("excludes both legacy and explicit retractions from verified fixes", () => {
+    const legacy = { createdAt: NOW, status: "dismissed", feedback: "dismiss", githubCommentId: 7, verification: "fixed" } as const;
+    expect(countFindings([legacy])).toMatchObject({ posted: 1, rejected: 1, fixed: 0 });
+    const retracted = { createdAt: NOW, status: "resolved", verification: "fixed", retracted: true } as const;
+    expect(countFindings([retracted])).toMatchObject({ posted: 1, rejected: 0, fixed: 0 });
+    expect(countFindings([{ ...retracted, retracted: false }]).fixed).toBe(1);
   });
 
   it("ignores internal drops and counts fixes independently of votes", () => {

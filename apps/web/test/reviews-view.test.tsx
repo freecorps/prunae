@@ -1,6 +1,8 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { dropExplanation } from "../src/components/reviews/format.ts";
+import { FindingsInspector } from "../src/components/reviews/findings-inspector.tsx";
+import { createPreviewState } from "../src/components/reviews/preview-fixtures.ts";
 import * as reviewsData from "../src/lib/use-reviews-data.ts";
 import { PREVIEW_SESSION } from "../src/lib/session.ts";
 import { LIVE_SESSION, renderApp, useCleanPage } from "./helpers.tsx";
@@ -36,6 +38,18 @@ const filter = (label: string) =>
 
 describe("reviews view", () => {
   useCleanPage();
+
+  it("renders a verifier drop with dismissal feedback in just the dropped section", () => {
+    const review = createPreviewState(Date.now()).details.rev_ember_318!;
+    const draft = review.findings.find((f) => f.critiqueGrade === "dismissed")!;
+    const findings = [
+      { ...draft, status: "dismissed" as const, feedback: "dismiss" as const, publication: "summary" as const },
+    ];
+    render(<FindingsInspector detail={{ ...review, findings }} onFeedback={async () => true} />);
+    expect(screen.queryByRole("region", { name: "Dismissed findings" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "1 draft dropped by the verifier" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
 
   it("restores the repository filter after a reload and remembers clearing it", async () => {
     const first = openView("reviews");

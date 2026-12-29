@@ -97,15 +97,26 @@ function expectConsistent(shard: Shard) {
 const NOW = Date.UTC(2026, 11, 16, 12, 20);
 
 describe("upgrading a shard with a large ledger", () => {
-  it("restarts a legacy ledger job at the first review and replaces stale counters once", () =>
-    scratch("legacy-cursor", (state) => {
-      const shard = open(state, () => NOW);
+  it.each([false, true])("restarts a legacy ledger job even with an existing migration marker (%s)", (withMarker) =>
+    scratch("legacy-cursor-" + withMarker, (state) => {
+      let now = NOW;
+      const shard = open(state, () => now);
       shard.engine.migrate();
       const repoId = shard.run("testSeed:repository", { name: "app" });
       const reviewId = shard.run("testSeed:review", { repoId, startedAt: NOW, usd: 0, posted: 2 });
+      if (withMarker) {
+        shard.run("testSeed:restartBackfill");
+        shard.run("rollups:backfill");
+        expect(shard.step()).toBe(true);
+        expect(shard.read("testSeed:pulseState", { reviewId }).value.migration.version).toBe(2);
+      }
       shard.run("testSeed:legacyLedgerJob", { reviewId });
       const read = () => shard.read("testSeed:pulseState", { reviewId }).value;
-      shard.run("rollups:backfill");
+      // Simulate a lost scheduled step. The next call should revive the legacy job.
+      now += HOUR;
+      const endpointId = shard.run("testSeed:endpoint", { name: "main" });
+      shard.run("usage:record", { ...call, endpointId });
+      expect(shard.step()).toBe(true);
       expect(read().job).toMatchObject({ table: "reviews", cursor: null, pulseVersion: 2 });
       expect(shard.step()).toBe(true);
       const migrated = read();

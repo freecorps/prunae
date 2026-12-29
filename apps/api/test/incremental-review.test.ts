@@ -515,7 +515,9 @@ describe("incremental follow-up reviews", () => {
     const { reviewId } = await push(shard, H1, "opened");
     const done = await waitForReview(shard, reviewId);
     expect(done.review.verdict).toBe("partial");
-    expect(done.review.quotaRetryAt).toBeGreaterThan(Date.now());
+    const endpoint = await ok("query", "endpoints:get", { endpointId }, shard);
+    expect(endpoint.exhaustedUntil).toBeGreaterThan(Date.now() + 60_000);
+    expect(done.review.quotaRetryAt).toBe(endpoint.exhaustedUntil + 5_000);
     expect(github.reviewsFor(H1)[0]?.body).toContain("One retry is scheduled");
     expect(await run("reviews:resumeQuota", { reviewId, draft: false }, shard)).toBeNull();
     await run("testSeed:makeRetryDue", { reviewId }, shard);

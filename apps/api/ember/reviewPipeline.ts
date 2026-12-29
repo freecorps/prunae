@@ -87,7 +87,7 @@ import { guardOutbound } from "../src/github/outbound.ts";
 import { coordinatePrefixes } from "../src/llm/client.ts";
 import { restrictDelta } from "../src/review/incremental.ts";
 import { isLlmError, LlmError } from "../src/llm/errors.ts";
-import { activeEndpoint, exhaustedUntil, fallbackChain, isUsable, nextUsable } from "../src/llm/failover.ts";
+import { activeEndpoint, exhaustedUntil, isUsable, nextUsable, quotaRecoveryAt } from "../src/llm/failover.ts";
 import { endpointModel, openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { resolveRoleReasoning } from "../src/review/roleReasoning.ts";
@@ -448,13 +448,17 @@ function usableEndpoint(context: ModelContext, endpoint: Doc<"llmEndpoints">): D
  * The review endpoint. Endpoints stay dashboard-only (role assignments), so no profile layer can change it. While its
  * plan quota is spent (`exhaustedUntil`), its fallback chain stands in.
  */
-function requireEndpoint(context: ModelContext) {
+function configuredReviewEndpoint(context: ModelContext) {
   const endpoint =
     (context.repo.endpointId !== undefined ? context.endpoint : null) ??
     endpointById(context, roleOf(context, "review")?.endpointId) ??
     context.endpoint;
   if (!endpoint) throw new ReviewSetupError("no_llm_endpoint", "no enabled LLM endpoint is configured for this repository");
-  return usableEndpoint(context, endpoint);
+  return endpoint;
+}
+
+function requireEndpoint(context: ModelContext) {
+  return usableEndpoint(context, configuredReviewEndpoint(context));
 }
 
 export function requireModels(context: ModelContext, profile: ReviewProfile): ResolvedPipelineModels {
@@ -1962,11 +1966,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   let quotaRetryAt: number | undefined;
   if (quotaFailures && failedFiles.size && !unknown && !critiqued.ungraded && !review.resumeFrom &&
       (review.trigger === "opened" || review.trigger === "synchronize") && repo.autoReview && context.endpoint) {
-    const clock = now();
-    const chain = fallbackChain(requireEndpoint(context), context.allEndpoints).filter(e => e.enabled);
-    const reset = Math.min(...chain.map(e => e.exhaustedUntil ?? clock));
-    // One automatic retry, never an unbounded loop on an empty prepaid wallet.
-    if (Number.isFinite(reset)) quotaRetryAt = Math.max(clock + 60_000, reset + 5_000);
+    quotaRetryAt = quotaRecoveryAt(configuredReviewEndpoint(context), context.allEndpoints, now());
   }
   if (!unknown && failedFiles.size && !critiqued.ungraded) {
     await putJson(bucket, `${traceBase(org, reviewId)}/pending.json`, [...failedFiles]);

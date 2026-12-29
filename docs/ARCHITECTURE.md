@@ -346,8 +346,10 @@ The org Workpool schedules stages. Each outgoing stream also needs an endpoint-s
   fallback chain; when it expires they return to the original. The Endpoints table shows the mark, and "Use it now"
   clears it early. Without a usable fallback the quota error fails the call as before. Disabled endpoints in the chain
   are skipped. If an automatic review publishes a partial result with known outstanding files after quota
-  exhaustion, and verification finished, the scheduler makes one recovery attempt at the earliest reset
-  plus five seconds, at least one minute later. The callback checks endpoint availability, the open PR,
+  exhaustion, and verification finished, the scheduler makes one recovery attempt at the earliest future
+  reset recorded for an enabled endpoint in the configured chain. Without a future reset it skips scheduling.
+  The retry runs five seconds after reset and at least one minute after scheduling.
+  The callback checks endpoint availability, the open PR,
   head and base, automation settings and the latest round. A resumed round cannot start another retry.
   Manual rounds and unknown coverage require a new review. No extra endpoint is provisioned automatically.
 - **Reasoning policy:** Mechanical stages (walkthrough, file summary, rule extraction, classification) send
