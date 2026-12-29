@@ -74,6 +74,15 @@ describe("which memories a diff undoes", () => {
     expect(skipped.map(m => m.memory.id)).toEqual(["m3", "m4"]);
   });
 
+  it("does not check a weaker match instead of the strongest one the limit left out", () => {
+    const memories = Array.from({ length: 4 }, (_, i) => ({ ...protection, id: `m${i}` }));
+    const found = match(REVERT, memories);
+    const copy = { ...found[3]!, path: "src/copy.ts", samePath: false };
+    const { kept, skipped } = limitMatches([...found, copy], [{ files: [PATH] }, { files: ["src/copy.ts"] }]);
+    expect(kept.map(m => m.memory.id)).toEqual(["m0", "m1", "m2"]);
+    expect(skipped.map(m => [m.memory.id, m.path])).toEqual([["m3", PATH]]);
+  });
+
   it("follows a file deleted and written again elsewhere, up to where the protection should be", () => {
     const kept = ["  const target = locate(job);", "  checkHost(target.hostname);", "  const reader = first(target);", "  return decode(reader);"];
     const gone = [...kept.slice(0, 2), FIXED_LINE, ...kept.slice(2), ...Array.from({ length: 8 }, (_, i) => `  oldHelper${i}(target);`)];

@@ -2,6 +2,7 @@ import { SELF } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseUnifiedDiff } from "@freecorps/prunae-core";
 import { correctionChanges, correctionTests, MAX_CHANGE_LINES } from "../src/quality/corrections.ts";
+import { signGitHubPayload } from "../src/github/signature.ts";
 import { setReviewRuntime } from "../src/review/runtime.ts";
 
 const BASE = "http://prunae.test";
@@ -72,7 +73,7 @@ const FIXED = ["export class Orders {", "  async charge(id: string) {", "    // 
 const FAULTY = ["export class Orders {", "  async charge(id: string) {", "    await pay(id);", "  }", "}"].join("\n");
 
 /** An organization with one reviewed, merged pull request that a later commit corrected. */
-async function setup(options: { enabled?: boolean; diff?: string } = {}) {
+async function setup(options: { enabled?: boolean; diff?: string; parents?: string[] | null } = {}) {
   const org = `regress-${Date.now().toString(36)}-${++seq}`;
   const shard = `org:${org}`;
   const githubRepoId = 880_000 + seq;
@@ -91,7 +92,10 @@ async function setup(options: { enabled?: boolean; diff?: string } = {}) {
   setReviewRuntime({
     llmFetch: async () => { throw new Error("no model call expected"); },
     github: () => ({
-      getGitCommit: async (_o: string, _r: string, sha: string) => ({ sha, treeSha: "t", parents: [PARENT], message: "", htmlUrl: null }),
+      getGitCommit: async (_o: string, _r: string, sha: string) => {
+        if (options.parents === null) throw new Error("GitHub is down");
+        return { sha, treeSha: "t", parents: options.parents ?? [PARENT], message: "", htmlUrl: null };
+      },
       compareCommitsDiff: async (_o: string, _r: string, base: string, head: string) => { reads.push(`${base}...${head}`); return options.diff ?? FIX_DIFF; },
       getFileContent: async (_o: string, _r: string, path: string, ref: string) => ({ kind: "text", path, sha: "s", size: 1, text: ref === FIX ? FIXED : FAULTY }),
     }) as any,
@@ -102,7 +106,15 @@ async function setup(options: { enabled?: boolean; diff?: string } = {}) {
   const block = { reviewId, path: "src/orders.ts", change: "added", line: 3, condition: CONDITION };
   const nominateAll = (...links: { sha: string; push?: string }[]) => ok("/api/_ember/run", { fn: "quality:recordCorrections", shard,
     args: { githubRepoId, links: links.map(link => ({ original: MERGE, kind: "fix", ...link })) } });
-  return { shard, repoId, reviewId, reads, list, block, nominateAll };
+  /** A push to the default branch, oldest commit first, as GitHub sends it. */
+  const push = async (...shas: string[]) => {
+    const body = JSON.stringify({ ref: "refs/heads/main", after: shas.at(-1), commits: shas.map(id => ({ id, message: `Correct orders\n\nFixes: ${MERGE}` })),
+      repository: { id: githubRepoId, full_name: fullName, default_branch: "main" }, installation: { id: installation, account: { login: org, type: "Organization" } } });
+    const result = await SELF.fetch(BASE + "/webhooks/github", { method: "POST", body, headers: { "content-type": "application/json", "x-github-event": "push",
+      "x-github-delivery": crypto.randomUUID(), "x-hub-signature-256": await signGitHubPayload("whsec_test_prunae", body) } });
+    return (await result.json() as { dispatch: unknown }).dispatch;
+  };
+  return { shard, repoId, reviewId, reads, list, block, nominateAll, push };
 }
 
 afterEach(() => setReviewRuntime(null));
@@ -191,6 +203,15 @@ describe("regression memory", () => {
     const later = await setup();
     expect(await later.nominateAll(...pushed)).toBe(1);
     expect(await later.nominateAll({ sha: merge })).toBe(0);
+  });
+
+  it("keeps two corrections of one push apart, unless its head is a merge or GitHub does not say", async () => {
+    const [commit, head] = ["e".repeat(40), "f".repeat(40)];
+    for (const [parents, recorded] of [[[PARENT], 2], [[PARENT, commit], 1], [null, 1]] as const) {
+      const t = await setup({ parents: parents && [...parents] });
+      expect(await t.push(commit, head)).toEqual({ kind: "corrections", recorded });
+      expect((await t.list()).corrections.map((c: any) => c.fixSha)).toEqual([FIX, commit, head].slice(0, 1 + recorded));
+    }
   });
 
   it("finds a memory's history behind hundreds of other entries", async () => {

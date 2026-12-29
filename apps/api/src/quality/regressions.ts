@@ -138,20 +138,26 @@ export function regressionMatches<T extends RegressionProbe>(memories: readonly 
 
 /**
  * One match per memory, and at most {@link MAX_MATCHES_PER_PART} per review part. Expects the strongest first.
- * `skipped` has the strongest match of each memory the limit left out: nobody checked those, so they are not clean.
+ * `skipped` has the strongest match of each memory the limit left out: nobody checked those, so they are not clean. A
+ * weaker match in a part with room does not stand in for it: clearing that one says nothing about the strongest.
  */
 export function limitMatches<T extends RegressionProbe>(matches: readonly RegressionMatch<T>[], parts: readonly { files: readonly string[] }[]) {
   const seen = new Set<string>();
   const perPart = new Map<number, number>();
-  const kept = matches.filter(match => {
+  const kept: RegressionMatch<T>[] = [];
+  const skipped: RegressionMatch<T>[] = [];
+  for (const match of matches) {
+    if (seen.has(match.memory.id)) continue;
+    seen.add(match.memory.id);
     const part = parts.findIndex(p => p.files.includes(match.path));
     const used = perPart.get(part) ?? 0;
-    if (seen.has(match.memory.id) || used >= MAX_MATCHES_PER_PART) return false;
-    seen.add(match.memory.id);
+    if (used >= MAX_MATCHES_PER_PART) {
+      skipped.push(match);
+      continue;
+    }
     perPart.set(part, used + 1);
-    return true;
-  });
-  const skipped = matches.filter(({ memory }) => !seen.has(memory.id) && seen.add(memory.id));
+    kept.push(match);
+  }
   return { kept, skipped };
 }
 

@@ -7,6 +7,7 @@ import { httpAction, type ActionCtx } from "./_generated/server";
 import type { AutofixRequestResult } from "./autofix";
 import type { ChatHandleResult } from "./chat";
 import type { ThreadSyncResult } from "./findings";
+import { githubForRepo } from "./githubAccess";
 import { localDiffKey, localResultKey, sha256Hex } from "./localReviews";
 import type { WebhookEnqueueSkipReason } from "./reviews";
 import type { RecordPreviewResult } from "./visual";
@@ -636,6 +637,23 @@ async function onWorkflowRun(ctx: ActionCtx, action: string, payload: Json): Pro
   return { kind: "ci", status };
 }
 
+/**
+ * Whether the head of a push is a correction beside the others in it, and not a merge that tells them again. GitHub is
+ * asked only when the head and another commit correct the same pull request; without an answer it counts as a merge.
+ */
+async function isOwnCorrection(ctx: ActionCtx, fullName: string, head: string, links: readonly { original: string; sha: string }[]): Promise<boolean> {
+  const own = links.find(link => link.sha === head);
+  if (!own || !links.some(link => link.sha !== head && link.original === own.original)) return false;
+  const [owner = "", name = ""] = fullName.split("/");
+  try {
+    const github = await githubForRepo(ctx, { owner, name, fullName });
+    const commit = await github?.getGitCommit?.(owner, name, head);
+    return commit !== undefined && commit.parents.length < 2;
+  } catch {
+    return false;
+  }
+}
+
 async function dispatch(ctx: ActionCtx, event: string, action: string, payload: Json): Promise<WebhookDispatch> {
   if ((event === "issues" && ["edited", "deleted", "transferred"].includes(action)) ||
       (event === "pull_request" && action === "edited")) {
@@ -661,13 +679,16 @@ async function dispatch(ctx: ActionCtx, event: string, action: string, payload: 
       const links = payload.commits.slice(-100).flatMap(raw => {
         const c = obj(raw);
         const link = correctionLink(str(c, "message") ?? "", str(c, "id") ?? "");
-        const push = str(payload, "after")?.toLowerCase();
-        return link ? [{ ...link, ...(push ? { push } : {}) }] : [];
+        return link ? [link] : [];
       }).slice(-10);
       if (!links.length) return { kind: "ignored", reason: "no_correction" };
       const route = await resolveRoute(ctx, repo);
       if (!route || route.suspended) return { kind: "ignored", reason: "repository_unavailable" };
-      const recorded = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.quality.recordCorrections, { githubRepoId: repo.githubRepoId, links });
+      const head = str(payload, "after")?.toLowerCase();
+      const push = head && !(await isOwnCorrection(ctx, repo.fullName, head, links)) ? { push: head } : {};
+      const recorded = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.quality.recordCorrections, {
+        githubRepoId: repo.githubRepoId, links: links.map(link => ({ ...link, ...push })),
+      });
       return { kind: "corrections", recorded };
     }
     case "deployment_status":

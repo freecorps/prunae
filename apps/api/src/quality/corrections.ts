@@ -11,7 +11,7 @@ export function correctionLink(message: string, sha: string) {
 
 export interface CorrectionRef {
   sha: string;
-  /** Head of the push that brought it. A merge commit and the commits it merges tell the same correction. */
+  /** Head of the push that brought it, unless that head is a correction of its own. A merge commit and the commits it merges tell the same correction. */
   push?: string;
 }
 
