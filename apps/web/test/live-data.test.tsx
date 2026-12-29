@@ -138,6 +138,18 @@ it("loads the code of a finding when its card opens, in any language", async () 
   expect(screen.getByText("pay/charge.py · L11")).toBeTruthy();
 });
 
+it("shows bold text and paragraphs in a finding's description", async () => {
+  inspector({
+    ...finding("f1", "Charge does nothing", "pay/charge.ts"),
+    body: "Breaks in src/** and lib/**.\n\n**Suggested fix** Call `a ** b`.",
+  });
+  await act(async () => void fireEvent.click(screen.getByRole("button", { name: /Charge does nothing/ })));
+  const bold = screen.getByText("Suggested fix");
+  expect(bold.tagName).toBe("STRONG");
+  expect(bold.closest("p")?.textContent).toBe("Breaks in src/** and lib/**.\n\nSuggested fix Call a ** b.");
+  expect(bold.closest("p")?.className).toContain("whitespace-pre-line");
+});
+
 it("says when the code of a finding could not be loaded", async () => {
   refuse.value = true;
   inspector(finding("f1", "Charge does nothing", "pay/charge.ts"));
