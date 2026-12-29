@@ -1906,6 +1906,9 @@ function errorStatus(error: unknown): number | null {
   return typeof status === "number" ? status : null;
 }
 
+const APPROVAL_PENDING = "\n\nApproval pending. Required checks are still running; Prunae approves this revision if they pass within an hour.";
+const APPROVAL_WITHHELD = "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+
 async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued: CritiqueStepSummary): Promise<PublishStepSummary> {
   const runtime = getReviewRuntime();
   const now = nowFn();
@@ -2027,14 +2030,16 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   if (publication.event === "APPROVE" && critiqued.ungraded > 0) {
     publication.event = "COMMENT";
   }
+  let approveLater = false;
   if (publication.event === "APPROVE") {
     const passed = (checks.status === "completed" && checks.decision === "pass") ||
       (checks.status === "skipped" && checks.reason === "nothing_to_check");
-    const safe = passed && await github?.canApprove?.(repo.owner, repo.name, review.prNumber,
-      review.baseSha, review.headSha, review.githubCheckRunId).catch(() => false);
-    if (!safe) {
+    const state = passed ? await github?.approvalState?.(repo.owner, repo.name, review.prNumber,
+      review.baseSha, review.headSha, review.githubCheckRunId).catch(() => undefined) : undefined;
+    if (state !== "ready") {
       publication.event = "COMMENT";
-      const notice = "\n\nApproval withheld. Required checks, review state or the current revision could not be confirmed.";
+      approveLater = state === "pending";
+      const notice = approveLater ? APPROVAL_PENDING : APPROVAL_WITHHELD;
       publication.body += notice;
       publication.fallbackBody += notice;
       publication.checkRun.summary += notice;
@@ -2104,7 +2109,8 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     try {
       const summary = reviewPosted
         ? publication.checkRun.summary
-        : `${publication.checkRun.summary}\n\n> [!CAUTION]\n> The review could not be posted to the pull request: ${publishError ?? "unknown error"}`;
+        // Nothing looks at the checks again for a review that is not on the pull request.
+        : `${publication.checkRun.summary.replace(APPROVAL_PENDING, APPROVAL_WITHHELD)}\n\n> [!CAUTION]\n> The review could not be posted to the pull request: ${publishError ?? "unknown error"}`;
       await github.updateCheckRun(repo.owner, repo.name, review.githubCheckRunId, {
         status: "completed",
         conclusion: reviewPosted ? publication.checkRun.conclusion : "failure",
@@ -2121,7 +2127,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const { findingsPosted } = await ctx.runMutation(internal.reviews.recordPublication, {
     reviewId,
     verdict: publication.verdict.verdict,
-    ...(githubReviewId !== undefined ? { githubReviewId } : {}),
+    ...(githubReviewId !== undefined ? { githubReviewId, approveLater } : {}),
     updates: publication.updates.map((u) => {
       const commentId = commentIds.get(u.findingId);
       const status = u.status === "dismissed" || reviewPosted ? u.status : undefined;

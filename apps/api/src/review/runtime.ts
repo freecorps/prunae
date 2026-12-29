@@ -30,7 +30,7 @@ export type ReviewGitHub = SnapshotSource &
       | "jobLog"
       | "listPullRequestFiles"
       | "canWrite"
-      | "canApprove"
+      | "approvalState"
       | "compareCommits"
       | "compareCommitsDiff"
       | "createCheckRun"

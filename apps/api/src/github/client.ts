@@ -164,6 +164,9 @@ export type GitHubClientAuth =
   | { app: InstallationTokenProvider; installationId: InstallationId }
   | { token: string };
 
+/** Whether Prunae may approve a revision now: `pending` when only required checks still run, `blocked` for any other reason. */
+export type ApprovalState = "ready" | "pending" | "blocked";
+
 /** Wraps one HTTP attempt, e.g. to acquire a `githubPool` slot. */
 export type RequestLimiter = <T>(task: () => Promise<T>) => Promise<T>;
 
@@ -984,11 +987,11 @@ export class GitHubClient {
     return user.permission === "admin" || user.permission === "write" || user.permission === "maintain";
   }
 
-  async canApprove(owner: string, repo: string, number: number, base: string, head: string, checkId?: number): Promise<boolean> {
+  async approvalState(owner: string, repo: string, number: number, base: string, head: string, checkId?: number): Promise<ApprovalState> {
     const data = await this.graphql(`query Approval($owner:String!, $repo:String!, $number:Int!) {
       repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
-        headRefOid baseRefOid isDraft state reviewDecision
-        latestOpinionatedReviews(first:100) { pageInfo {hasNextPage} nodes {state} }
+        headRefOid baseRefOid isDraft state
+        latestOpinionatedReviews(first:100) { pageInfo {hasNextPage} nodes {state viewerDidAuthor} }
         commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) {
           pageInfo {hasNextPage}
           nodes {
@@ -999,22 +1002,30 @@ export class GitHubClient {
       } }
     }`, { owner, repo, number });
     const pr = asObject(asObject(data.repository, "repository").pullRequest, "pullRequest");
-    if (pr.state !== "OPEN" || pr.isDraft !== false || pr.baseRefOid !== base || pr.headRefOid !== head || pr.reviewDecision === "CHANGES_REQUESTED") return false;
+    if (pr.state !== "OPEN" || pr.isDraft !== false || pr.baseRefOid !== base || pr.headRefOid !== head) return "blocked";
     const reviews = asObject(pr.latestOpinionatedReviews, "reviews");
     if (asObject(reviews.pageInfo, "page").hasNextPage !== false || asArray(reviews.nodes, "reviews").some((r) => {
-      const state = asObject(r, "review").state;
-      return state !== "APPROVED" && state !== "DISMISSED";
-    })) return false;
+      const { state, viewerDidAuthor } = asObject(r, "review");
+      // Prunae's own request for changes is what the approval replaces; only other reviewers' requests count.
+      return viewerDidAuthor !== true && state !== "APPROVED" && state !== "DISMISSED";
+    })) return "blocked";
     const last = asArray(asObject(pr.commits, "commits").nodes, "commits")[0];
     const commit = asObject(asObject(last, "node").commit, "commit");
-    if (commit.oid !== head || !commit.statusCheckRollup) return false;
+    if (commit.oid !== head || !commit.statusCheckRollup) return "blocked";
     const checks = asObject(asObject(commit.statusCheckRollup, "rollup").contexts, "contexts");
-    return asObject(checks.pageInfo, "page").hasNextPage === false && asArray(checks.nodes, "checks").every((node) => {
+    if (asObject(checks.pageInfo, "page").hasNextPage !== false) return "blocked";
+    let result: ApprovalState = "ready";
+    for (const node of asArray(checks.nodes, "checks")) {
       const c = asObject(node, "check");
       // Optional CI is advisory. Only this review's own running check can be ignored among required checks.
-      return c.isRequired === false || (checkId !== undefined && c.databaseId === checkId && c.status === "IN_PROGRESS")
-        || c.state === "SUCCESS" || (c.status === "COMPLETED" && c.conclusion === "SUCCESS");
-    });
+      if (c.isRequired === false || (checkId !== undefined && c.databaseId === checkId && c.status === "IN_PROGRESS")
+        || c.state === "SUCCESS" || (c.status === "COMPLETED" && c.conclusion === "SUCCESS")) continue;
+      // A check run has a `status`, a commit status only a `state`.
+      const running = typeof c.status === "string" ? c.status !== "COMPLETED" : c.state === "PENDING" || c.state === "EXPECTED";
+      if (!running) return "blocked";
+      result = "pending";
+    }
+    return result;
   }
 
   /** `null` when the PR moved past `head`; `"closed"` when it was closed or merged at `head`. */

@@ -924,28 +924,32 @@ describe("GitHub authorization", () => {
     const nodes = [{ databaseId: 11, isRequired: true, status: "IN_PROGRESS", conclusion: "" }];
     const pr = {
       state: "OPEN", isDraft: false, headRefOid: "head", baseRefOid: "base",
-      latestOpinionatedReviews: { pageInfo, nodes: [] as { state: string }[] },
+      latestOpinionatedReviews: { pageInfo, nodes: [] as { state: string; viewerDidAuthor?: boolean }[] },
       commits: { nodes: [{ commit: { oid: "head", statusCheckRollup: { contexts: { nodes, pageInfo } } } }] },
     };
     const { client } = harness(() => json({ data: { repository: { pullRequest: pr } } }));
-    const check = () => client.canApprove("org", "app", 1, "base", "head", 11);
-    expect(await check()).toBe(true);
-    expect(await client.canApprove("org", "app", 1, "base", "head")).toBe(false);
+    const check = () => client.approvalState("org", "app", 1, "base", "head", 11);
+    expect(await check()).toBe("ready");
+    expect(await client.approvalState("org", "app", 1, "base", "head")).toBe("pending");
     Object.assign(nodes[0]!, { status: "COMPLETED", conclusion: "FAILURE" });
-    expect(await check()).toBe(false);
+    expect(await check()).toBe("blocked");
     Object.assign(nodes[0]!, { status: "COMPLETED", conclusion: "SUCCESS" });
-    expect(await client.canApprove("org", "app", 1, "base", "head")).toBe(true);
+    expect(await client.approvalState("org", "app", 1, "base", "head")).toBe("ready");
     nodes.push({ databaseId: 12, isRequired: true, status: "IN_PROGRESS", conclusion: "" });
-    expect(await check()).toBe(false);
+    expect(await check()).toBe("pending");
     Object.assign(nodes[1]!, { status: "COMPLETED", conclusion: "SUCCESS" });
-    expect(await check()).toBe(true);
+    expect(await check()).toBe("ready");
     pr.latestOpinionatedReviews.nodes.push({ state: "CHANGES_REQUESTED" });
-    expect(await check()).toBe(false);
+    expect(await check()).toBe("blocked");
+    // Prunae's own request for changes never stands in the way of the approval that replaces it.
+    pr.latestOpinionatedReviews.nodes[0]!.viewerDidAuthor = true;
+    Object.assign(pr, { reviewDecision: "CHANGES_REQUESTED" });
+    expect(await check()).toBe("ready");
     pr.latestOpinionatedReviews.nodes.pop();
     pr.headRefOid = "moved";
-    expect(await check()).toBe(false);
+    expect(await check()).toBe("blocked");
     pr.headRefOid = "head";
     pageInfo.hasNextPage = true;
-    expect(await check()).toBe(false);
+    expect(await check()).toBe("blocked");
   });
 });

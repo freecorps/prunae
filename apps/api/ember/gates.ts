@@ -14,6 +14,8 @@
  *
  * `pull_request_review_thread` webhooks (`findings:syncThreadResolution`) close findings between rounds;
  * `gates:refreshCheck` then gives the latest review's check run a new conclusion once nothing is left open.
+ *
+ * `gates:approveWhenReady` approves a clean review once the required checks it could not wait for pass.
  */
 import { refreshPulse } from "./overview";
 import { v } from "@freecorps/ember-server";
@@ -46,8 +48,10 @@ import {
   unavailableSource,
   withTimeout,
 } from "./reviewPipeline";
+import { APPROVAL_RETRY_MS } from "./reviews";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { missingPaths } from "../src/review/focus.ts";
+import { carriesForward } from "../src/review/publish.ts";
 import type { ReviewGitHub } from "../src/review/runtime.ts";
 import { getJson, orgKeyOfShard, putJson, traceBase } from "../src/review/trace.ts";
 
@@ -378,5 +382,58 @@ export const openFindings = internalQuery({
       .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
       .collect()
       .filter((f) => f.status === "posted").length;
+  },
+});
+
+/**
+ * Whether a clean review may still approve its PR: it is the latest one, and no finding opened since. A finding counts
+ * as it does for a verdict (`carriesForward`).
+ */
+export const canStillApprove = internalQuery({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review || review.verdict !== "approve" || review.status === "canceled" || review.status === "failed") return false;
+    if (!ctx.db.get(review.repoId)?.enabled) return false;
+    const newer = ctx.db.query("reviews")
+      .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
+      .collect().some((r) => r._id !== reviewId && r.startedAt >= review.startedAt);
+    if (newer) return false;
+    return !ctx.db.query("findings")
+      .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
+      .collect().some((f) => f.status === "posted" && carriesForward({ ...f, id: f._id, threaded: f.githubCommentId !== undefined }));
+  },
+});
+
+/**
+ * Approves a clean review whose required checks were still running when it was published. Checks usually outlast the
+ * review, and without this Prunae's earlier request for changes would keep blocking the PR. It polls, so it needs no
+ * extra webhook subscription, and stops as soon as something other than a running check is in the way.
+ */
+export const approveWhenReady = internalAction({
+  args: { reviewId: v.id("reviews"), attempt: v.number() },
+  handler: async (ctx, { reviewId, attempt }): Promise<"approved" | "waiting" | "stopped"> => {
+    const context = await loadContext(ctx, reviewId);
+    if (!context || !(await ctx.runQuery(internal.gates.canStillApprove, { reviewId }))) return "stopped";
+    const { review, repo } = context;
+    try {
+      const github = await githubFor(ctx, repo);
+      const state = await github.approvalState?.(repo.owner, repo.name, review.prNumber, review.baseSha, review.headSha, review.githubCheckRunId);
+      if (state === "ready" && github.submitPullRequestReview) {
+        await github.submitPullRequestReview(repo.owner, repo.name, review.prNumber, {
+          event: "APPROVE",
+          body: `The required checks passed, and the review of ${review.headSha.slice(0, 7)} found no issues.`,
+          commitId: review.headSha,
+        });
+        return "approved";
+      }
+      if (state !== "pending") return "stopped";
+    } catch (error) {
+      console.warn(`prunae: approval of ${reviewId} not settled: ${describe(error)}`);
+    }
+    const wait = APPROVAL_RETRY_MS[attempt + 1];
+    if (wait === undefined) return "stopped";
+    await ctx.scheduler.runAfter(wait, internal.gates.approveWhenReady, { reviewId, attempt: attempt + 1 });
+    return "waiting";
   },
 });
