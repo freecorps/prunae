@@ -3,6 +3,10 @@ import { spawn } from "node:child_process";
 import { diffFilePath, matchGlob, parseUnifiedDiff } from "@freecorps/prunae-core";
 import { CliError } from "./errors.ts";
 
+// Windows looks for programs in the current folder first: never run a `git.exe` the repository carries. The lookup reads
+// this process's environment, not the one given to the child.
+if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1";
+
 const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 interface GitResult {
@@ -16,8 +20,7 @@ function git(cwd: string, args: readonly string[], input?: string): Promise<GitR
       cwd,
       windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"],
-      // Windows looks for programs in the current folder first: never run a `git.exe` the repository carries.
-      env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
     });
     const chunks: Buffer[] = [];
     let size = 0;
