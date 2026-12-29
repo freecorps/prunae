@@ -394,6 +394,8 @@ export const canStillApprove = internalQuery({
   handler: (ctx, { reviewId }) => {
     const review = ctx.db.get(reviewId);
     if (!review || review.verdict !== "approve" || review.status === "canceled" || review.status === "failed") return false;
+    // Two looks can be planned at once (checks still running, then the PR leaves draft): only one approves.
+    if (review.approvalWithheld === false) return false;
     if (!ctx.db.get(review.repoId)?.enabled) return false;
     const newer = ctx.db.query("reviews")
       .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
@@ -406,7 +408,7 @@ export const canStillApprove = internalQuery({
 });
 
 /**
- * Approves a clean review whose required checks were still running when it was published. Checks usually outlast the
+ * Approves a clean review whose required checks were still running when it was published, or whose PR was a draft. Checks usually outlast the
  * review, and without this Prunae's earlier request for changes would keep blocking the PR. It polls, so it needs no
  * extra webhook subscription, and stops as soon as something other than a running check is in the way.
  */
@@ -425,6 +427,7 @@ export const approveWhenReady = internalAction({
           body: `The required checks passed, and the review of ${review.headSha.slice(0, 7)} found no issues.`,
           commitId: review.headSha,
         });
+        await ctx.runMutation(internal.reviews.recordApproval, { reviewId });
         return "approved";
       }
       if (state !== "pending") return "stopped";

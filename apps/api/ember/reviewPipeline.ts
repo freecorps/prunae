@@ -2031,6 +2031,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     publication.event = "COMMENT";
   }
   let approveLater = false;
+  let approvalWithheld = false;
   if (publication.event === "APPROVE") {
     const passed = (checks.status === "completed" && checks.decision === "pass") ||
       (checks.status === "skipped" && checks.reason === "nothing_to_check");
@@ -2039,6 +2040,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     if (state !== "ready") {
       publication.event = "COMMENT";
       approveLater = state === "pending";
+      approvalWithheld = passed;
       const notice = approveLater ? APPROVAL_PENDING : APPROVAL_WITHHELD;
       publication.body += notice;
       publication.fallbackBody += notice;
@@ -2127,7 +2129,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const { findingsPosted } = await ctx.runMutation(internal.reviews.recordPublication, {
     reviewId,
     verdict: publication.verdict.verdict,
-    ...(githubReviewId !== undefined ? { githubReviewId, approveLater } : {}),
+    ...(githubReviewId !== undefined ? { githubReviewId, approveLater, approvalWithheld } : {}),
     updates: publication.updates.map((u) => {
       const commentId = commentIds.get(u.findingId);
       const status = u.status === "dismissed" || reviewPosted ? u.status : undefined;

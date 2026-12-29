@@ -95,7 +95,7 @@ export function outgoingSecrets(files: readonly DiffFile[]): LocalDiffSecret[] {
       ...hunk.lines.map(line => ({ kind: "add" as const, content: line.content, oldLine: null, newLine: line.newLine ?? line.oldLine })),
     ]);
     const probe: DiffFile = { ...file, newPath: path, status: "modified", hunks: [{ header: "", oldStart: 1, oldCount: 0, newStart: 1, newCount: lines.length, lines }] };
-    const hits: SecretFinding[] = scanDiffForSecrets([probe], { includeTestFiles: true, maxLineLength: Number.POSITIVE_INFINITY, skipPlaceholderLines: false });
+    const hits: SecretFinding[] = scanDiffForSecrets([probe], { includeTestFiles: true, maxLineLength: Number.POSITIVE_INFINITY, skipPlaceholderLines: false, passwords: true });
     for (const hit of hits) found.push({ path, line: hit.line, what: hit.title.replace(/^Hard-coded /, "").replace(/ committed in the diff$/, "") });
   }
   return found;

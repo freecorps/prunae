@@ -257,10 +257,11 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   carrying them and the check stops counting them. When nothing is left open, the latest review's check run turns
   `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again.
 
-**Approval.** A clean review approves the PR only when the revision is unchanged, every required check passed and no
-other reviewer requests changes; Prunae's own earlier request does not count, since the approval replaces it. When only
+**Approval.** A clean review approves the PR only when the revision is unchanged, every required check passed (or was
+skipped or neutral, as on GitHub) and no other reviewer requests changes; Prunae's own earlier request does not count, since the approval replaces it. When only
 running checks are missing, the review is posted as a comment and `gates:approveWhenReady` looks again for up to an
-hour. It stops when a check fails, a newer review starts or a finding is open again.
+hour. It stops when a check fails, a newer review starts or a finding is open again. GitHub counts a draft as not ready:
+its clean review keeps `approvalWithheld`, and `ready_for_review` looks again instead of reviewing the same head twice.
 
 The review diagnostics carry one line of counts per reason. The gate step never fails a review: on an error or after
 30 seconds, the remaining drafts go to the verifier untouched and a notice says why.
@@ -351,7 +352,8 @@ Because `workerd` does not run native C extensions or subprocesses, Prunae build
    embedded by Workers AI, one namespace per org). When more rules apply to a review part than fit in its Context
    Pack (8), `src/context/semanticRules.ts` searches it with the part's paths and changed lines, and
    `src/context/rulesRetrieval.ts` blends the similarity with path scope, BM25 and the rule's keep rate to choose
-   them. The database decides which rules apply; the index only ranks them. When the search fails
+   them. The database decides which rules apply; the index only ranks them. It returns 100 rules at most: when it returns
+   that many, a rule missing from them counts as close as the last one. When the search fails
    or takes over 4 seconds, the ranking falls back to BM25 and the review records a warning. Private local reviews never
    use it, because their diff goes only to the configured model endpoint. `ember dev` and the tests embed offline by
    shared words, not meaning, unless a remote AI binding is used.

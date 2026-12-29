@@ -935,6 +935,12 @@ describe("GitHub authorization", () => {
     expect(await check()).toBe("blocked");
     Object.assign(nodes[0]!, { status: "COMPLETED", conclusion: "SUCCESS" });
     expect(await client.approvalState("org", "app", 1, "base", "head")).toBe("ready");
+    // As on GitHub, a required job its own condition skipped does not stand in the way.
+    for (const [conclusion, state] of [["SKIPPED", "ready"], ["NEUTRAL", "ready"], ["CANCELLED", "blocked"], ["TIMED_OUT", "blocked"]] as const) {
+      nodes[0]!.conclusion = conclusion;
+      expect(await check(), conclusion).toBe(state);
+    }
+    nodes[0]!.conclusion = "SUCCESS";
     nodes.push({ databaseId: 12, isRequired: true, status: "IN_PROGRESS", conclusion: "" });
     expect(await check()).toBe("pending");
     Object.assign(nodes[1]!, { status: "COMPLETED", conclusion: "SUCCESS" });

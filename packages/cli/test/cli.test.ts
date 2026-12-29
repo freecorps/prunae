@@ -146,6 +146,24 @@ describe("what is sent", () => {
     expect(await command(repo, ["review", "--dry-run", "--exclude", "**"])).toMatchObject({ code: 2, out: expect.stringContaining("nothing to review") });
   });
 
+  it("warns about an --exclude that matches nothing", async () => {
+    const repo = repository();
+    repo.write("src/b.ts", "changed\n");
+    const args = ["review", "--dry-run", "--exclude", "SRC/b.ts"];
+    expect(await command(repo, args)).toMatchObject({ code: 0, out: expect.stringContaining("--exclude SRC/b.ts matches no changed file") });
+    expect(JSON.parse((await command(repo, [...args, "--exclude", "src/a file.ts", "--json"])).out)).toMatchObject({ unusedExcludes: ["SRC/b.ts", "src/a file.ts"] });
+  });
+
+  it.runIf(process.platform === "win32")("takes --exclude paths as PowerShell completes them", async () => {
+    const repo = repository();
+    repo.write("src/b.ts", "PRIVATE\n");
+    repo.write("src/a file.ts", "one\n\nkept\n");
+    for (const glob of [".\\src\\b.ts", "src\\b.ts", "src\\b*"]) {
+      const plan = JSON.parse((await command(repo, ["review", "--dry-run", "--json", "--exclude", glob])).out);
+      expect(plan, glob).toMatchObject({ files: [{ path: "src/a file.ts" }], leftOut: [{ path: "src/b.ts", reason: "--exclude" }], unusedExcludes: [] });
+    }
+  });
+
   it("makes no request with --dry-run, with no changes, or with a possible secret", async () => {
     const repo = repository();
     const api = await server(completed());

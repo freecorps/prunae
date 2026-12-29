@@ -280,6 +280,8 @@ export default defineSchema({
       verdict: v.optional(vVerdict),
       workflowId: v.optional(v.string()),
       githubReviewId: v.optional(v.number()),
+      /** Clean, but GitHub did not allow the approval yet (a draft, checks still running). `false` once it approved. */
+      approvalWithheld: v.optional(v.boolean()),
       githubCheckRunId: v.optional(v.number()),
       r2DiffKey: v.optional(v.string()),
       mergeCommitSha: v.optional(v.string()),

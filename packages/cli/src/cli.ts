@@ -53,10 +53,10 @@ async function review(options: ReviewOptions, host: CliHost): Promise<ExitCode> 
   const root = await findRoot(host.cwd);
   const repository = options.repo ?? await findRepository(root);
   const changes = await readChanges(root, options);
-  const { baseSha, files, leftOut, untracked, diff } = changes;
+  const { baseSha, files, leftOut, unusedExcludes, untracked, diff } = changes;
   const bytes = Buffer.byteLength(diff);
   const destination = `${origin} (${repository})`;
-  const plan = { repository, destination: origin, baseSha, bytes, files, leftOut, untracked };
+  const plan = { repository, destination: origin, baseSha, bytes, files, leftOut, unusedExcludes, untracked };
   if (files.length === 0 && leftOut.length === 0) {
     return finish(0, "no_changes", `No changes to review.${untracked > 0 ? ` ${untracked} file(s) are not tracked by Git; use git add to include them.` : ""}`, plan);
   }

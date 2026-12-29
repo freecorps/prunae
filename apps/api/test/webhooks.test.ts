@@ -228,6 +228,24 @@ describe("pull_request dispatch", () => {
     expect(opened.body.dispatch).toMatchObject({ kind: "review", trigger: "opened", status: "enqueued" });
     const ready = await deliver("pull_request", pullRequestEvent("ready_for_review", { ...pr, headSha: "auto0001" }));
     expect(ready.body.dispatch).toMatchObject({ status: "skipped", reason: "duplicate_head_sha" });
+    // A clean review that could not approve the draft gets to when it is marked ready, and at no other event.
+    const review = async () => (await rows(shard, "reviews"))[0];
+    for (let i = 0; !["completed", "failed"].includes((await review()).status) && i < 400; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    const { _id: reviewId } = await review();
+    await run("reviews:recordPublication", { reviewId, verdict: "approve", githubReviewId: 1, approvalWithheld: true, updates: [] }, shard);
+    await run("reviews:markStatus", { reviewId, status: "completed" }, shard);
+    let asked = 0;
+    setReviewRuntime({ github: () => ({ approvalState: async () => { asked += 1; return "blocked"; } }) as any });
+    try {
+      await deliver("pull_request", pullRequestEvent("reopened", { ...pr, headSha: "auto0001" }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(asked).toBe(0);
+      await deliver("pull_request", pullRequestEvent("ready_for_review", { ...pr, headSha: "auto0001" }));
+      for (let i = 0; asked === 0 && i < 200; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(asked).toBe(1);
+    } finally {
+      setReviewRuntime(null);
+    }
 
     // A new repository starts with auto-review off, however Prunae learns about it; existing ones keep theirs.
     await deliver("installation_repositories", {

@@ -66,6 +66,8 @@ export interface LocalChanges {
   diff: string;
   files: LocalFile[];
   leftOut: { path: string; reason: LeftOutReason }[];
+  /** `--exclude` globs that match no changed file: probably a typo, so what they name may be sent. */
+  unusedExcludes: string[];
   /** Files Git does not track yet. They are never sent. */
   untracked: number;
 }
@@ -126,13 +128,15 @@ export async function readChanges(root: string, options: { staged: boolean; base
   if (checked.code > 1) throw new CliError("git_failed", "Git could not check which files are ignored.");
   const ignored = new Set(checked.stdout.split("\0"));
 
+  // Git paths use `/`. PowerShell completes paths with `\`, which no Windows file name can hold.
+  const globs = options.exclude.map(given => ({ given, glob: process.platform === "win32" ? given.replaceAll("\\", "/") : given }));
   const kept: typeof chunks = [];
   const leftOut: LocalChanges["leftOut"] = [];
   for (const entry of chunks) {
     const names = [entry.file.oldPath, entry.file.newPath];
     const reason: LeftOutReason | null = entry.file.isBinary ? "binary"
       : names.some(name => ignored.has(name)) ? "ignored by Git"
-        : options.exclude.some(glob => names.some(name => matchGlob(glob, name))) ? "--exclude" : null;
+        : globs.some(({ glob }) => names.some(name => matchGlob(glob, name))) ? "--exclude" : null;
     if (reason) leftOut.push({ path: entry.path, reason });
     else kept.push(entry);
   }
@@ -142,6 +146,7 @@ export async function readChanges(root: string, options: { staged: boolean; base
     diff: kept.map(entry => entry.chunk).join(""),
     files: kept.map(({ file, path }) => ({ path, additions: file.additions, deletions: file.deletions })),
     leftOut,
+    unusedExcludes: globs.filter(({ glob }) => !paths.some(path => matchGlob(glob, path))).map(({ given }) => given),
     untracked: untracked.split("\0").filter(path => path !== "").length,
   };
 }

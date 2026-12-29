@@ -69,6 +69,20 @@ describe("searchSemanticRules", () => {
     expect(await searchSemanticRules(() => new Promise(() => undefined), { ...input, timeoutMs: 20 })).toEqual({ error: "timed out after 20 ms" });
   });
 
+  it("never ranks a rule the index cut off above the closer ones it returned", async () => {
+    const near: RetrievableRule[] = Array.from({ length: 100 }, (_, i) => ({ id: `near${i}`, rule: `Monetary guideline ${i} keeps cents exact.`, active: true }));
+    const all = [...near, { id: "far", rule: LEXICAL, active: true }];
+    const rank = async (returned: number) => {
+      const { scores } = await searchSemanticRules(async () => near.slice(0, returned).map((r, i) => ({ _id: r.id!, _score: 0.7 - i * 0.003 })), { ...input, rules: all });
+      return scoreRules(all, { paths: [PATH], text: DIFF, repoId: "r", semantic: scores!, topK: 200 });
+    };
+    const full = await rank(100);
+    expect(full[0]!.rule.id).toBe("near0");
+    expect(full.find((s) => s.rule.id === "far")!.semanticScore).toBe(0);
+    // With room left in the answer, a missing rule is one the index does not have yet: it keeps its text score.
+    expect((await rank(99)).find((s) => s.rule.id === "far")).not.toHaveProperty("semanticScore");
+  });
+
   it("bounds the query and gives every file a share of it", () => {
     const file = (path: string, lines: string[]) => [`diff --git a/${path} b/${path}`, "new file mode 100644", "--- /dev/null", `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`), ""].join("\n");
     const text = semanticRuleQuery({ files: chunkDiffFiles(parseUnifiedDiff(file("src/big.ts", Array.from({ length: 900 }, (_, i) => `const big${i} = ${i};`)) + file("src/small.ts", ["const small = 1;"]))).flatMap((p) => p.files) });

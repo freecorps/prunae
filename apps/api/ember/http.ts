@@ -310,6 +310,7 @@ async function enqueueReview(
   pr: PullRequestInfo,
   trigger: "opened" | "synchronize" | "mention",
   rest = false,
+  ready = false,
 ): Promise<WebhookDispatch> {
   const result = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.reviews.enqueueFromWebhook, {
     githubRepoId: repo.githubRepoId,
@@ -322,6 +323,7 @@ async function enqueueReview(
     headSha: pr.headSha,
     ...(rest ? { rest: true } : {}),
     ...(pr.draft ? { draft: true } : {}),
+    ...(ready ? { ready: true } : {}),
     trigger,
   });
   if (result.status === "skipped" && result.reason === "draft") return { kind: "ignored", reason: "draft" };
@@ -397,7 +399,8 @@ async function onPullRequest(ctx: ActionCtx, action: string, payload: Json): Pro
     };
   }
   // Unless the org reviews drafts, they wait until they are marked ready (`ready_for_review`).
-  return enqueueReview(ctx, route, repo, { ...pr, draft: pr.draft && action !== "ready_for_review" }, trigger);
+  const ready = action === "ready_for_review";
+  return enqueueReview(ctx, route, repo, { ...pr, draft: pr.draft && !ready }, trigger, false, ready);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
