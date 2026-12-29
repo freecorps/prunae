@@ -97,6 +97,26 @@ function expectConsistent(shard: Shard) {
 const NOW = Date.UTC(2026, 11, 16, 12, 20);
 
 describe("upgrading a shard with a large ledger", () => {
+  it("restarts a legacy ledger job at the first review and replaces stale counters once", () =>
+    scratch("legacy-cursor", (state) => {
+      const shard = open(state, () => NOW);
+      shard.engine.migrate();
+      const repoId = shard.run("testSeed:repository", { name: "app" });
+      const reviewId = shard.run("testSeed:review", { repoId, startedAt: NOW, usd: 0, posted: 2 });
+      shard.run("testSeed:legacyLedgerJob", { reviewId });
+      const read = () => shard.read("testSeed:pulseState", { reviewId }).value;
+      shard.run("rollups:backfill");
+      expect(read().job).toMatchObject({ table: "reviews", cursor: null, pulseVersion: 2 });
+      expect(shard.step()).toBe(true);
+      const migrated = read();
+      expect(migrated).toMatchObject({
+        job: null, migration: { version: 2 },
+        counts: { version: 2, posted: 2, accepted: 0, rejected: 0, fixed: 0 },
+      });
+      shard.run("rollups:backfill");
+      expect(read()).toEqual(migrated);
+    }));
+
   it("backfills by itself, exactly once per row, while calls keep arriving", () =>
     scratch("upgrade", (state) => {
       let now = NOW;
@@ -252,6 +272,11 @@ describe("what a recorded call re-runs", () => {
       const endpointId = shard.run("testSeed:endpoint", { name: "main" });
       const repoId = shard.run("testSeed:repository", { name: "app" });
       const reviewId = shard.run("testSeed:review", { repoId, startedAt: NOW - 60_000, usd: 0, posted: 0, active: true });
+      // Finish the one-time counters upgrade before testing steady-state write dependencies.
+      shard.run("testSeed:restartBackfill");
+      shard.run("rollups:backfill");
+      shard.run("rollups:backfill");
+      expect(shard.read("testSeed:audit").value.running).toBe(false);
       const read = () => ({ pulse: shard.read("overview:pulse"), costs: shard.read("overview:repositoryCosts") });
       const before = read();
 

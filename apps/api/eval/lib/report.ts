@@ -1,5 +1,6 @@
 /** Markdown for `report.md`, `eval stats` and `eval compare`. */
 import { join } from "node:path";
+import { pairedReport } from "./paired.ts";
 import { readJson } from "./io.ts";
 import type { RunMeta, RunScore } from "./run.ts";
 import type { DraftSummary, FixtureOutput, Rate, RepeatSummary } from "./score.ts";
@@ -245,6 +246,7 @@ export function compareRuns(dirA: string, dirB: string): string {
     ["extras / PR", num(ra.extrasPerPr), num(rb.extrasPerPr), delta(ra.extrasPerPr, rb.extrasPerPr, 2)],
     ["comments / PR", num(ra.commentsPerPr), num(rb.commentsPerPr), delta(ra.commentsPerPr, rb.commentsPerPr, 2)],
     ["USD / PR", usd(ra.usdPerPr), usd(rb.usdPerPr), delta(ra.usdPerPr, rb.usdPerPr, 4)],
+    ["p90 model time", secs(ra.latency.p90Ms), secs(rb.latency.p90Ms), delta(ra.latency.p90Ms / 1000, rb.latency.p90Ms / 1000, 1)],
     ["p50 model time", secs(ra.latency.p50Ms), secs(rb.latency.p50Ms), delta(ra.latency.p50Ms / 1000, rb.latency.p50Ms / 1000, 1)],
     ["failed fixtures", ra.failed, rb.failed, delta(ra.failed, rb.failed, 0)],
     ["invalid tool-call JSON", ra.stages.invalidToolArgs ?? 0, rb.stages.invalidToolArgs ?? 0, delta(ra.stages.invalidToolArgs ?? 0, rb.stages.invalidToolArgs ?? 0, 0)],
@@ -301,6 +303,10 @@ export function compareRuns(dirA: string, dirB: string): string {
     `A: ${ma.endpoint} @ ${ma.gitSha?.slice(0, 10) ?? "?"} · B: ${mb.endpoint} @ ${mb.gitSha?.slice(0, 10) ?? "?"}`,
     `fixtures: A ${ma.fixtures.length}, B ${mb.fixtures.length}, shared ${common.length}${common.length !== ma.fixtures.length || common.length !== mb.fixtures.length ? " (headline metrics cover each run's own fixtures)" : ""}`,
     `scoring: A ±${a.tolerance} ${a.judge} · B ±${b.tolerance} ${b.judge}`,
+    "",
+    pairedReport(ma, mb, a, b),
+    "",
+    "## First repeat only",
     "",
     table(["metric", "A", "B", "Δ"], rows),
     "",

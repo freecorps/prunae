@@ -101,6 +101,7 @@ export const PASS_CHECKLISTS: Readonly<Record<GenerationPassKind, { title: strin
       "an early return, continue or break that skips work the function still owes (storing a result, recording state, notifying)",
       "a new code path that does a job differently from the existing path next to it, so the two disagree",
       "matching, sorting, filtering or lookup logic that selects the wrong items or misses some of them",
+      "trace two distinct inputs through reordering, filtering and positional lookups. Check that the first and last outputs still refer to the right original items",
     ],
   },
   state: {

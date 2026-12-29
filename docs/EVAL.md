@@ -1,5 +1,8 @@
 # Offline freecorps eval
 
+See the [dashboard precision study (Portuguese)](precision/README.md) for a separate audit of published
+reviews, the Overview counters and the difference between developer feedback and measured precision.
+
 A repeatable, offline measure of the staged review pipeline on **real freecorps pull requests**, scored against what
 the maintainer actually did with peer review bots' findings. Run it before and after every reviewer change (prompts,
 critique policy, models, budgets) and compare the two runs.
@@ -198,6 +201,28 @@ bun run eval score <runId> --tolerance 12
 bun run eval compare <runA> <runB>      # headline deltas, per-repo recall, labels that flipped
 bun run eval list
 ```
+
+### Paired estimates
+
+New runs record a fingerprint of each complete fixture including the reviewed commit, context and labels.
+`compare` pairs all repeats only when the snapshots, repeat counts, judge fingerprint, scoring tolerance
+and completed output inventory match. A recorded execution failure contributes missed positives to operational
+recall. Missing output, older metadata and draft-only runs leave the paired estimate unavailable. The original
+first-repeat table and label flips remain available for diagnosis.
+
+The paired report pools counts and resamples whole PRs with replacement on both sides together, keeping the
+repeats of each PR together. It uses 2,000 deterministic draws and the 2.5th and 97.5th percentiles of B minus A.
+It withholds intervals below ten PRs or when more than 2.5% of draws lack a denominator. Precision here is
+limited to matched labels, with `mustFind` hits divided by all hits on either class. An unmatched comment
+requires independent adjudication. An empty denominator produces `n/a`. Inspect failures and unclear judge
+answers before interpreting the interval. Model time sums call latency and differs from end-to-end wall time.
+
+The staged replay deduplicates gated drafts before verification and uses the production cap of 25 distinct
+drafts. Run the same frozen set with `--max-verified-drafts 50` to audit the cap offline. The output notes list
+capped locations, duplicate IDs and individual verdicts. Higher caps can increase cost, and the existing
+per-fixture call and spend limits still apply. Compare identical settings otherwise. For a local smoke test
+use `bun run eval run --stub --repeat 3` with and without the override, then compare the two run IDs. The stub
+knows the labels and cannot validate reviewer quality.
 
 ## Caveats
 

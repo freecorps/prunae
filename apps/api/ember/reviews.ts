@@ -175,7 +175,11 @@ export const markStatus = internalMutation({
   },
   handler: (ctx, { reviewId, status, verdict, error }) => {
     // A canceled review (e.g. the PR was closed) stays canceled even if its workflow step was already running.
-    if (ctx.db.get(reviewId)?.status === "canceled") return null;
+    const current = ctx.db.get(reviewId);
+    if (!current || current.status === "canceled") return null;
+    if (status === "completed" && current.status !== "completed" && current.quotaRetryAt !== undefined) {
+      ctx.scheduler.runAfter(Math.max(0, current.quotaRetryAt - ctx.now), internal.reviewPipeline.retryQuota, { reviewId });
+    }
     const done = TERMINAL_REVIEW_STATUSES.includes(status);
     if (status === "failed" || status === "canceled") ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId });
     ctx.db.patch(reviewId, {
@@ -208,7 +212,7 @@ function startReview(ctx: MutationCtx, args: NewReview) {
     filesChanged: 0,
     filesReviewed: 0,
     filesSkipped: 0,
-    pulseCounts: { posted: 0, accepted: 0, rejected: 0 },
+    pulseCounts: countFindings([]),
     findingsPosted: 0,
     totalInputTokens: 0,
     totalCachedTokens: 0,
@@ -952,16 +956,18 @@ export const recordPublication = internalMutation({
     approveLater: v.optional(v.boolean()),
     /** The review is clean and its checks passed, but GitHub did not allow an approval at that moment. */
     approvalWithheld: v.optional(v.boolean()),
+    quotaRetryAt: v.optional(v.number()),
     updates: v.array(
       v.object({
         findingId: v.id("findings"),
         status: v.optional(v.union(v.literal("posted"), v.literal("dismissed"))),
+        publication: v.optional(v.union(v.literal("inline"), v.literal("summary"))),
         groupKey: v.optional(v.string()),
         githubCommentId: v.optional(v.number()),
       }),
     ),
   },
-  handler: (ctx, { reviewId, verdict, githubReviewId, approveLater, approvalWithheld, updates }) => {
+  handler: (ctx, { reviewId, verdict, githubReviewId, approveLater, approvalWithheld, quotaRetryAt, updates }) => {
     const review = ctx.db.get(reviewId);
     if (!review) return { findingsPosted: 0 };
     for (const u of updates) {
@@ -969,6 +975,7 @@ export const recordPublication = internalMutation({
       if (!finding || finding.reviewId !== reviewId) continue;
       ctx.db.patch(u.findingId, {
         ...(u.status !== undefined ? { status: u.status } : {}),
+        ...(u.status === "posted" && !finding.publication ? { publication: u.publication ?? "unknown" as const } : {}),
         ...(u.groupKey !== undefined ? { groupKey: u.groupKey } : {}),
         ...(u.githubCommentId !== undefined ? { githubCommentId: u.githubCommentId } : {}),
       });
@@ -981,8 +988,33 @@ export const recordPublication = internalMutation({
       findingsPosted,
       ...(githubReviewId !== undefined ? { githubReviewId } : {}),
       ...(approvalWithheld ? { approvalWithheld } : {}),
+      ...(quotaRetryAt !== undefined ? { quotaRetryAt } : {}),
     });
     if (approveLater) ctx.scheduler.runAfter(APPROVAL_RETRY_MS[0]!, internal.gates.approveWhenReady, { reviewId, attempt: 0 });
     return { findingsPosted };
+  },
+});
+
+/** Recheck eligibility atomically after the action confirmed the PR is still open at this revision. */
+export const resumeQuota = internalMutation({
+  args: { reviewId: v.id("reviews"), draft: v.boolean() },
+  handler: (ctx, { reviewId, draft }) => {
+    const review = ctx.db.get(reviewId);
+    if (!review || review.status !== "completed" || review.verdict !== "partial" ||
+        !review.quotaRetryAt || ctx.now < review.quotaRetryAt || review.resumeFrom ||
+        (review.trigger !== "opened" && review.trigger !== "synchronize")) return null;
+    const { repoId, prNumber, headSha, baseSha, prTitle, prAuthor } = review;
+    const repo = ctx.db.get(repoId);
+    if (!repo?.enabled || !repo.autoReview || (draft && !orgAutomation(ctx).reviewDrafts) ||
+        isPullRequestIgnored(ctx, repoId, prNumber)) return null;
+    const latest = ctx.db.query("reviews").withIndex("by_repo_pr", q => q.eq("repoId", repoId)
+      .eq("prNumber", prNumber)).order("desc").first();
+    if (latest?._id !== reviewId) return null;
+    ctx.db.patch(reviewId, { quotaRetryAt: undefined });
+    return startReview(ctx, { repoId, prNumber, baseSha, headSha, prTitle, prAuthor,
+      trigger: review.trigger, resumeFrom: reviewId,
+      ...(review.diffMode === "incremental" && review.priorHeadSha ? { priorHeadSha: review.priorHeadSha } : {}),
+      ...(review.priorReviewId ? { priorReviewId: review.priorReviewId } : {}),
+    });
   },
 });

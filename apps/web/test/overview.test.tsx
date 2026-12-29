@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { attentionReviews } from "../src/components/overview/attention.ts";
+import { KpiStrip } from "../src/components/overview/kpi-strip.tsx";
 import { SpendCard } from "../src/components/overview/overview-cards.tsx";
 import { createPreviewPulse } from "../src/components/overview/preview-pulse.ts";
 import type { ReviewRow } from "../src/components/reviews/types.ts";
@@ -97,6 +98,24 @@ describe("overview", () => {
     expect(screen.queryByTitle("Against the previous 7 days")).toBeNull();
   });
 
+  it("shows the denominator for helpful votes and hides incomplete estimates", () => {
+    const now = Date.UTC(2026, 11, 16, 12);
+    const data = createPreviewPulse(now);
+    const current = { ...data.current, accepted: 1, rejected: 1, posted: 10, fixed: 3, precision: 0.5 };
+    const props = { allowance: undefined, now, loading: false };
+    const { rerender } = render(<KpiStrip {...props} pulse={{ ...data, current }} />);
+    expect(screen.getByText(/1\/2 helpful.*2\/10 rated/)).toBeTruthy();
+    expect(screen.getByText("3/10 verified fixed")).toBeTruthy();
+    rerender(
+      <KpiStrip {...props} pulse={{ ...data, current: { ...current, precision: null, accepted: 0, rejected: 0 } }} />,
+    );
+    expect(screen.getByText(/No votes yet/)).toBeTruthy();
+    rerender(<KpiStrip {...props} pulse={{ ...data, current, feedbackPartial: true }} />);
+    expect(screen.getByText("Incomplete history")).toBeTruthy();
+    expect(screen.queryByText(/1\/2 helpful/)).toBeNull();
+    expect(screen.queryByText("3/10 verified fixed")).toBeNull();
+  });
+
   it("shapes the preview pulse like overview:pulse (14 days, current vs previous week)", () => {
     const now = Date.UTC(2026, 11, 16, 12);
     const pulse = createPreviewPulse(now);
@@ -113,7 +132,7 @@ describe("overview", () => {
 
     expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeTruthy();
     const kpis = screen.getByRole("region", { name: "Last 7 days" });
-    for (const label of ["Reviews · 7d", "Precision", "Median duration", "Allowance · 7d"]) {
+    for (const label of ["Reviews · 7d", "Helpful votes", "Median duration", "Allowance · 7d"]) {
       expect(within(kpis).getByRole("heading", { name: label })).toBeTruthy();
     }
     const attention = screen.getByRole("region", { name: "Needs attention" });

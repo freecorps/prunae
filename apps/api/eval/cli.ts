@@ -8,7 +8,7 @@
  *                        [--review-reasoning none|low|medium|high] [--verify-reasoning none|low|medium|high] [--model id]
  *                        [--label name] [--stub] [--cache-only] [--no-cache] [--real-clock] [--drafts-only] [--max-calls N] [--max-usd X]
  *                        [--passes auto|logic,state,…] [--max-passes N] [--pass-budget N] [--lookup-rounds N] [--samples N]
- *                        [--intent-pass on|off] [--fix-regression-pass on|off] [--part-tokens N]
+ *                        [--intent-pass on|off] [--fix-regression-pass on|off] [--part-tokens N] [--max-verified-drafts N]
  *   bun run eval score   <runDir> [--tolerance N] [--judge llm|proximity] [--cache-only]
  *   bun run eval compare <runA> <runB>
  */
@@ -188,6 +188,7 @@ async function main(): Promise<void> {
         ...(args.flags.has("real-clock") ? { realClock: true } : {}),
         ...(args.flags.has("drafts-only") ? { draftsOnly: true } : {}),
         ...generationFlags(args),
+        ...(intFlag(args, "max-verified-drafts") !== undefined ? { maxVerifiedDrafts: positive(intFlag(args, "max-verified-drafts")!, "--max-verified-drafts") } : {}),
         ...(intFlag(args, "part-tokens") !== undefined ? { partTokens: positive(intFlag(args, "part-tokens")!, "--part-tokens") } : {}),
         ...(intFlag(args, "max-calls") !== undefined ? { maxCallsPerFixture: intFlag(args, "max-calls")! } : {}),
         ...(usdFlag(args, "max-usd") !== undefined ? { maxUsdPerFixture: usdFlag(args, "max-usd")! } : {}),

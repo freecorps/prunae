@@ -287,7 +287,7 @@ function dismissFinding(state: PreviewState, findingId: string): PreviewState {
       ...detail,
       findings: detail.findings.map((f) =>
         f.id === findingId || (target.groupKey && f.groupKey === target.groupKey)
-          ? { ...f, status: "dismissed" as const }
+          ? { ...f, status: "dismissed" as const, feedback: "dismiss" as const }
           : f,
       ),
     };

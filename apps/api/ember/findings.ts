@@ -10,6 +10,7 @@
  * - proposes a `pending` learned rule (deterministic draft at once, rewritten by a non-thinking `rule_extraction` call
  *   when the repository has a model), audited and waiting for a human in the dashboard.
  */
+import { wasPublished } from "../src/overview/pulse.ts";
 import { refreshPulse } from "./overview";
 import { EmberError, v } from "@freecorps/ember-server";
 import { diffFilePath, findingFingerprint, parseUnifiedDiff } from "@freecorps/prunae-core";
@@ -83,10 +84,14 @@ export function applyFindingFeedback(
   let status = finding.status;
   if (feedback === "dismiss" && (finding.status === "posted" || finding.status === "draft")) status = "dismissed";
   // Undoing a dashboard dismissal: the finding is open again.
-  if (feedback === "helpful" && wasDismissed) status = finding.githubCommentId !== undefined ? "posted" : "draft";
+  if (feedback === "helpful" && wasDismissed) status = wasPublished(finding) ? "posted" : "draft";
   ctx.db.patch(finding._id, {
     feedback,
     feedbackAt: ctx.now,
+    // The old "fixed" verdict referred to the retraction, not a code change.
+    ...(feedback === "helpful" && wasDismissed && (finding.retracted || finding.verification === "fixed")
+      ? { retracted: undefined, verification: undefined } : {}),
+    ...(finding.status === "posted" && !finding.publication ? { publication: "unknown" as const } : {}),
     ...(reason ? { feedbackReason: reason } : { feedbackReason: undefined }),
     ...(status !== finding.status ? { status } : {}),
   });

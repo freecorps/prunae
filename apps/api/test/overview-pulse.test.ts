@@ -31,12 +31,35 @@ describe("pulse aggregation", () => {
     expect(findingOutcome({ createdAt: 0, status: "draft", feedback: "helpful" })).toBe("draft");
     expect(findingOutcome({ createdAt: 0, status: "posted" })).toBe("open");
     expect(findingOutcome({ createdAt: 0, status: "posted", feedback: "helpful" })).toBe("accepted");
-    expect(findingOutcome({ createdAt: 0, status: "resolved" })).toBe("accepted");
-    expect(findingOutcome({ createdAt: 0, status: "posted", verification: "fixed" })).toBe("accepted");
-    expect(findingOutcome({ createdAt: 0, status: "dismissed" })).toBe("rejected");
+    expect(findingOutcome({ createdAt: 0, status: "resolved" })).toBe("open");
+    expect(findingOutcome({ createdAt: 0, status: "posted", verification: "fixed" })).toBe("open");
+    expect(findingOutcome({ createdAt: 0, status: "dismissed" })).toBe("draft");
     expect(findingOutcome({ createdAt: 0, status: "posted", feedback: "dismiss" })).toBe("rejected");
-    // A fix wins over an earlier dismissal.
-    expect(findingOutcome({ createdAt: 0, status: "dismissed", verification: "fixed" })).toBe("accepted");
+    // A retraction is a negative vote even when an older verifier called it fixed.
+    expect(findingOutcome({ createdAt: 0, status: "dismissed", publication: "inline", feedback: "dismiss", verification: "fixed" })).toBe("rejected");
+  });
+
+  it("ignores internal drops and counts fixes independently of votes", () => {
+    const findings = [
+      ...Array.from({ length: 100 }, () => ({ createdAt: NOW, status: "dismissed" as const })),
+      { createdAt: NOW, status: "posted", feedback: "helpful" },
+      { createdAt: NOW, status: "dismissed", feedback: "dismiss", githubCommentId: 7, verification: "fixed" },
+      { createdAt: NOW, status: "resolved", verification: "fixed" },
+      { createdAt: NOW, status: "resolved" },
+    ] as const;
+    const pulse = buildPulse({ now: NOW, days: 14, reviews: [], findings, spend: [] });
+    expect(pulse.current).toMatchObject({ posted: 4, accepted: 1, rejected: 1, fixed: 1, precision: 0.5 });
+  });
+
+  it("counts retries once per repository and rolling window, excluding canceled rounds", () => {
+    const base = { repoId: "a", prNumber: 42, startedAt: NOW, status: "completed", filesReviewed: 0 } as const;
+    const pulse = buildPulse({ now: NOW, days: 14, findings: [], spend: [], reviews: [
+      base, { ...base, filesReviewed: 1 }, { ...base, filesReviewed: 2 },
+      { ...base, repoId: "b", status: "failed" }, { ...base, prNumber: 99, status: "canceled" },
+      { ...base, startedAt: NOW - 7 * DAY_MS - 1 }, { ...base, startedAt: NOW - 7 * DAY_MS, prNumber: 44 },
+    ] });
+    expect(pulse.current).toMatchObject({ pullRequests: 3, coveredPullRequests: 1 });
+    expect(pulse.previous).toMatchObject({ pullRequests: 1, coveredPullRequests: 0 });
   });
 
   it("takes the median of odd and even samples", () => {
@@ -60,7 +83,7 @@ describe("pulse aggregation", () => {
       findings: [
         { createdAt: at(1), status: "posted", feedback: "helpful" },
         { createdAt: at(1), status: "posted" },
-        { createdAt: at(2), status: "dismissed" },
+        { createdAt: at(2), status: "dismissed", publication: "summary", feedback: "dismiss" },
         { createdAt: at(2), status: "draft" },
         { createdAt: at(10), status: "resolved" },
       ],
@@ -85,7 +108,7 @@ describe("pulse aggregation", () => {
       spendCredits: 0.5,
       precision: 0.5,
     });
-    expect(pulse.previous).toMatchObject({ reviews: 1, medianDurationMs: 120_000, posted: 1, accepted: 1, precision: 1, spendUsd: 2 });
+    expect(pulse.previous).toMatchObject({ reviews: 1, medianDurationMs: 120_000, posted: 1, accepted: 0, precision: null, spendUsd: 2 });
     expect(pulse.days.reduce((sum, d) => sum + d.reviews, 0)).toBe(4);
   });
 
@@ -133,7 +156,7 @@ describe("overview:pulse", () => {
       estimatedPlanCredits: 0,
       startedAt,
     });
-    const recent = await insert(shard, "reviews", review(NOW - 2 * DAY_MS, NOW - 2 * DAY_MS + 90_000));
+    const recent = await insert(shard, "reviews", { ...review(NOW - 2 * DAY_MS, NOW - 2 * DAY_MS + 90_000), pulseCounts: { posted: 100, rejected: 99, accepted: 1 } });
     await insert(shard, "reviews", review(NOW - DAY_MS));
     const finding = (status: string, extra: Record<string, unknown> = {}) => ({
       reviewId: recent,
@@ -152,7 +175,7 @@ describe("overview:pulse", () => {
     });
     await insert(shard, "findings", finding("posted", { feedback: "helpful" }));
     await insert(shard, "findings", finding("posted", { feedback: "dismiss" }));
-    const unrated = await insert(shard, "findings", finding("posted", { githubCommentId: 123 }));
+    const unrated = await insert(shard, "findings", finding("posted", { publication: "summary" }));
     const endpointId = await insert(shard, "llmEndpoints", {
       name: "od",
       provider: "opendesign",
@@ -180,7 +203,7 @@ describe("overview:pulse", () => {
 
     const pulse = await query("overview:pulse", { now: NOW }, shard);
     expect(pulse.days).toHaveLength(14);
-    expect(pulse.current).toMatchObject({ reviews: 2, completed: 1, medianDurationMs: 90_000, posted: 3, accepted: 1, rejected: 1, precision: 0.5 });
+    expect(pulse.current).toMatchObject({ reviews: 2, completed: 1, pullRequests: 1, coveredPullRequests: 1, medianDurationMs: 90_000, posted: 3, accepted: 1, rejected: 1, precision: 0.5 });
     expect(pulse.current.spendUsd).toBeCloseTo(0.25, 10);
     expect(pulse.previous.reviews).toBe(0);
 

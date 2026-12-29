@@ -224,7 +224,7 @@ function annotationFor(group: FindingGroup<PublishFinding>, location: { path: st
  */
 export function isRepeatOfPrior(draft: GroupableFinding, prior: GroupableFinding): boolean {
   if (normalizeFindingPathKey(draft.path) !== normalizeFindingPathKey(prior.path)) return false;
-  if (isDuplicateFinding(draft, prior)) return true;
+  if (isDuplicateFinding(draft, prior, { compareText: true })) return true;
   // Title-only matching would merge two leaked secrets of one file: those are matched by location only.
   if (draft.groupKey?.startsWith("secret:") || prior.groupKey?.startsWith("secret:")) return false;
   const title = normalizeTitle(draft.title);
@@ -463,7 +463,9 @@ export function diagnosticNotes(
               ? `the previous round was incomplete${diagnostics.incrementalFallbackDetail ? ` (${diagnostics.incrementalFallbackDetail})` : ""}`
               : diagnostics.incrementalFallback === "base_changed"
                 ? "the pull request's base no longer continues the one last reviewed"
-                : "the commit comparison failed";
+                : diagnostics.incrementalFallback === "compare_limit"
+                  ? "the commit comparison reached GitHub's 300-file limit"
+                  : "the commit comparison failed";
       notes.push(`full PR diff reviewed: ${why}`);
     }
     if (diagnostics.secretsDetected !== undefined && diagnostics.secretsDetected > 0) {

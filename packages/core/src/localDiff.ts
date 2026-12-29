@@ -9,7 +9,7 @@ import { detectLanguage } from "./symbols.ts";
 import type { DiffFile, DiffHunk } from "./types.ts";
 
 export const LOCAL_DIFF_MAX_BYTES = 512 * 1024;
-export const LOCAL_DIFF_MAX_FILES = 300;
+export const LOCAL_DIFF_MAX_FILES = 3_000;
 
 const CREDENTIAL_PATH = /(?:^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_rsa|credentials(?:\..*)?)$|\.(?:pem|key|p12|pfx)$/i;
 

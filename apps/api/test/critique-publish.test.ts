@@ -644,7 +644,7 @@ describe("critique → publish workflow", () => {
     // Dedupe: the whole-PR pass repeated the part's finding; it folds into the stronger one.
     expect(byTitle(F.duplicate.title)).toMatchObject({ status: "dismissed", critiqueGrade: "proven", groupKey: byTitle(F.high.title).groupKey });
     // Posted: inline comments carry their GitHub comment ids; the grouped repeat shares its primary's comment.
-    expect(byTitle(F.high.title)).toMatchObject({ status: "posted", critiqueGrade: "proven", githubCommentId: 5001 });
+    expect(byTitle(F.high.title)).toMatchObject({ status: "posted", publication: "inline", critiqueGrade: "proven", githubCommentId: 5001 });
     expect(byTitle(F.logIgnored.title)).toMatchObject({ status: "posted", githubCommentId: 5002, groupKey: "reliability:result-of-is-ignored" });
     expect(byTitle(F.decodeIgnored.title)).toMatchObject({ status: "posted", githubCommentId: 5002, groupKey: "reliability:result-of-is-ignored" });
     // Over the cap / outside the diff: posted in the summary, no inline comment.
@@ -841,6 +841,7 @@ describe("critique → publish workflow", () => {
     expect(second!.body.body).toContain("### More findings\n\n- **🟠 Medium** `src/billing/invoice.ts:6` — Result of `log()` is ignored");
     expect(findings[0]).toMatchObject({ status: "posted", critiqueGrade: "proven" });
     expect(findings[0]).not.toHaveProperty("githubCommentId");
+    expect(findings[0]?.publication).toBe("summary");
     expect(github.checkRuns()[1]!.body).toMatchObject({ status: "completed", conclusion: "failure" });
   });
 
@@ -1002,6 +1003,22 @@ describe("critique and publication building blocks", () => {
     const again = planPublication({ ...base, findings: [draft], priorOpen: [prior("n2", "medium", false, 6)] });
     expect(again.counts).toMatchObject({ posted: 1, repeats: 0, carried: 0 });
     expect(again.verdict).toMatchObject({ verdict: "comment", total: 1 });
+  });
+
+  it("recognizes a reworded fix from an earlier round without hiding an independent defect", () => {
+    const base = { severity: "high" as const, confidence: 0.9, critiqueGrade: "proven" as const,
+      path: "src/billing/invoice.ts", line: 6, category: "correctness", suggestion: "return Math.round(total);" };
+    const prior = { ...base, id: "old", threaded: true, title: "Tax has fractional cents", body: "Precision loss." };
+    const plan = planPublication({
+      priorOpen: [prior],
+      findings: [
+        { ...base, id: "again", title: "Round invoice totals", body: "A cent is indivisible." },
+        { ...base, id: "other", title: "Guard unsafe integers", body: "Large invoices overflow.", suggestion: "checkLimit(total);" },
+      ],
+      files: parseUnifiedDiff(INVOICE_DIFF), filesChanged: 1, filesReviewed: 1, filesSkipped: 0, filesExcluded: 0, skippedFiles: [],
+    });
+    expect(plan.counts).toMatchObject({ posted: 1, repeats: 1, carried: 1 });
+    expect(plan.comments.map(c => c.findingIds)).toEqual([["other"]]);
   });
 
   it("posts one comment for a defect two passes explained in other words", () => {

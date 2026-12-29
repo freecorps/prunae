@@ -70,11 +70,11 @@ const STALLED_MS = 10 * 60 * 1000;
 
 /** Starts (or revives) the backfill when rows need it. Runs on every recorded call and new review: a few row reads. */
 export function ensureBackfill(ctx: WriteCtx): void {
-  if (ledgerState(ctx) === "ready" && reviewsState(ctx) === "ready") return;
+  if (ledgerState(ctx) === "ready" && reviewsState(ctx) === "ready" && ctx.db.query("pulseMigration").first()?.version === 2) return;
   const job = ctx.db.query("rollupBackfill").first();
   if (job && ctx.now - job.updatedAt < STALLED_MS) return;
   if (job) ctx.db.patch(job._id, { updatedAt: ctx.now });
-  else ctx.db.insert("rollupBackfill", { table: "reviews", cursor: null, updatedAt: ctx.now });
+  else ctx.db.insert("rollupBackfill", { table: "reviews", pulseVersion: 2, cursor: null, updatedAt: ctx.now });
   ctx.scheduler.runAfter(0, internal.rollups.backfill, {});
 }
 
@@ -85,16 +85,22 @@ export const backfill = internalMutation({
   handler: (ctx) => {
     const job = ctx.db.query("rollupBackfill").first();
     if (!job) return null;
+    // A job started before this deployment may have already passed reviews with old counters.
+    if (job.pulseVersion !== 2 && !ctx.db.query("pulseMigration").first()) {
+      ctx.db.patch(job._id, { table: "reviews", cursor: null, pulseVersion: 2, updatedAt: ctx.now });
+      ctx.scheduler.runAfter(0, internal.rollups.backfill, {});
+      return null;
+    }
     const page = { cursor: job.cursor, numItems: STEP_ROWS[job.table] };
     let isDone: boolean;
     let cursor: string | null;
     if (job.table === "reviews") {
       const result = ctx.db.query("reviews").order("desc").paginate(page);
       for (const review of result.page) {
-        if (review.startedDay !== undefined && review.pulseCounts) continue;
+        if (review.startedDay !== undefined && review.pulseCounts?.version === 2) continue;
         ctx.db.patch(review._id, {
           startedDay: dayOf(review.startedAt),
-          pulseCounts: review.pulseCounts ?? reviewCounts(ctx, review._id),
+          pulseCounts: review.pulseCounts?.version === 2 ? review.pulseCounts : reviewCounts(ctx, review._id),
         });
       }
       ({ isDone, continueCursor: cursor } = result);
@@ -104,6 +110,14 @@ export const backfill = internalMutation({
       ({ isDone, continueCursor: cursor } = result);
     }
 
+    if (isDone && job.table === "reviews") {
+      if (!ctx.db.query("pulseMigration").first()) ctx.db.insert("pulseMigration", { version: 2 });
+      // A dashboard-only upgrade need not page through millions of already stamped calls.
+      if (ledgerState(ctx) === "ready" && reviewsState(ctx) === "ready") {
+        ctx.db.delete(job._id);
+        return null;
+      }
+    }
     if (isDone && job.table === "usageLedger") {
       // Every row is stamped. The job stays until Ember has built both aggregates, so its end tells readers to switch.
       if (ledgerState(ctx) === "building" || reviewsState(ctx) === "building") {
@@ -182,7 +196,7 @@ export function onReviewChange(ctx: WriteCtx, change: Change<"reviews">): void {
     ctx.db.patch(review._id, { ...(started ? { startedDay: dayOf(review.startedAt) } : {}), ...(live ? sumTotals(review, live) : {}) });
   }
   // After the stamp: a new review is not a row to backfill.
-  if (change.operation === "insert") ensureBackfill(ctx);
+  if (change.operation === "insert" && review.pulseCounts?.version === 2) ensureBackfill(ctx);
 }
 
 /**

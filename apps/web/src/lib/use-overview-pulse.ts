@@ -11,10 +11,11 @@ export interface PulseTotals {
   medianDurationMs: number | null;
   /** Findings that reached the pull request. */
   posted: number;
-  /** Posted findings marked helpful, resolved, or verified fixed. */
+  /** Posted findings marked helpful. */
   accepted: number;
   /** Posted findings dismissed. */
   rejected: number;
+  fixed: number;
   spendUsd: number;
   spendCredits: number;
 }
@@ -28,6 +29,8 @@ export interface PulseWindow extends PulseTotals {
   end: number;
   /** `accepted / (accepted + rejected)`; `null` until a posted finding has an outcome. */
   precision: number | null;
+  pullRequests: number;
+  coveredPullRequests: number;
 }
 
 export interface OrgPulse {
@@ -37,6 +40,7 @@ export interface OrgPulse {
   previous: PulseWindow;
   /** The server is still totalling older calls, so spend can read low. */
   spendPartial?: true;
+  feedbackPartial?: true;
 }
 
 export const PULSE_REF = makeFunctionReference<"query", Record<string, never>, OrgPulse>("overview:pulse");

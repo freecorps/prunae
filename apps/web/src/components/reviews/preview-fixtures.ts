@@ -558,7 +558,7 @@ export function createPreviewState(now: number): PreviewState {
     estimatedPlanCredits: 0,
     startedAt: now - 2 * 24 * HOUR,
     completedAt: now - 2 * 24 * HOUR + 6_000,
-    error: "GitHub returned 406 for the diff: the pull request exceeds 300 files.",
+    error: "GitHub could not return the file list for this pull request.",
   };
 
   const reviews = [live, critiquing, blocked, partial, approved, commented, failed];

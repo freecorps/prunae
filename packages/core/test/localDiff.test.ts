@@ -18,6 +18,12 @@ describe("checkLocalDiff", () => {
     expect(result.ok && result.files[0]!.newPath).toBe("my dir/a b.ts");
   });
 
+  it("accepts a migration over 300 files while retaining a file bound", () => {
+    const files = Array.from({ length: 3001 }, (_, i) => diffOf(i + ".ts", "@@ -1 +1 @@\n-a\n+b\n"));
+    expect(code(files.slice(0, 353).join(""))).toBe("ok");
+    expect(code(files.join(""))).toBe("too_large");
+  });
+
   it("refuses empty, foreign, oversized and cut-short input", () => {
     expect(code(" \n")).toBe("empty_diff");
     expect(code("hello")).toBe("invalid_diff");

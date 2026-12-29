@@ -573,13 +573,13 @@ export const recordVerification = internalMutation({
     if (dispute) rememberRejection(ctx, finding, "dispute");
     if (dispute && resolve) {
       applyFindingFeedback(ctx, finding, "dismiss", { ...dispute, source: "github" });
-      ctx.db.patch(findingId, { verification: verdict });
+      ctx.db.patch(findingId, { verification: verdict, retracted: true });
       refreshPulse(ctx, finding.reviewId);
       return { resolved: true };
     }
     ctx.db.patch(findingId, {
       verification: verdict,
-      ...(resolve ? { status: "resolved" as const, resolvedAt: ctx.now } : {}),
+      ...(resolve ? { status: "resolved" as const, resolvedAt: ctx.now, retracted: false } : {}),
     });
     refreshPulse(ctx, finding.reviewId);
     return { resolved: resolve };
