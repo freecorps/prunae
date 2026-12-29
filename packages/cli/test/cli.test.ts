@@ -1,7 +1,7 @@
 // The built command, run as a person would, against real Git repositories and a local server.
 import { execFileSync, spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -241,6 +241,18 @@ describe("where it runs", () => {
       expect(repositoryOf(remote), remote).toBe("acme/app");
     }
     for (const remote of ["https://gitlab.com/acme/app", "https://evil.com/github.com/acme/app", "https://github.com.evil.com/acme/app", "../app"]) expect(repositoryOf(remote), remote).toBeNull();
+  });
+
+  it.runIf(process.platform === "win32")("never runs a git.exe the repository carries", async () => {
+    const repo = repository();
+    // Another program under that name: were it to run, no answer would look like Git's.
+    copyFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), join(repo.root, "git.exe"));
+    // A terminal that already sets it would hide the problem.
+    for (const name of Object.keys(repo.env)) if (/^NoDefaultCurrentDirectoryInExePath$/i.test(name)) delete repo.env[name];
+    repo.write("src/b.ts", "changed\n");
+    const { code, out, err } = await command(repo, ["review", "--dry-run", "--json"]);
+    expect(code, out + err).toBe(0);
+    expect(JSON.parse(out)).toMatchObject({ status: "dry_run", files: [{ path: "src/b.ts" }] });
   });
 
   it("explains a folder without Git, a repository without commits and wrong options", async () => {
