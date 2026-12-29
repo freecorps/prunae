@@ -58,6 +58,30 @@ export const finish = internalMutation({
   handler: (ctx, { reviewId }) => ctx.db.patch(reviewId, { status: "completed", completedAt: ctx.now }),
 });
 
+/** Exercise the scheduled callback without waiting for the real provider reset. */
+export const makeRetryDue = internalMutation({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => ctx.db.patch(reviewId, { quotaRetryAt: ctx.now - 1 }),
+});
+
+/** An interrupted pre-upgrade job already passed the review and moved on to the ledger. */
+export const legacyLedgerJob = internalMutation({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    ctx.db.patch(reviewId, { pulseCounts: { posted: 100, accepted: 1, rejected: 99 } });
+    ctx.db.insert("rollupBackfill", { table: "usageLedger", cursor: "legacy-ledger-cursor", updatedAt: ctx.now });
+  },
+});
+
+export const pulseState = internalQuery({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => ({
+    job: ctx.db.query("rollupBackfill").first(),
+    counts: ctx.db.get(reviewId)?.pulseCounts,
+    migration: ctx.db.query("pulseMigration").first(),
+  }),
+});
+
 /** Makes the next step scan every row again. */
 export const restartBackfill = internalMutation({
   args: {},

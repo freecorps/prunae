@@ -217,6 +217,8 @@ interface GitHubCall {
 }
 
 interface FakeRepo {
+  refuseDiff?: boolean;
+  renameTree?: "identical" | "edited" | "truncated" | "unavailable";
   /** The PR's current head. */
   head: string;
   /** Full PR diff per head. */
@@ -239,7 +241,20 @@ function fakeGitHub(repo: FakeRepo) {
     const prefix = "/repos/acme/app";
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname;
 
-    if (path.endsWith("/files")) return json(manifest(repo.prDiffs[repo.head] ?? ""));
+    if (path.endsWith("/files")) {
+      const rows = manifest(repo.prDiffs[repo.head] ?? "");
+      if (!repo.refuseDiff) return json(rows);
+      const page = Number(url.searchParams.get("page") ?? 1);
+      const reply = json(rows.slice((page - 1) * 100, page * 100).map(f => f.status === "renamed"
+        ? { ...f, patch: null, sha: "head-blob" }
+        : { ...f, patch: "@@ -1 +1 @@\n-old\n+new" }));
+      if (page * 100 < rows.length) {
+        url.searchParams.set("page", String(page + 1));
+        reply.headers.set("Link", '<' + url.href + '>; rel="next"');
+      }
+      return reply;
+    }
+    if (repo.refuseDiff && path === `/pulls/${PR}` && accept.includes("diff")) return json({ message: "Diff too large" }, 406);
     if (path === `/pulls/${PR}`) {
       if (accept.includes("diff")) return new Response(repo.prDiffs[repo.head] ?? "", { status: 200 });
       return json({
@@ -275,7 +290,7 @@ function fakeGitHub(repo: FakeRepo) {
         ahead_by: compare.status === "ahead" ? 1 : 0,
         behind_by: compare.status === "behind" || compare.status === "diverged" ? 1 : 0,
         total_commits: 1,
-        merge_base_commit: { sha: BASE_SHA },
+        merge_base_commit: { sha: repo.renameTree ? H3 : BASE_SHA },
         commits: [],
         files: manifest(compare.manifestDiff ?? compare.diff ?? ""),
       });
@@ -287,6 +302,11 @@ function fakeGitHub(repo: FakeRepo) {
       return json({ type: "file", path: file, sha: `blob-${file}`, size: text.length, encoding: "base64", content: utf8Base64(text) });
     }
     if (path.startsWith("/git/trees/")) {
+      if (repo.renameTree && path === "/git/trees/" + H3) {
+        if (repo.renameTree === "unavailable") return json({ message: "Not Found" }, 404);
+        return json({ sha: H3, truncated: repo.renameTree === "truncated",
+          tree: [{ path: "old.ts", type: "blob", mode: "100644", sha: repo.renameTree === "edited" ? "old-blob" : "head-blob" }] });
+      }
       return json({
         sha: repo.head,
         truncated: false,
@@ -434,7 +454,7 @@ async function setup(shard: string, repo: FakeRepo, onPart: (call: LlmCall) => R
     shard,
   );
   await run("reviews:configurePipeline", { repoId, endpointId, reviewModel: MODEL, timeBudgetSeconds: 60 }, shard);
-  return { repoId, github, llm };
+  return { repoId, endpointId, github, llm };
 }
 
 /** What `ember/http.ts` sends for a `pull_request` event. */
@@ -487,6 +507,69 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("incremental follow-up reviews", () => {
+  it("schedules one recovery for an automatic round that ran out of quota", async () => {
+    const shard = "org:quota-resume";
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF }, compares: {} };
+    const { github, repoId, endpointId, llm } = await setup(shard, repo, () => submit([]));
+    setReviewRuntime({ ...getReviewRuntime(), llmFetch: async () => json({ error: { message: "quota exhausted" } }, 402) });
+    const { reviewId } = await push(shard, H1, "opened");
+    const done = await waitForReview(shard, reviewId);
+    expect(done.review.verdict).toBe("partial");
+    const endpoint = await ok("query", "endpoints:get", { endpointId }, shard);
+    expect(endpoint.exhaustedUntil).toBeGreaterThan(Date.now() + 60_000);
+    expect(done.review.quotaRetryAt).toBe(endpoint.exhaustedUntil + 5_000);
+    expect(github.reviewsFor(H1)[0]?.body).toContain("One retry is scheduled");
+    expect(await run("reviews:resumeQuota", { reviewId, draft: false }, shard)).toBeNull();
+    await run("testSeed:makeRetryDue", { reviewId }, shard);
+    setReviewRuntime({ ...getReviewRuntime(), llmFetch: llm.fetch });
+    await ok("mutation", "endpoints:clearExhausted", { endpointId }, shard);
+    const rounds = () => ok("query", "reviews:listByRepo", { repoId }, shard);
+    repo.head = H2;
+    await run("reviewPipeline:retryQuota", { reviewId }, shard);
+    expect(await rounds()).toHaveLength(1);
+    repo.head = H1;
+    await run("reviewPipeline:retryQuota", { reviewId }, shard);
+    await run("reviewPipeline:retryQuota", { reviewId }, shard);
+    const resumed = await rounds();
+    expect(resumed).toHaveLength(2);
+    expect(resumed[0].resumeFrom).toBe(reviewId);
+    const recovered = await waitForReview(shard, resumed[0]._id);
+    expect(recovered.review).toMatchObject({ status: "completed", filesReviewed: 1, filesSkipped: 0 });
+    expect(recovered.review.quotaRetryAt).toBeUndefined();
+  });
+
+  it("switches a capped comparison to the paged PR manifest when GitHub also refuses the full diff", async () => {
+    const shard = "org:large-migration";
+    const many = Array.from({ length: 301 }, (_, i) =>
+      "diff --git a/f" + i + ".ts b/f" + i + ".ts\n@@ -1 +1 @@\n-old\n+new\n");
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: many.join("") },
+      compares: { [H1 + "..." + H2]: { status: "ahead", manifestDiff: many.slice(0, 300).join("") } } };
+    const { github } = await setup(shard, repo, () => submit([]));
+    await waitForReview(shard, (await push(shard, H1, "opened")).reviewId);
+    repo.refuseDiff = true;
+    repo.head = H2;
+    const done = await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    expect(done.review).toMatchObject({ filesChanged: 301, filesReviewed: 301, filesSkipped: 0, diffMode: "full" });
+    expect((await r2Json(done.review.r2TraceKey)).prepare).toMatchObject({ diffSource: "files", incrementalFallback: "compare_limit" });
+    expect(github.reviewsFor(H2)[0]?.body).toContain("300-file limit");
+  });
+
+  it.each(["identical", "edited", "truncated", "unavailable"] as const)(
+    "checks omitted rename patches against the merge base (%s)", async (renameTree) => {
+      const shard = "org:rename-" + renameTree;
+      const diff = "diff --git a/old.ts b/new.ts\nrename from old.ts\nrename to new.ts\n" +
+        "diff --git a/other.ts b/other.ts\n@@ -1 +1 @@\n-old\n+new\n";
+      const repo: FakeRepo = { head: H1, refuseDiff: true, renameTree, prDiffs: { [H1]: diff },
+        compares: { [BASE_SHA + "..." + H1]: { status: "diverged" } } };
+      const { github } = await setup(shard, repo, () => submit([]));
+      const done = await waitForReview(shard, (await push(shard, H1, "opened")).reviewId);
+      expect(github.calls.filter(c => c.path.endsWith("/git/trees/" + H3))).toHaveLength(1);
+      const pure = renameTree === "identical";
+      expect(done.review).toMatchObject({ filesReviewed: 1, filesSkipped: pure ? 0 : 1, verdict: pure ? "approve" : "partial" });
+      expect((await r2Json(done.review.r2TraceKey)).prepare.coverage.missing).toEqual(pure ? [] : ["new.ts"]);
+    },
+  );
+
   it("reviews available patches without claiming full coverage when the manifest is inconsistent", async () => {
     const shard = "org:unknown-manifest";
     // The manifest disagrees on invoice's line counts and omits tax entirely.

@@ -63,11 +63,22 @@ export interface FindingsInspectorProps {
 
 /** Findings grouped by severity, one issue per row (its other locations folded under "Also at"). */
 export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps) {
-  const sections = groupFindings(detail.findings.filter((f) => f.status !== "dismissed"));
-  const dismissed = groupFindings(detail.findings.filter((f) => f.status === "dismissed")).flatMap(
-    (section) => section.groups,
-  );
-  const dropped = detail.findings.filter((f) => f.critiqueGrade === "dismissed");
+  const visible: FindingRow[] = [];
+  const userDismissed: FindingRow[] = [];
+  const dropped: FindingRow[] = [];
+  for (const finding of detail.findings) {
+    if (finding.critiqueGrade === "dismissed") dropped.push(finding);
+    else if (finding.status !== "dismissed") visible.push(finding);
+    else if (
+      finding.feedback === "dismiss" ||
+      finding.publication !== undefined ||
+      finding.githubCommentId !== undefined
+    )
+      userDismissed.push(finding);
+    else dropped.push(finding);
+  }
+  const sections = groupFindings(visible);
+  const dismissed = groupFindings(userDismissed).flatMap((section) => section.groups);
   const [given, setGiven] = useState<Record<string, FindingFeedback>>({});
 
   const send = async (finding: FindingRow, feedback: FindingFeedback) => {
@@ -114,7 +125,7 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
                 <FindingItem
                   group={group}
                   detail={detail}
-                  given={given[group.primary.id]}
+                  given={given[group.primary.id] ?? group.primary.feedback}
                   onFeedback={(feedback) => void send(group.primary, feedback)}
                 />
               </li>
@@ -134,7 +145,7 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
                 <FindingItem
                   group={group}
                   detail={detail}
-                  given={given[group.primary.id]}
+                  given={given[group.primary.id] ?? group.primary.feedback}
                   onFeedback={(feedback) => void send(group.primary, feedback)}
                 />
               </li>
@@ -156,12 +167,16 @@ function DroppedDrafts({ drafts }: { drafts: readonly FindingRow[] }) {
           aria-hidden="true"
           className="size-3.5 shrink-0 transition-transform duration-150 ease-[var(--ease-out-strong)] group-data-[state=open]/dropped:rotate-90 motion-reduce:transition-none"
         />
-        {drafts.length} {drafts.length === 1 ? "draft" : "drafts"} dropped by the verifier
+        {drafts.length} {drafts.length === 1 ? "draft" : "drafts"}{" "}
+        {drafts.every((f) => f.critiqueGrade === "dismissed") ? "dropped by the verifier" : "withheld from publication"}
       </CollapsibleTrigger>
       <CollapsibleContent>
         <ul aria-label="Dropped drafts" className="mt-2 divide-y overflow-hidden rounded-lg border bg-muted/20">
           {drafts.map((draft) => {
-            const { label, reason, lines } = dropExplanation(draft);
+            const { label, reason, lines } =
+              draft.critiqueGrade === "dismissed"
+                ? dropExplanation(draft)
+                : { label: "Filtered before publication", lines: [], reason: undefined };
             return (
               <li key={draft.id} className="space-y-2 px-3 py-3 wrap-anywhere">
                 <div>
@@ -303,12 +318,24 @@ function FindingItem({
                 View on GitHub
               </a>
             ) : (
-              <span className="text-[12px] text-muted-foreground">Not posted</span>
+              <span className="text-[12px] text-muted-foreground">
+                {finding.publication === "summary"
+                  ? "In review summary"
+                  : finding.publication === "inline"
+                    ? "Inline comment"
+                    : finding.status === "posted" || finding.status === "resolved" || finding.publication
+                      ? "Posted"
+                      : "Not posted"}
+              </span>
             )}
             <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
               confidence {Math.round(finding.confidence * 100)}%
             </span>
-            {dismissed ? null : (
+            {dismissed && finding.feedback === "dismiss" ? (
+              <Button type="button" size="sm" variant="ghost" onClick={() => onFeedback("helpful")}>
+                Mark helpful
+              </Button>
+            ) : dismissed ? null : (
               <span className="ml-auto flex items-center gap-1">
                 <Button
                   type="button"

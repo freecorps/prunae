@@ -78,7 +78,7 @@ import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
 import { searchSemanticRules } from "../src/context/semanticRules.ts";
 import { inputDigest, missingPaths, resolveGenerationSettings } from "../src/review/focus.ts";
 import { PART_SYSTEM_PROMPT, PASS_CHECKLISTS, renderPriorFindings } from "../src/review/prompts.ts";
-import { reconcileCoverage } from "../src/review/coverage.ts";
+import { manifestDiff, reconcileCoverage } from "../src/review/coverage.ts";
 import type { PullRequestFile } from "../src/github/types.ts";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
@@ -87,7 +87,7 @@ import { guardOutbound } from "../src/github/outbound.ts";
 import { coordinatePrefixes } from "../src/llm/client.ts";
 import { restrictDelta } from "../src/review/incremental.ts";
 import { isLlmError, LlmError } from "../src/llm/errors.ts";
-import { activeEndpoint, exhaustedUntil, nextUsable } from "../src/llm/failover.ts";
+import { activeEndpoint, exhaustedUntil, isUsable, nextUsable, quotaRecoveryAt } from "../src/llm/failover.ts";
 import { endpointModel, openEndedReasoning, resolveModelProfile, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import type { ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { resolveRoleReasoning } from "../src/review/roleReasoning.ts";
@@ -271,7 +271,7 @@ export interface PrepareRecord {
   pr: PullRequestFacts;
   r2DiffKey: string;
   /** `incremental`: only `incremental.fromSha...headSha` (a follow-up round). */
-  diffSource: "pull_request" | "compare" | "incremental";
+  diffSource: "pull_request" | "files" | "compare" | "incremental";
   /** The old side of the reviewed diff (the PR base, or the last reviewed head on an incremental round). */
   diffBaseSha?: string;
   incremental?: { fromSha: string; toSha: string };
@@ -448,13 +448,17 @@ function usableEndpoint(context: ModelContext, endpoint: Doc<"llmEndpoints">): D
  * The review endpoint. Endpoints stay dashboard-only (role assignments), so no profile layer can change it. While its
  * plan quota is spent (`exhaustedUntil`), its fallback chain stands in.
  */
-function requireEndpoint(context: ModelContext) {
+function configuredReviewEndpoint(context: ModelContext) {
   const endpoint =
     (context.repo.endpointId !== undefined ? context.endpoint : null) ??
     endpointById(context, roleOf(context, "review")?.endpointId) ??
     context.endpoint;
   if (!endpoint) throw new ReviewSetupError("no_llm_endpoint", "no enabled LLM endpoint is configured for this repository");
-  return usableEndpoint(context, endpoint);
+  return endpoint;
+}
+
+function requireEndpoint(context: ModelContext) {
+  return usableEndpoint(context, configuredReviewEndpoint(context));
 }
 
 export function requireModels(context: ModelContext, profile: ReviewProfile): ResolvedPipelineModels {
@@ -633,7 +637,7 @@ export function unavailableSource(reason: string): SnapshotSource {
 /** GitHub lists at most this many files of a comparison. */
 const COMPARE_MAX_FILES = 300;
 
-type IncrementalDiff = { ok: true; diff: string; files: PullRequestFile[]; truncated?: boolean } | { ok: false; fallback: IncrementalFallback; detail: string };
+type IncrementalDiff = { ok: true; diff: string; files: PullRequestFile[] } | { ok: false; fallback: IncrementalFallback; detail: string };
 
 /**
  * The diff of the commits pushed since the last reviewed head. Only when that head is an ancestor of the new one
@@ -653,6 +657,9 @@ async function incrementalDiff(
   try {
     const comparison = await github.compareCommits(owner, repo, fromSha, toSha);
     files = comparison.files;
+    if (files.length >= COMPARE_MAX_FILES) {
+      return { ok: false, fallback: "compare_limit", detail: "GitHub capped the comparison at 300 files" };
+    }
     if (comparison.status !== "ahead" && comparison.status !== "identical") {
       return { ok: false, fallback: "force_push", detail: `${fromSha.slice(0, 12)} is ${comparison.status} relative to ${toSha.slice(0, 12)}` };
     }
@@ -687,7 +694,6 @@ async function incrementalDiff(
         if (full.additions !== f.additions || full.deletions !== f.deletions) return [f];
         return [{ ...f, additions: part.additions, deletions: part.deletions, changes: part.additions + part.deletions }];
       }),
-      truncated: files.length >= COMPARE_MAX_FILES,
     };
   } catch (error) {
     return { ok: false, fallback: "compare_failed", detail: describe(error) };
@@ -736,7 +742,6 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   let diffSource: PrepareRecord["diffSource"] = "pull_request";
   let diffBaseSha = review.baseSha;
   let incremental: PrepareRecord["incremental"];
-  let deltaTruncated = false;
   let incrementalFallback: IncrementalFallback | undefined;
   let incrementalFallbackDetail: string | undefined;
   // A degraded or partially verified round is no baseline: its files never got a full read, so review the whole PR.
@@ -755,7 +760,6 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     if (delta.ok) {
       diff = delta.diff;
       expected = delta.files;
-      deltaTruncated = delta.truncated ?? delta.files.length >= COMPARE_MAX_FILES;
       diffSource = "incremental";
       diffBaseSha = review.priorHeadSha;
       incremental = { fromSha: review.priorHeadSha, toSha: review.headSha };
@@ -770,7 +774,36 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
       diffSource = "compare";
     } else {
       if (pull.head.sha !== review.headSha) warnings.push(`PR head moved to ${pull.head.sha}; reviewing the current PR diff`);
-      diff = await github.getPullRequestDiff(repo.owner, repo.name, review.prNumber);
+      try {
+        diff = await github.getPullRequestDiff(repo.owner, repo.name, review.prNumber);
+      } catch (error) {
+        if (pull.head.sha !== review.headSha || !github.listPullRequestFiles ||
+            (errorStatus(error) !== 406 && (error as { code?: string } | null)?.code !== "diff_too_large")) throw error;
+        expected = await github.listPullRequestFiles(repo.owner, repo.name, review.prNumber);
+        // A zero-count rename may hide edits. Compare against the PR's merge base, not the base branch tip.
+        const baseBlobs = new Map<string, string>();
+        const oldPaths = new Set(expected.flatMap(f =>
+          f.status === "renamed" && !f.patch && !f.changes && f.sha && f.previousFilename ? [f.previousFilename] : []));
+        if (oldPaths.size && github.compareCommits) {
+          try {
+            const { mergeBaseSha } = await github.compareCommits(repo.owner, repo.name, pull.base.sha, review.headSha);
+            const tree = await github.getRepoTree(repo.owner, repo.name, mergeBaseSha, true);
+            if (tree.truncated) warnings.push("Merge-base tree truncated. Unverified renames remain pending.");
+            else for (const entry of tree.entries) {
+              if (entry.type === "blob" && oldPaths.has(entry.path)) baseBlobs.set(entry.path, entry.sha);
+            }
+          } catch {
+            warnings.push("Merge-base tree unavailable. Unverified renames remain pending.");
+          }
+        }
+        const latest = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
+        if (latest.head.sha !== review.headSha || latest.base.sha !== pull.base.sha || latest.changedFiles !== pull.changedFiles) {
+          throw new Error("Pull request changed while reading its file pages. Retry on the latest revision.");
+        }
+        diff = manifestDiff(expected, baseBlobs);
+        diffSource = "files";
+        warnings.push("GitHub refused the full diff. Rebuilt it from paginated file patches.");
+      }
     }
   }
   const org = orgKeyOfShard(ctx.shard);
@@ -781,7 +814,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   });
 
   const files = parseUnifiedDiff(diff);
-  if (!incremental) {
+  if (!incremental && !expected) {
     expected = await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
     if (!expected) warnings.push("GitHub file manifest unavailable. Coverage is unknown.");
   }
@@ -793,7 +826,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     ...(forced.length > 0 ? { include: [...(runtime.filter?.include ?? []), ...forced] } : {}),
   };
   const coverage = reconcileCoverage(files, expected, incremental ? expected?.length ?? 0 : pull.changedFiles, filter);
-  if ((incremental && deltaTruncated) || pull.head.sha !== review.headSha) coverage.unknown = true;
+  if (pull.head.sha !== review.headSha) coverage.unknown = true;
   // Recompute missing patches from the fresh response. Recovered patches can now join failed parts.
   const pending = new Set(coverage.missing);
   let retry: string[] | null = null;
@@ -1929,6 +1962,12 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const failedFiles = new Set(inputs.parts.filter((p) => p.status === "failed").flatMap((p) => p.files));
   for (const path of prepared?.coverage?.missing ?? []) failedFiles.add(path);
   const unknown = !prepared || prepared.coverage?.unknown;
+  const quotaFailures = trace?.diagnostics?.fallbacks?.partsFailed.quota_exhausted ?? 0;
+  let quotaRetryAt: number | undefined;
+  if (quotaFailures && failedFiles.size && !unknown && !critiqued.ungraded && !review.resumeFrom &&
+      (review.trigger === "opened" || review.trigger === "synchronize") && repo.autoReview && context.endpoint) {
+    quotaRetryAt = quotaRecoveryAt(configuredReviewEndpoint(context), context.allEndpoints, now());
+  }
   if (!unknown && failedFiles.size && !critiqued.ungraded) {
     await putJson(bucket, `${traceBase(org, reviewId)}/pending.json`, [...failedFiles]);
   }
@@ -1963,6 +2002,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     if (f.endLine !== undefined) out.endLine = f.endLine;
     if (f.critiqueGrade !== undefined) out.critiqueGrade = f.critiqueGrade;
     if (f.groupKey !== undefined) out.groupKey = f.groupKey;
+    if (f.suggestion !== undefined) out.suggestion = f.suggestion;
     if (f.githubCommentId !== undefined) out.threaded = true;
     return out;
   });
@@ -1990,9 +2030,13 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     ...(walkthrough !== undefined ? { walkthrough } : {}),
     diagnostics: [
       formatProfileLine(profile),
+      ...(prepared?.diffSource === "files" ? ["Large PR reviewed from GitHub file pages. Missing or truncated patches count as skipped."] : []),
       ...profile.warnings.map((w) => `review profile: ${w}`),
       ...(reused ? [`${reused} clean part(s) reused after checking the diff and context. Checks ran for this commit.`] : []),
       ...(unknown ? ["GitHub file coverage could not be confirmed. Run @prunae review."] : []),
+      ...(quotaFailures ? [quotaRetryAt
+        ? "Model quota exhausted. One retry is scheduled after " + new Date(quotaRetryAt).toISOString() + " if this revision is still current."
+        : "Model quota exhausted. Check endpoint credits and fallback availability."] : []),
       ...(!unknown && failedFiles.size ? ["Run @prunae review-rest to retry incomplete coverage."] : []),
       ...(prepared?.coverage?.carried ? [`${prepared.coverage.carried} file(s) already reviewed at this revision.`] : []),
       ...(files.some((file) => /(^|\/)(AGENTS\.md|REVIEW\.md|\.prunae\.ya?ml)$/.test(diffFilePath(file)))
@@ -2126,9 +2170,11 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     }
   }
 
+  const inlineIds = new Set(postedWithComments ? publication.comments.flatMap(c => c.findingIds) : []);
   const { findingsPosted } = await ctx.runMutation(internal.reviews.recordPublication, {
     reviewId,
     verdict: publication.verdict.verdict,
+    ...(reviewPosted && quotaRetryAt !== undefined ? { quotaRetryAt } : {}),
     ...(githubReviewId !== undefined ? { githubReviewId, approveLater, approvalWithheld } : {}),
     updates: publication.updates.map((u) => {
       const commentId = commentIds.get(u.findingId);
@@ -2136,6 +2182,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
       return {
         findingId: u.findingId as Id<"findings">,
         groupKey: u.groupKey,
+        ...(status === "posted" ? { publication: inlineIds.has(u.findingId) ? "inline" as const : "summary" as const } : {}),
         ...(status !== undefined ? { status } : {}),
         ...(commentId !== undefined ? { githubCommentId: commentId } : {}),
       };
@@ -2547,3 +2594,27 @@ export const runReview = workflow.define({
   },
 });
 
+
+/** Never post an automatic follow-up to a closed PR, a moved head or a changed base. */
+export const retryQuota = internalAction({
+  args: { reviewId: v.id("reviews") },
+  handler: async (ctx, { reviewId }): Promise<void> => {
+    const context = await loadContext(ctx, reviewId);
+    if (!context?.review.quotaRetryAt || !context.repo.enabled || !context.repo.autoReview) return;
+    const { repo, review } = context;
+    if (!context.endpoint || !isUsable(requireEndpoint(context), nowFn()())) {
+      console.warn("prunae: quota recovery skipped, no available model endpoint for review", reviewId);
+      return;
+    }
+    let pull;
+    try {
+      const github = await githubFor(ctx, repo);
+      pull = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
+    } catch (error) {
+      console.warn("prunae: quota recovery could not check GitHub for review", reviewId, errorStatus(error) ?? "network error");
+      return;
+    }
+    if (pull.state !== "open" || pull.merged || pull.head.sha !== review.headSha || pull.base.sha !== review.baseSha) return;
+    await ctx.runMutation(internal.reviews.resumeQuota, { reviewId, draft: pull.draft });
+  },
+});

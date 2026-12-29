@@ -78,7 +78,7 @@ function Duration({ ms }: { ms: number }) {
 const Muted = ({ children }: { children: ReactNode }) => <span className="text-muted-foreground">{children}</span>;
 
 /**
- * Four KPIs over the last 7 days, each against the 7 before: reviews, precision, median duration, and the 5-hour
+ * Four KPIs over the last 7 days, each against the 7 before: reviews, helpful votes, median duration, and the 5-hour
  * allowance. One hairline-divided strip; values tween with NumberFlow (which honours reduced motion).
  */
 export function KpiStrip({
@@ -98,7 +98,9 @@ export function KpiStrip({
   const split = Math.max(0, days.length - 7);
   const reviewsChange = current && previous ? pctChange(current.reviews, previous.reviews) : null;
   const precisionChange =
-    current?.precision != null && previous?.precision != null ? (current.precision - previous.precision) * 100 : null;
+    !pulse?.feedbackPartial && current?.precision != null && previous?.precision != null
+      ? (current.precision - previous.precision) * 100
+      : null;
   const durationChange =
     current?.medianDurationMs != null && previous?.medianDurationMs
       ? pctChange(current.medianDurationMs, previous.medianDurationMs)
@@ -121,12 +123,23 @@ export function KpiStrip({
             </Delta>
           ) : null
         }
-        foot={<Sparkline values={days.map((d) => d.reviews)} split={split} label="Reviews per day, last 14 days" />}
+        foot={
+          <>
+            <Sparkline values={days.map((d) => d.reviews)} split={split} label="Reviews per day, last 14 days" />
+            {current && !pulse?.feedbackPartial && (
+              <p className="text-[11.5px] text-muted-foreground tabular-nums">
+                {current.pullRequests
+                  ? current.coveredPullRequests + "/" + current.pullRequests + " PRs with files reviewed"
+                  : "No PRs in this window"}
+              </p>
+            )}
+          </>
+        }
       />
       <Cell
-        label="Precision"
+        label="Helpful votes"
         value={
-          current?.precision != null ? (
+          !pulse?.feedbackPartial && current?.precision != null ? (
             <NumberFlow value={current.precision} format={{ style: "percent", maximumFractionDigits: 0 }} />
           ) : (
             placeholder
@@ -140,24 +153,25 @@ export function KpiStrip({
             >
               {signed(precisionChange)} pt
             </Delta>
-          ) : current ? (
-            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-              {rated}/{current.posted} rated
-            </span>
           ) : null
         }
         foot={
-          current && rated === 0 ? (
-            <p className="text-[11.5px] leading-snug text-muted-foreground">
-              No feedback yet: rate findings helpful or dismiss them on the PR.
-            </p>
-          ) : (
-            <Sparkline
-              values={days.map((d) => (d.accepted + d.rejected > 0 ? d.accepted / (d.accepted + d.rejected) : null))}
-              split={split}
-              label="Share of rated findings accepted, per day"
-            />
-          )
+          <div className="text-[11.5px] leading-snug text-muted-foreground tabular-nums">
+            {pulse?.feedbackPartial ? (
+              "Incomplete history"
+            ) : current ? (
+              <>
+                <p>
+                  {rated ? current.accepted + "/" + rated + " helpful" : "No votes yet"}
+                  {current.posted > 0 &&
+                    " \u00b7 " + rated + "/" + current.posted + " rated (" + (current.posted - rated) + " unrated)"}
+                </p>
+                <p>
+                  {current.posted ? current.fixed + "/" + current.posted + " verified fixed" : "No findings posted"}
+                </p>
+              </>
+            ) : null}
+          </div>
         }
       />
       <Cell

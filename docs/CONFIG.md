@@ -319,7 +319,7 @@ it started, or when its owner leaves the organization. A member can have ten.
 Send `Authorization: Token prl_…` (not `Bearer`, which carries dashboard sessions). A missing, expired or revoked token,
 an unknown repository and one of another organization all get the same `401`. `baseSha` is a full commit SHA and
 `diff` the output of `git diff` against it. Refusals: `400` malformed, `403` turned off, `409` no model or canceled,
-`410` expired, `413` over 512 KB or 300 files, `422` no changes, a path outside the repository or a possible secret,
+`410` expired, `413` over 512 KiB or 3,000 files, `422` no changes, a path outside the repository or a possible secret,
 `429` over a limit (with `Retry-After`), `503` storage unavailable. A possible secret is reported by file and line,
 never by value, and nothing is stored. A real-looking key counts even beside a word like "example", and so does a
 credential file such as `.env` in a test folder; templates (`.env.example`) do not. Besides known key formats, it covers

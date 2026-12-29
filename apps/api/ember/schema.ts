@@ -295,13 +295,16 @@ export default defineSchema({
       filesReviewed: v.number(),
       filesSkipped: v.number(),
       findingsPosted: v.number(),
+      quotaRetryAt: v.optional(v.number()),
       totalInputTokens: v.number(),
       totalCachedTokens: v.number(),
       totalOutputTokens: v.number(),
       totalReasoningTokens: v.number(),
       estimatedUsd: v.number(),
       estimatedPlanCredits: v.number(),
-      pulseCounts: v.optional(v.object({ posted: v.number(), accepted: v.number(), rejected: v.number() })),
+      pulseCounts: v.optional(v.object({
+        version: v.optional(v.literal(2)), posted: v.number(), accepted: v.number(), rejected: v.number(), fixed: v.optional(v.number()),
+      })),
       startedAt: v.number(),
       /** UTC day of `startedAt`, stamped by `triggers.ts`. Absent only on rows the rollup backfill has not reached. */
       startedDay: v.optional(v.number()),
@@ -375,6 +378,8 @@ export default defineSchema({
       /** The per-finding verifier's answer. Absent on rows from before it, and on deterministic findings. */
       verifier: v.optional(vFindingVerifier),
       status: vFindingStatus,
+      publication: v.optional(v.union(v.literal("inline"), v.literal("summary"), v.literal("unknown"))),
+      retracted: v.optional(v.boolean()),
       githubCommentId: v.optional(v.number()),
       r2EvidenceKey: v.optional(v.string()),
       createdAt: v.number(),
@@ -827,7 +832,9 @@ export default defineSchema({
     }),
 
     /** Progress of `rollups:backfill` (one row while it runs, none otherwise). */
+    pulseMigration: defineTable({ version: v.number() }),
     rollupBackfill: defineTable({
+      pulseVersion: v.optional(v.number()),
       table: v.union(v.literal("reviews"), v.literal("usageLedger")),
       cursor: v.union(v.string(), v.null()),
       updatedAt: v.number(),

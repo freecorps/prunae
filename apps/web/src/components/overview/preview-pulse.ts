@@ -31,6 +31,7 @@ function sum(days: readonly PulseDay[], start: number, end: number): PulseWindow
     posted: 0,
     accepted: 0,
     rejected: 0,
+    fixed: 0,
     spendUsd: 0,
     spendCredits: 0,
   };
@@ -41,6 +42,7 @@ function sum(days: readonly PulseDay[], start: number, end: number): PulseWindow
     totals.posted += day.posted;
     totals.accepted += day.accepted;
     totals.rejected += day.rejected;
+    totals.fixed += day.fixed;
     totals.spendUsd += day.spendUsd;
     totals.spendCredits += day.spendCredits;
     if (day.medianDurationMs !== null) durations.push(day.medianDurationMs);
@@ -48,7 +50,14 @@ function sum(days: readonly PulseDay[], start: number, end: number): PulseWindow
   durations.sort((a, b) => a - b);
   totals.medianDurationMs = durations.length ? (durations[Math.floor(durations.length / 2)] ?? null) : null;
   const rated = totals.accepted + totals.rejected;
-  return { ...totals, start, end, precision: rated ? totals.accepted / rated : null };
+  return {
+    ...totals,
+    start,
+    end,
+    pullRequests: totals.reviews,
+    coveredPullRequests: totals.completed,
+    precision: rated ? totals.accepted / rated : null,
+  };
 }
 
 /** A 14-day pulse ending at `now`, shaped like `overview:pulse`'s answer. */
@@ -64,6 +73,7 @@ export function createPreviewPulse(now: number): OrgPulse {
       posted: accepted + rejected + Math.round(reviews * 0.6),
       accepted,
       rejected,
+      fixed: Math.floor(accepted / 2),
       spendUsd: usd,
       spendCredits: usd * 0.27,
     };

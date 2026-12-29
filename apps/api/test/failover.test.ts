@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { activeEndpoint, createsCycle, exhaustedUntil, fallbackChain, nextUsable, QUOTA_EXHAUSTED_DEFAULT_MS } from "../src/llm/failover.ts";
+import { activeEndpoint, createsCycle, exhaustedUntil, fallbackChain, nextUsable, quotaRecoveryAt, QUOTA_EXHAUSTED_DEFAULT_MS } from "../src/llm/failover.ts";
 
 type E = { _id: string; enabled: boolean; fallbackEndpointId?: string; exhaustedUntil?: number };
 const NOW = 1_000_000;
 const ep = (id: string, extra: Partial<E> = {}): E => ({ _id: id, enabled: true, ...extra });
 
 describe("endpoint failover", () => {
+  it("schedules recovery from future resets in the configured chain only", () => {
+    const a = ep("a", { fallbackEndpointId: "b" });
+    const b = ep("b", { fallbackEndpointId: "c", exhaustedUntil: NOW - 1 });
+    const c = ep("c", { exhaustedUntil: NOW + 900_000 });
+    const unrelated = ep("unrelated", { exhaustedUntil: NOW + 10 });
+    expect(quotaRecoveryAt(a, [a, b, c, unrelated], NOW)).toBe(NOW + 905_000);
+    expect(quotaRecoveryAt(a, [b, { ...c, enabled: false }, unrelated], NOW)).toBeUndefined();
+    expect(quotaRecoveryAt({ ...a, exhaustedUntil: NOW + 90_000 }, [b, c], NOW)).toBe(NOW + 95_000);
+    expect(quotaRecoveryAt(a, [b, { ...c, exhaustedUntil: NOW + 1 }], NOW)).toBe(NOW + 60_000);
+  });
+
   it("stays on a usable endpoint and skips spent or disabled ones along the chain", () => {
     const a = ep("a", { fallbackEndpointId: "b" });
     const b = ep("b", { fallbackEndpointId: "c" });

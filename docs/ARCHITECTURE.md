@@ -267,6 +267,20 @@ The review diagnostics carry one line of counts per reason. The gate step never 
 30 seconds, the remaining drafts go to the verifier untouched and a notice says why.
 
 ### Incremental Scope
+GitHub's [commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
+lists at most 300 files. At exactly 300 the pipeline cannot tell whether it has the whole delta, so it
+switches to the full PR and records `compare_limit`. If GitHub refuses that diff, the pipeline reads
+[PR file pages](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files), checks that head,
+base and file count still match, then rebuilds the diff from complete patches. A reconstructed diff is
+bounded at 4 MiB and 80,000 lines. The trace records `diffSource: "files"`. Omitted or truncated
+reviewable patches count as missing. A manifest shorter than the declared count (including GitHub's
+3,000-file ceiling) makes coverage unknown and prevents a clean verdict. Zero line counts alone cannot
+prove that an omitted patch is empty. For renames the pipeline compares the head blob ID to the blob at
+the previous path in the PR merge-base tree. A header alone requires identical blobs, an unchanged file
+or an addition with the empty Git blob ID. A missing or truncated tree leaves unverified renames pending.
+Known binary extensions remain filtered. An unrecognized binary
+or a possible mode-only change without a patch stays pending when reconstructing the diff.
+
 A follow-up round reviews only the commits since the last reviewed head when that head is an ancestor of the new
 one. "Last reviewed" is the PR's latest completed round whose verdict was not `partial`: a round cut short, by a spent
 quota for example, is skipped over, and the comparison from the older head covers what it missed.
@@ -331,7 +345,13 @@ The org Workpool schedules stages. Each outgoing stream also needs an endpoint-s
   While the mark holds, new reviews and chat calls start on the first usable endpoint of the
   fallback chain; when it expires they return to the original. The Endpoints table shows the mark, and "Use it now"
   clears it early. Without a usable fallback the quota error fails the call as before. Disabled endpoints in the chain
-  are skipped.
+  are skipped. If an automatic review publishes a partial result with known outstanding files after quota
+  exhaustion, and verification finished, the scheduler makes one recovery attempt at the earliest future
+  reset recorded for an enabled endpoint in the configured chain. Without a future reset it skips scheduling.
+  The retry runs five seconds after reset and at least one minute after scheduling.
+  The callback checks endpoint availability, the open PR,
+  head and base, automation settings and the latest round. A resumed round cannot start another retry.
+  Manual rounds and unknown coverage require a new review. No extra endpoint is provisioned automatically.
 - **Reasoning policy:** Mechanical stages (walkthrough, file summary, rule extraction, classification) send
   `reasoning_effort: "none"` (or the provider's non-thinking flag) so tokens are spent on actual bug judgement.
 
@@ -382,8 +402,15 @@ subscription never scans it. `ember/rollups.ts` holds the read models:
   the open review shows its running cost. A trigger (`ember/triggers.ts`) folds it onto the `reviews` row in the
   transaction that ends the review. Until then review lists and repository costs leave that run's cost out, and the
   pulse shows the hour in progress as of the last review that ended.
-- **Counters.** Reviews start with zeroed `pulseCounts`, refreshed when findings change. The pulse counts the findings
-  of rows without counters itself, up to 4,000 findings.
+- **Counters.** Version 2 of `pulseCounts` counts publication separately from helpful votes, dismissals and
+  verified fixes. Each finding has at most one current vote. Resolving a thread supplies no vote. The wire
+  field `precision` means helpful votes divided by all explicit votes, or null when unrated. The UI calls it
+  Helpful votes. Coverage counts distinct repository/PR pairs with a completed round covering at least one
+  file among PRs with a non-canceled round in the same rolling week. This includes partial coverage.
+  Before a tenant finishes its one-time migration, the query recomputes unversioned rows from up to 4,000
+  findings. Reaching the review scan bound or exhausting the finding budget sets `feedbackPartial`.
+  The dashboard then hides the affected ratios. Legacy dismissed rows without publication evidence stay
+  outside these counts. The migration never fabricates a channel or a vote.
 - **Backfill.** The aggregates group by `usageLedger.hour` and `reviews.startedDay`. Rows from before those fields sit
   in the aggregates' `undefined` group. After a deploy Ember builds the aggregates in the background; the first
   recorded call or new review starts `rollups:backfill`, which stamps the old rows newest first in small scheduled

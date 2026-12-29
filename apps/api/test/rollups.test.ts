@@ -97,6 +97,37 @@ function expectConsistent(shard: Shard) {
 const NOW = Date.UTC(2026, 11, 16, 12, 20);
 
 describe("upgrading a shard with a large ledger", () => {
+  it.each([false, true])("restarts a legacy ledger job even with an existing migration marker (%s)", (withMarker) =>
+    scratch("legacy-cursor-" + withMarker, (state) => {
+      let now = NOW;
+      const shard = open(state, () => now);
+      shard.engine.migrate();
+      const repoId = shard.run("testSeed:repository", { name: "app" });
+      const reviewId = shard.run("testSeed:review", { repoId, startedAt: NOW, usd: 0, posted: 2 });
+      if (withMarker) {
+        shard.run("testSeed:restartBackfill");
+        shard.run("rollups:backfill");
+        expect(shard.step()).toBe(true);
+        expect(shard.read("testSeed:pulseState", { reviewId }).value.migration.version).toBe(2);
+      }
+      shard.run("testSeed:legacyLedgerJob", { reviewId });
+      const read = () => shard.read("testSeed:pulseState", { reviewId }).value;
+      // Simulate a lost scheduled step. The next call should revive the legacy job.
+      now += HOUR;
+      const endpointId = shard.run("testSeed:endpoint", { name: "main" });
+      shard.run("usage:record", { ...call, endpointId });
+      expect(shard.step()).toBe(true);
+      expect(read().job).toMatchObject({ table: "reviews", cursor: null, pulseVersion: 2 });
+      expect(shard.step()).toBe(true);
+      const migrated = read();
+      expect(migrated).toMatchObject({
+        job: null, migration: { version: 2 },
+        counts: { version: 2, posted: 2, accepted: 0, rejected: 0, fixed: 0 },
+      });
+      shard.run("rollups:backfill");
+      expect(read()).toEqual(migrated);
+    }));
+
   it("backfills by itself, exactly once per row, while calls keep arriving", () =>
     scratch("upgrade", (state) => {
       let now = NOW;
@@ -252,6 +283,11 @@ describe("what a recorded call re-runs", () => {
       const endpointId = shard.run("testSeed:endpoint", { name: "main" });
       const repoId = shard.run("testSeed:repository", { name: "app" });
       const reviewId = shard.run("testSeed:review", { repoId, startedAt: NOW - 60_000, usd: 0, posted: 0, active: true });
+      // Finish the one-time counters upgrade before testing steady-state write dependencies.
+      shard.run("testSeed:restartBackfill");
+      shard.run("rollups:backfill");
+      shard.run("rollups:backfill");
+      expect(shard.read("testSeed:audit").value.running).toBe(false);
       const read = () => ({ pulse: shard.read("overview:pulse"), costs: shard.read("overview:repositoryCosts") });
       const before = read();
 

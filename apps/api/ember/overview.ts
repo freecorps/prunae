@@ -12,7 +12,7 @@ export function refreshPulse(ctx: MutationCtx, reviewId: Id<"reviews">) {
   const counts = reviewCounts(ctx, reviewId);
   const old = review.pulseCounts;
   // An unchanged review is not written: every list of reviews would re-run.
-  if (old && old.posted === counts.posted && old.accepted === counts.accepted && old.rejected === counts.rejected) return;
+  if (old?.version === 2 && old.fixed === counts.fixed && old.posted === counts.posted && old.accepted === counts.accepted && old.rejected === counts.rejected) return;
   ctx.db.patch(reviewId, { pulseCounts: counts });
 }
 
@@ -34,8 +34,7 @@ function reviewsStarted(ctx: QueryCtx, from: number, to: number) {
 
 /**
  * `overview:pulse`: the active organization's last `days` (default 14) as rolling daily buckets — reviews started,
- * median duration of completed reviews, posted findings and their outcomes (helpful / resolved / fix-verified vs.
- * dismissed), and LLM spend from the usage ledger — plus the current and previous 7-day windows for deltas.
+ * median duration of completed reviews, published findings, explicit votes and verified fixes, and LLM spend from the usage ledger — plus the current and previous 7-day windows for deltas.
  * Findings count on the day of their review's start.
  *
  * Spend has hour granularity: an hour counts on the day its start falls in, so a call can land one slice early, and
@@ -53,16 +52,25 @@ export const pulse = query({
     const reviews = reviewsStarted(ctx, since, at);
     // Reviews start with counters. Rows from before them are counted here until the rollup backfill reaches them.
     let left = MAX_LEGACY_FINDINGS;
+    let feedbackPartial = reviews.length === MAX_REVIEWS;
     for (const review of reviews) {
-      if (review.pulseCounts || left <= 0) continue;
-      const findings = ctx.db.query("findings").withIndex("by_review", (q) => q.eq("reviewId", review._id)).collect();
+      if (review.pulseCounts?.version === 2) continue;
+      if (left <= 0) {
+        feedbackPartial = true;
+        break;
+      }
+      const findings = ctx.db.query("findings").withIndex("by_review", (q) => q.eq("reviewId", review._id)).take(left + 1);
+      if (findings.length > left) {
+        feedbackPartial = true;
+        break;
+      }
       left -= findings.length;
       review.pulseCounts = countFindings(findings);
     }
 
     const endpoints = ctx.db.query("llmEndpoints").collect();
     const { spend, partial } = hourlySpend(ctx, endpoints.map((endpoint) => endpoint._id), since, at);
-    return { ...buildPulse({ now: at, days: span, reviews, findings: [], spend }), ...(partial ? { spendPartial: true as const } : {}) };
+    return { ...buildPulse({ now: at, days: span, reviews, findings: [], spend }), ...(feedbackPartial ? { feedbackPartial: true as const } : {}), ...(partial ? { spendPartial: true as const } : {}) };
   },
 });
 

@@ -214,9 +214,18 @@ describe("finding feedback", () => {
     await ok("mutation", "findings:feedback", { findingId, feedback: "dismiss" }, shard);
     expect((await ok("query", "rules:list", {}, shard)).filter((r: any) => r.sourceFindingId === findingId)).toHaveLength(1);
 
-    // Helpful after a dismissal reopens the finding (as a draft: it was never posted to GitHub).
+    // A posted finding without a comment ID can be a summary item. Reopen it as posted.
     await ok("mutation", "findings:feedback", { findingId, feedback: "helpful" }, shard);
-    expect((await rows(shard, "findings")).find((f) => f._id === findingId)).toMatchObject({ status: "draft", feedback: "helpful" });
+    expect((await rows(shard, "findings")).find((f) => f._id === findingId)).toMatchObject({ status: "posted", feedback: "helpful" });
+
+    const retracted = await seedFinding(shard, repoId, reviewId, {
+      status: "dismissed", publication: "inline", feedback: "dismiss", retracted: true, verification: "fixed",
+    });
+    await ok("mutation", "findings:feedback", { findingId: retracted, feedback: "helpful" }, shard);
+    const reopened = (await rows(shard, "findings")).find(f => f._id === retracted);
+    expect(reopened).toMatchObject({ status: "posted", feedback: "helpful" });
+    expect(reopened.retracted).toBeUndefined();
+    expect(reopened.verification).toBeUndefined();
 
     const missing = await call("mutation", "findings:feedback", { findingId: reviewId, feedback: "helpful" }, shard);
     expect(missing.status).toBeGreaterThanOrEqual(400);

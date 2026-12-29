@@ -1,6 +1,6 @@
-import { chunkDiffFiles, decideVerification, DEFAULT_GATE_SETTINGS, diffFilePath, filterDiffFiles, formatGateSummary, parseUnifiedDiff, presetValues, renderReviewPart, runEvidenceGates, type AbsenceClaim, type GateDraft } from "@freecorps/prunae-core";
+import { chunkDiffFiles, dedupeFindings, decideVerification, DEFAULT_GATE_SETTINGS, diffFilePath, filterDiffFiles, formatGateSummary, parseUnifiedDiff, presetValues, renderReviewPart, runEvidenceGates, type AbsenceClaim, type GateDraft } from "@freecorps/prunae-core";
 import { BudgetTracker, planReviewBudget, resolveBudgetSettings } from "../review/budget.ts";
-import { enclosingSymbolExcerpt, hunkExcerpt, isAddedLine, runVerification, surroundingExcerpt, VERIFY_LOOKUP_LIMITS, type VerifyItem } from "../review/critique.ts";
+import { enclosingSymbolExcerpt, hunkExcerpt, isAddedLine, runVerification, selectDraftsToVerify, surroundingExcerpt, VERIFY_LOOKUP_LIMITS, type VerifyItem } from "../review/critique.ts";
 import { missingPaths, resolveGenerationSettings } from "../review/focus.ts";
 import { executeLookups, type LookupSource } from "../review/lookups.ts";
 import { buildPrMap, buildSecurityDigest } from "../review/prompts.ts";
@@ -128,7 +128,14 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
   if (draftsOnly) return { findings: [], notes };
   // The production verifier: one fresh investigation per draft, with lookups over the archived snapshot.
   // `critiqueReasoning` covers only the verification stage; parts and side passes keep `reasoning`.
-  const verified = await runVerification(pr, items, {
+  const { findings: distinct, duplicates } = dedupeFindings(items.map(item => item.draft));
+  const { kept: selected, skipped: capped } = selectDraftsToVerify(distinct, getReviewRuntime().maxVerifiedDrafts);
+  const ids = new Set(selected.map(d => d.id));
+  const toVerify = items.filter(item => ids.has(item.draft.id));
+  if (duplicates.length || capped.length) {
+    notes.push(JSON.stringify({ duplicates, capped: capped.map(d => ({ id: d.id, path: d.path, line: d.line })) }));
+  }
+  const verified = await runVerification(pr, toVerify, {
     complete, budget, model: config.critiqueModel ?? config.model, reasoningEffort: config.critiqueReasoning ?? config.reasoning, concurrency: 1,
     lookups: calls => executeLookups(calls, { source, headSha: pr.headSha, priorityPaths, limits: VERIFY_LOOKUP_LIMITS }),
   });
@@ -137,7 +144,7 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
   if (verified.failedIds.length) notes.push(`verifier: ${verified.failedIds.length} draft(s) without a verdict`);
   const findings: PublishFinding[] = [];
   const resultOf = new Map(verified.results.map(r => [r.findingId, r]));
-  items.forEach(({ draft }) => {
+  toVerify.forEach(({ draft }) => {
     const result = resultOf.get(draft.id);
     const answer = result?.verdict;
     const decision = decideVerification(draft, answer ? { ...answer, decidesInChange: answer.decidingLines.some(l => isAddedLine(byPath, l.path, l.line)) } : null);
@@ -153,6 +160,6 @@ export const stagedArmRunner: ArmRunner = async ({ config, fixture, complete, pr
   });
   const plan = planPublication({ files, findings, filesChanged: files.length, filesReviewed: kept.length, filesSkipped: 0, filesExcluded: skipped.length, skippedFiles: [] });
   const posted = new Set(plan.updates.filter(u => u.status === "posted").map(u => u.findingId));
-  notes.push(JSON.stringify({ detected: drafts.length, gated: drafts.length - items.length, withheld: items.length - findings.length, ...plan.counts }));
+  notes.push(JSON.stringify({ detected: drafts.length, gated: drafts.length - items.length, capped: capped.length, duplicatesBeforeVerification: duplicates.length, withheld: toVerify.length - findings.length, ...plan.counts }));
   return { findings: findings.filter(f => posted.has(f.id)), notes };
 };

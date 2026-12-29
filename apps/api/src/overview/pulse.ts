@@ -9,21 +9,25 @@
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const WINDOW_DAYS = 7;
 
-export type PulseCounts = Pick<PulseTotals, "posted" | "accepted" | "rejected">;
+export type PulseCounts = Pick<PulseTotals, "posted" | "accepted" | "rejected" | "fixed"> & { version: 2 };
 
 export function countFindings(findings: readonly PulseFinding[]): PulseCounts {
-  const counts = { posted: 0, accepted: 0, rejected: 0 };
+  const counts: PulseCounts = { version: 2, posted: 0, accepted: 0, rejected: 0, fixed: 0 };
   for (const finding of findings) {
     const outcome = findingOutcome(finding);
     if (outcome === "draft") continue;
     counts.posted++;
+    if (verifiedFix(finding)) counts.fixed++;
     if (outcome !== "open") counts[outcome]++;
   }
   return counts;
 }
 
 export interface PulseReview {
-  pulseCounts?: PulseCounts;
+  pulseCounts?: Omit<PulseCounts, "version" | "fixed"> & { version?: number; fixed?: number };
+  filesReviewed?: number;
+  repoId?: string;
+  prNumber?: number;
   startedAt: number;
   completedAt?: number;
   status: "queued" | "preparing" | "reviewing" | "critiquing" | "publishing" | "completed" | "failed" | "canceled";
@@ -32,6 +36,9 @@ export interface PulseReview {
 export interface PulseFinding {
   createdAt: number;
   status: "draft" | "posted" | "resolved" | "dismissed";
+  publication?: "inline" | "summary" | "unknown";
+  githubCommentId?: number;
+  retracted?: boolean;
   feedback?: "helpful" | "dismiss";
   verification?: "fixed" | "still_open" | "unverifiable";
 }
@@ -48,12 +55,13 @@ export interface PulseTotals {
   /** Reviews that completed (the population of `medianDurationMs`). */
   completed: number;
   medianDurationMs: number | null;
-  /** Findings that reached the pull request (anything but drafts). */
+  /** Findings that reached the pull request. */
   posted: number;
-  /** Posted findings a developer marked helpful, resolved, or a fix verification confirmed. */
+  /** Posted findings a developer marked helpful. */
   accepted: number;
-  /** Posted findings a developer dismissed (and that were not later accepted). */
+  /** Posted findings a developer explicitly dismissed. */
   rejected: number;
+  fixed: number;
   spendUsd: number;
   spendCredits: number;
 }
@@ -71,6 +79,8 @@ export interface PulseWindow extends PulseTotals {
    * `null` until at least one posted finding has an outcome (unrated findings are not counted as wrong).
    */
   precision: number | null;
+  pullRequests: number;
+  coveredPullRequests: number;
 }
 
 export interface OrgPulse {
@@ -82,10 +92,20 @@ export interface OrgPulse {
 
 export type FindingOutcome = "draft" | "open" | "accepted" | "rejected";
 
+/** Legacy summary rows without evidence of publication stay unknown once dismissed. */
+export function wasPublished(f: PulseFinding): boolean {
+  return f.publication !== undefined || f.githubCommentId !== undefined || f.status === "posted" || f.status === "resolved";
+}
+
+function verifiedFix(f: PulseFinding): boolean {
+  // Older retractions stored both dismissal and "fixed" (the developer was right).
+  return f.verification === "fixed" && !f.retracted && !(f.feedback === "dismiss" && f.status === "dismissed");
+}
+
 export function findingOutcome(finding: PulseFinding): FindingOutcome {
-  if (finding.status === "draft") return "draft";
-  if (finding.feedback === "helpful" || finding.status === "resolved" || finding.verification === "fixed") return "accepted";
-  if (finding.feedback === "dismiss" || finding.status === "dismissed") return "rejected";
+  if (!wasPublished(finding)) return "draft";
+  if (finding.feedback === "helpful") return "accepted";
+  if (finding.feedback === "dismiss") return "rejected";
   return "open";
 }
 
@@ -102,6 +122,7 @@ interface Accumulator {
   posted: number;
   accepted: number;
   rejected: number;
+  fixed: number;
   spendUsd: number;
   spendCredits: number;
 }
@@ -112,6 +133,7 @@ const emptyAccumulator = (): Accumulator => ({
   posted: 0,
   accepted: 0,
   rejected: 0,
+  fixed: 0,
   spendUsd: 0,
   spendCredits: 0,
 });
@@ -124,6 +146,7 @@ function totalsOf(acc: Accumulator): PulseTotals {
     posted: acc.posted,
     accepted: acc.accepted,
     rejected: acc.rejected,
+    fixed: acc.fixed,
     spendUsd: acc.spendUsd,
     spendCredits: acc.spendCredits,
   };
@@ -135,6 +158,7 @@ function merge(into: Accumulator, from: Accumulator): void {
   into.posted += from.posted;
   into.accepted += from.accepted;
   into.rejected += from.rejected;
+  into.fixed += from.fixed;
   into.spendUsd += from.spendUsd;
   into.spendCredits += from.spendCredits;
 }
@@ -160,7 +184,8 @@ export function buildPulse(input: {
     const bucket = bucketOf(review.startedAt);
     if (!bucket) continue;
     bucket.reviews += 1;
-    if (review.pulseCounts) {
+    if (review.pulseCounts?.version === 2) {
+      bucket.fixed += review.pulseCounts.fixed ?? 0;
       bucket.posted += review.pulseCounts.posted;
       bucket.accepted += review.pulseCounts.accepted;
       bucket.rejected += review.pulseCounts.rejected;
@@ -175,6 +200,7 @@ export function buildPulse(input: {
     const outcome = findingOutcome(finding);
     if (outcome === "draft") continue;
     bucket.posted += 1;
+    if (verifiedFix(finding)) bucket.fixed++;
     if (outcome === "accepted") bucket.accepted += 1;
     if (outcome === "rejected") bucket.rejected += 1;
   }
@@ -190,10 +216,23 @@ export function buildPulse(input: {
     for (let i = from; i < to; i++) merge(acc, buckets[i] as Accumulator);
     const totals = totalsOf(acc);
     const rated = totals.accepted + totals.rejected;
+    // A quota retry that succeeds covers the PR once. Canceled rounds never add a PR.
+    const prs = new Set<string>();
+    const covered = new Set<string>();
+    for (const review of input.reviews) {
+      if (review.repoId === undefined || review.prNumber === undefined || review.status === "canceled") continue;
+      const day = Math.min(days - 1, Math.floor((review.startedAt - start) / DAY_MS));
+      if (day < from || day >= to || review.startedAt > input.now) continue;
+      const id = review.repoId + "/" + review.prNumber;
+      prs.add(id);
+      if (review.status === "completed" && (review.filesReviewed ?? 0) > 0) covered.add(id);
+    }
     return {
       start: start + from * DAY_MS,
       end: start + to * DAY_MS,
       ...totals,
+      pullRequests: prs.size,
+      coveredPullRequests: covered.size,
       precision: rated > 0 ? totals.accepted / rated : null,
     };
   };

@@ -1,3 +1,4 @@
+import { wasPublished } from "../src/overview/pulse.ts";
 /**
  * Quality Lab (`quality:*`, per-org shard; Epic 7: freecorps/prunae#25, #26).
  *
@@ -205,12 +206,9 @@ function recordComments(ctx: MutationCtx, repoId: Id<"repositories">, prNumber: 
   return { inserted, updated };
 }
 
-/** Prunae raised a finding when it posted it, or drafted it and the self-critique stood behind it. */
+/** Peer recall measures what actually reached the PR. */
 function raisedByPrunae(f: Doc<"findings">): boolean {
-  if (f.critiqueGrade === "dismissed") return false;
-  if (f.status === "posted" || f.status === "resolved") return true;
-  if (f.status === "dismissed") return f.feedback !== "dismiss";
-  return f.critiqueGrade === "proven" || f.critiqueGrade === "likely";
+  return wasPublished(f) && f.feedback !== "dismiss" && !f.retracted;
 }
 
 export interface PeerRecallOutcome {

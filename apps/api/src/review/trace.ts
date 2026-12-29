@@ -157,4 +157,4 @@ export interface StageFallbacks {
  * `base_changed`: the pull request targets a base that does not continue the reviewed one, so its diff may hold changes
  * no round has seen.
  */
-export type IncrementalFallback = "force_push" | "base_changed" | "compare_failed" | "compare_unavailable" | "prior_incomplete";
+export type IncrementalFallback = "force_push" | "base_changed" | "compare_failed" | "compare_limit" | "compare_unavailable" | "prior_incomplete";

@@ -6,6 +6,7 @@
  * production, where parts run in parallel on their own stage clocks, better than letting one fixture's parts share a
  * single budget sequentially. `realClock: true` restores wall-clock budgets.
  */
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,7 +17,7 @@ import type { GenerationSettings } from "../../src/review/focus.ts";
 import { getReviewRuntime, setReviewRuntime } from "../../src/review/runtime.ts";
 import { describeEndpoint, endpointIdentity, scrub, type EvalEndpoint } from "./endpoint.ts";
 import { CACHE_DIR, RESULTS_DIR, readJson, writeJson } from "./io.ts";
-import { judgeRequest, parseJudgeVerdict } from "./judge.ts";
+import { JUDGE_SYSTEM_PROMPT, judgeRequest, parseJudgeVerdict } from "./judge.ts";
 import { CacheMissError, DiskCache, Semaphore, createCompleter, type CallRecord } from "./llm.ts";
 import { renderReport } from "./report.ts";
 import {
@@ -59,7 +60,10 @@ export interface RunMeta {
   generation?: Partial<GenerationSettings>;
   /** `--part-tokens`: chunk size override. */
   partTokens?: number;
+  maxVerifiedDrafts?: number;
   fixtures: string[];
+  /** Includes base/head, full context and labels. Absent in older runs. */
+  fixtureHashes?: Record<string, string>;
 }
 
 /** `score.json`. */
@@ -68,6 +72,7 @@ export interface RunScore {
   scoredAt: string;
   tolerance: number;
   judge: JudgeMode;
+  scorer?: string;
   repeats: RepeatSummary[];
   variance: Record<"recall" | "mustNotPost" | "commentsPerPr" | "extrasPerPr" | "usdPerPr" | "draftRecall" | "draftsPerPr" | "gatedDraftRecall", Spread>;
   /** `<fixture>/<label>` → repeats that hit it. */
@@ -95,6 +100,7 @@ export interface RunOptions {
   generation?: Partial<GenerationSettings>;
   /** Part size for chunking (`maxPartTokens`, default 24 000). */
   partTokens?: number;
+  maxVerifiedDrafts?: number;
   label?: string;
   resultsDir?: string;
   cacheDir?: string;
@@ -236,7 +242,9 @@ export async function runEval(options: RunOptions): Promise<string> {
     ...(options.draftsOnly ? { draftsOnly: true } : {}),
     ...(options.generation ? { generation: options.generation } : {}),
     ...(options.partTokens ? { partTokens: options.partTokens } : {}),
+    ...(options.maxVerifiedDrafts !== undefined ? { maxVerifiedDrafts: options.maxVerifiedDrafts } : {}),
     fixtures: fixtures.map((f) => f.id),
+    fixtureHashes: Object.fromEntries(fixtures.map(f => [f.id, createHash("sha256").update(JSON.stringify(f)).digest("hex")])),
   };
   writeJson(join(dir, "run.json"), meta);
   // Labels as scored, so a later dataset edit never changes how this run re-scores.
@@ -248,6 +256,7 @@ export async function runEval(options: RunOptions): Promise<string> {
   const previous = getReviewRuntime();
   setReviewRuntime({
     ...previous,
+    ...(options.maxVerifiedDrafts !== undefined ? { maxVerifiedDrafts: options.maxVerifiedDrafts } : {}),
     ...(options.realClock ? {} : { now: () => FROZEN_NOW }),
     ...(options.generation ? { generation: { ...previous.generation, ...options.generation } } : {}),
     ...(options.partTokens ? { chunk: { ...previous.chunk, maxPartTokens: options.partTokens } } : {}),
@@ -364,6 +373,7 @@ export async function scoreRunDir(dir: string, options: ScoreDirOptions): Promis
     scoredAt: new Date().toISOString(),
     tolerance,
     judge: mode,
+    scorer: mode === "proximity" ? "proximity" : createHash("sha256").update(JSON.stringify([options.stub ? "stub" : options.endpoint && endpointIdentity(options.endpoint), options.endpoint?.judgeModel, JUDGE_SYSTEM_PROMPT, judgeRequest.toString(), parseJudgeVerdict.toString()])).digest("hex"),
     repeats,
     variance: {
       recall: spread(repeats.map((r) => r.recall.rate)),

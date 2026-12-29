@@ -74,7 +74,7 @@ const CAPABILITIES: readonly Capability[] = [
     icon: FlaskConical,
     title: "Quality Lab & learned rules",
     description:
-      "Measure accepted vs. dismissed precision, run paired A/B backtests against real R2 fixtures, and turn recurring misses into repository rules.",
+      "Track helpful votes and verified fixes, run paired A/B backtests against real R2 fixtures, and turn recurring misses into repository rules.",
   },
   {
     icon: Server,

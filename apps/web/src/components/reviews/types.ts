@@ -139,6 +139,8 @@ export interface FindingRow {
   /** Absent on rows from before the per-finding verifier and on deterministic findings. */
   verifier?: FindingVerifier;
   status: FindingStatus;
+  publication?: "inline" | "summary" | "unknown";
+  feedback?: "helpful" | "dismiss";
   githubCommentId?: number;
 }
 
