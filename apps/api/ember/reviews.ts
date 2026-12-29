@@ -922,6 +922,9 @@ export const recordCritique = internalMutation({
   },
 });
 
+/** Waits between looks at the required checks of a clean review: one hour in all. */
+export const APPROVAL_RETRY_MS: readonly number[] = [1, 2, 4, 8, 15, 30].map((minutes) => minutes * 60_000);
+
 /**
  * Publication outcome: per-finding status, root-cause group and GitHub comment id, then the review's GitHub review id,
  * posted count and verdict. `status` is omitted for findings whose review could not be submitted (they stay drafts).
@@ -931,6 +934,8 @@ export const recordPublication = internalMutation({
     reviewId: v.id("reviews"),
     verdict: v.union(v.literal("approve"), v.literal("comment"), v.literal("request_changes"), v.literal("partial")),
     githubReviewId: v.optional(v.number()),
+    /** Only required checks still running kept this review from approving: `gates:approveWhenReady` asks again. */
+    approveLater: v.optional(v.boolean()),
     updates: v.array(
       v.object({
         findingId: v.id("findings"),
@@ -940,7 +945,7 @@ export const recordPublication = internalMutation({
       }),
     ),
   },
-  handler: (ctx, { reviewId, verdict, githubReviewId, updates }) => {
+  handler: (ctx, { reviewId, verdict, githubReviewId, approveLater, updates }) => {
     const review = ctx.db.get(reviewId);
     if (!review) return { findingsPosted: 0 };
     for (const u of updates) {
@@ -960,6 +965,7 @@ export const recordPublication = internalMutation({
       findingsPosted,
       ...(githubReviewId !== undefined ? { githubReviewId } : {}),
     });
+    if (approveLater) ctx.scheduler.runAfter(APPROVAL_RETRY_MS[0]!, internal.gates.approveWhenReady, { reviewId, attempt: 0 });
     return { findingsPosted };
   },
 });

@@ -257,6 +257,11 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   carrying them and the check stops counting them. When nothing is left open, the latest review's check run turns
   `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again.
 
+**Approval.** A clean review approves the PR only when the revision is unchanged, every required check passed and no
+other reviewer requests changes; Prunae's own earlier request does not count, since the approval replaces it. When only
+running checks are missing, the review is posted as a comment and `gates:approveWhenReady` looks again for up to an
+hour. It stops when a check fails, a newer review starts or a finding is open again.
+
 The review diagnostics carry one line of counts per reason. The gate step never fails a review: on an error or after
 30 seconds, the remaining drafts go to the verifier untouched and a notice says why.
 
