@@ -1,6 +1,6 @@
 // Test-only functions of the test Worker (`test/worker.ts`): bulk rows and counters the public API does not offer.
 import { v } from "@freecorps/ember-server";
-import { internalMutation, internalQuery } from "../ember/_generated/server";
+import { internalAction, internalMutation, internalQuery } from "../ember/_generated/server";
 
 const call = { stage: "review_part", model: "m", inputTokens: 10, cachedInputTokens: 0, outputTokens: 1, reasoningTokens: 0, durationMs: 1 };
 
@@ -85,4 +85,11 @@ export const audit = internalQuery({
       reviewsInFlight: ctx.db.query("reviewUsage").collect().length,
     };
   },
+});
+
+/** Ids of the active rules the vector index returns for a text, closest first. */
+export const similarRules = internalAction({
+  args: { text: v.string() },
+  handler: async (ctx, { text }): Promise<string[]> =>
+    (await ctx.vectorSearch("learnedRules", "semantic", { text, limit: 100, filter: { active: true } })).map((hit) => hit._id),
 });

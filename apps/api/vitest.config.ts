@@ -13,6 +13,8 @@ export default defineConfig({
           EMBER_PROJECT: "prunae",
           EMBER_ENV: "test",
           EMBER_PUBLIC_URL: "https://prunae.test",
+          // Vector indexes live in the shard's SQLite, with hashed words for embeddings (as `ember dev` without a remote AI).
+          EMBER_AI_INDEXES: "local",
           ROUTERPLUS_API_KEY: "routerplus-test-only",
           GITHUB_APP_ID: "12345",
           GITHUB_WEBHOOK_SECRET: "whsec_test_prunae",

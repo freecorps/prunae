@@ -1,7 +1,8 @@
 /**
  * Relevance ranking of learned rules for one review part's Context Pack (freecorps/prunae#21).
  *
- * Deterministic and dependency-free (it runs in `workerd`, in tests and in dev, with no vector index to provision):
+ * Pure: the same inputs always give the same ranking. Vector similarities, when the caller has them
+ * (`semanticRules.ts`), are one of those inputs, and every rule still ranks without them:
  *
  * - **Scope** (hard filter): the rule must be active, belong to the repository (or be org-wide), and a `pathGlob`, when
  *   set, must match at least one of the part's paths.
@@ -10,10 +11,11 @@
  * - **Text score**: Okapi BM25 of the part's identifiers and words (paths + diff) against each rule's text, rationale
  *   and glob, computed over the candidate rules as the corpus and normalized to `[0, 1]`. Identifiers are split on
  *   camelCase / snake_case so `parseInvoiceTotal` matches a rule about "invoice totals".
+ * - **Semantic score**: the rule's cosine similarity to the part, relative to the best candidate's. It takes 60% of
+ *   the text score of the rules the vector index returned; a rule it does not have yet keeps its BM25 score.
  * - **Track record**: the Laplace-smoothed keep rate `(hits + 1) / (hits + dismissals + 2)`.
  *
- * `score = 0.4 · path + 0.45 · text + 0.15 · keepRate`, ties broken by hit count, then rule text and id, so the same
- * inputs always give the same top-K.
+ * `score = 0.4 · path + 0.45 · text + 0.15 · keepRate`, ties broken by hit count, then rule text and id.
  */
 import { matchGlob } from "@freecorps/prunae-core";
 import type { LearnedRuleInput } from "./instructions.ts";
@@ -29,6 +31,8 @@ export interface RuleQuery {
   text?: string;
   /** Only rules without a repository or of this repository apply. */
   repoId?: string;
+  /** Cosine similarity of the part to each rule id, from the vector index. Absent = lexical ranking only. */
+  semantic?: ReadonlyMap<string, number>;
   /** How many rules to keep. Default 8. */
   topK?: number;
 }
@@ -37,11 +41,23 @@ export interface ScoredRule<R extends RetrievableRule = RetrievableRule> {
   rule: R;
   score: number;
   pathScore: number;
+  /** BM25, blended with `semanticScore` when the rule has one. */
   textScore: number;
+  semanticScore?: number;
   keepRate: number;
 }
 
 export const RULE_SCORE_WEIGHTS = { path: 0.4, text: 0.45, keepRate: 0.15 } as const;
+/**
+ * Share of the text score that similarity takes when the vector index knows the rule. Above half, because the best BM25
+ * match always scores 1, however incidental its shared words: when the two disagree completely, meaning wins.
+ */
+const SEMANTIC_SHARE = 0.6;
+/**
+ * Cosine distance from the best candidate at which similarity counts for nothing. Embeddings of code against prose sit
+ * in a narrow band whose level varies per diff, so only the gap to the best is meaningful, not the value itself.
+ */
+const SEMANTIC_WINDOW = 0.2;
 const REPO_WIDE_PATH_PRIOR = 0.35;
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
@@ -152,11 +168,18 @@ export function scoreRules<R extends RetrievableRule>(rules: readonly R[], query
   });
   const maxRaw = Math.max(0, ...raw);
 
+  // Relative to the best rule that applies here: the index also returns rules of other repositories and paths.
+  const similarity = (rule: R): number | undefined => (rule.id !== undefined ? query.semantic?.get(rule.id) : undefined);
+  const closest = Math.max(...candidates.map((c) => similarity(c.rule) ?? -Infinity));
+
   const scored = candidates.map((c, i) => {
-    const textScore = maxRaw > 0 ? (raw[i] ?? 0) / maxRaw : 0;
+    const lexical = maxRaw > 0 ? (raw[i] ?? 0) / maxRaw : 0;
+    const cosine = similarity(c.rule);
+    const semanticScore = cosine !== undefined ? Math.max(0, 1 - (closest - cosine) / SEMANTIC_WINDOW) : undefined;
+    const textScore = semanticScore !== undefined ? (1 - SEMANTIC_SHARE) * lexical + SEMANTIC_SHARE * semanticScore : lexical;
     const kr = keepRate(c.rule);
     const score = RULE_SCORE_WEIGHTS.path * c.pathScore + RULE_SCORE_WEIGHTS.text * textScore + RULE_SCORE_WEIGHTS.keepRate * kr;
-    return { rule: c.rule, score: Math.round(score * 1e6) / 1e6, pathScore: c.pathScore, textScore, keepRate: kr };
+    return { rule: c.rule, score: Math.round(score * 1e6) / 1e6, pathScore: c.pathScore, textScore, ...(semanticScore !== undefined ? { semanticScore } : {}), keepRate: kr };
   });
   scored.sort(
     (a, b) =>
