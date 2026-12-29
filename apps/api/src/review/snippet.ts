@@ -14,24 +14,43 @@ const MAX_LINES = 40;
 /** Minified files: a card never needs a whole one-line bundle. */
 const MAX_LINE_CHARS = 500;
 
+/** A line that is only base64, maybe quoted, indented or ending in an escaped newline. */
+const BASE64_LINE = /^\W*[A-Za-z0-9+/]+={0,2}\W*(?:n\W*)?$/;
+/** Longer lines are not PEM, and matching them could backtrack for a long time. */
+const MAX_KEY_LINE_CHARS = 200;
+/** Full PEM body lines have 64 to 76 characters; prose and code rarely fill a line with this many. */
+const KEY_LINE = /^\W*[A-Za-z0-9+/]{40,}={0,2}\W*(?:n\W*)?$/;
+
+const matches = (pattern: RegExp, line: string | undefined) =>
+  line !== undefined && line.length <= MAX_KEY_LINE_CHARS && pattern.test(line);
+
 /**
  * Blanks PEM blocks line by line. It runs on the whole hunk, before the window is cut: a window that starts inside a
- * key does not hold the `BEGIN` line `redactText` looks for. A block with no `END` runs to the end of the hunk, and
- * one with no `BEGIN` covers the key-like lines above its `END`.
+ * key does not hold the `BEGIN` line `redactText` looks for. The hunk itself may also start or end inside a key:
+ * - no `END`: blank to the end of the hunk;
+ * - no `BEGIN`: blank everything above the `END`, back to the previous block;
+ * - neither: blank runs of two or more full base64 lines, and the shorter last line after them.
  */
 function maskPem(lines: readonly string[]): string[] {
-  const out = [...lines];
+  const hidden = lines.map(() => false);
   let open = false;
+  let blockStart = 0;
   lines.forEach((line, i) => {
     const begins = /-----BEGIN [A-Z0-9 ]+-----/.test(line);
     const ends = /-----END [A-Z0-9 ]+-----/.test(line);
-    if (ends && !begins && !open) {
-      for (let j = i - 1; j >= 0 && /^\W*[A-Za-z0-9+/=]{16,}\W*(?:n\W*)?$/.test(lines[j]!); j--) out[j] = "[REDACTED]";
-    }
-    if (open || begins || ends) out[i] = "[REDACTED]";
+    if (ends && !begins && !open) hidden.fill(true, blockStart, i);
+    if (open || begins || ends) hidden[i] = true;
     open = (open || begins) && !ends;
+    if (ends) blockStart = i + 1;
   });
-  return out;
+  for (let i = 0; i < lines.length; i++) {
+    const start = i;
+    while (matches(KEY_LINE, lines[i])) i++;
+    if (i - start < 2) continue;
+    hidden.fill(true, start, i);
+    if (matches(BASE64_LINE, lines[i])) hidden[i] = true;
+  }
+  return lines.map((line, i) => (hidden[i] ? "[REDACTED]" : line));
 }
 
 /** Head-side lines around `[line, endLine]`, within the hunk that holds `line`. `null` when the diff does not show it. */
