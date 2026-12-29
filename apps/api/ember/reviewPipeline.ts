@@ -75,6 +75,7 @@ import { cancelLaneItem, enqueueLaneAction, estimateCallCost, governedStream, la
 import { ACTIVE_REVIEW_STATUSES, pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
 import { selectRelevantRules } from "../src/context/rulesRetrieval.ts";
+import { searchSemanticRules } from "../src/context/semanticRules.ts";
 import { inputDigest, missingPaths, resolveGenerationSettings } from "../src/review/focus.ts";
 import { PART_SYSTEM_PROMPT, PASS_CHECKLISTS, renderPriorFindings } from "../src/review/prompts.ts";
 import { reconcileCoverage } from "../src/review/coverage.ts";
@@ -859,13 +860,21 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     hitCount: r.hitCount,
     dismissCount: r.dismissCount,
   }));
-  // Learned rules per part: only the top-K relevant ones (path scope + BM25 over the part's diff + keep rate).
-  const partRules = parts.map((part) =>
+  // Learned rules per part: only the top-K relevant ones (path scope + BM25 and similarity to the diff + keep rate).
+  const topK = runtime.learnedRulesPerPart ?? DEFAULT_RULES_PER_PART;
+  const similar = await Promise.all(parts.map((part) => searchSemanticRules(
+    ({ text, limit }) => ctx.vectorSearch("learnedRules", "semantic", { text, limit, filter: { active: true } }),
+    { rules: learnedRules, part, repoId: repo._id, topK },
+  )));
+  const searchError = similar.find((s) => s.error !== undefined)?.error;
+  if (searchError !== undefined) warnings.push(`semantic rule search unavailable, learned rules ranked by text: ${searchError}`);
+  const partRules = parts.map((part, i) =>
     selectRelevantRules(learnedRules, {
       paths: [...new Set(part.files.map((f) => f.path))],
       text: renderReviewPart(part),
       repoId: repo._id,
-      topK: runtime.learnedRulesPerPart ?? DEFAULT_RULES_PER_PART,
+      ...(similar[i]?.scores ? { semantic: similar[i].scores } : {}),
+      topK,
     }),
   );
   const packs = await Promise.all(

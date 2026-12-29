@@ -436,7 +436,10 @@ export default defineSchema({
     })
       .index("by_repo_active", ["repoId", "active"])
       .index("by_active", ["active"])
-      .index("by_source_finding", ["sourceFindingId"]),
+      .index("by_source_finding", ["sourceFindingId"])
+      // Meaning of the rule (Workers AI embedding in Vectorize, one namespace per org), searched per review part. Synced
+      // by Ember's outbox when `rule` or `active` changes, never by hit counts.
+      .vectorIndex("semantic", { embed: "rule", filterFields: ["active"] }),
 
     /** Per-PR switches set from GitHub (`@prunae ignore`). */
     pullRequestSettings: defineTable({

@@ -342,8 +342,14 @@ Because `workerd` does not run native C extensions or subprocesses, Prunae build
      preserving exact line numbers and extracting 1 MB files in ~100 ms).
 3. **Related tests & instructions:** Automatically locates sibling/mirror test files not touched by the PR and loads
    hierarchical instruction files (`AGENTS.md`, `.prunae.yaml`, per-directory `REVIEW.md`).
-4. **Semantic memory (v1/v2):** Learned rules and indexed repository summaries are queried via Ember's `.vectorIndex()`
-   (Cloudflare Vectorize) and `.aiSearchIndex()`.
+4. **Semantic memory:** Learned rules carry Ember's `.vectorIndex()` (`learnedRules.semantic`: Cloudflare Vectorize,
+   embedded by Workers AI, one namespace per org). When more rules apply to a review part than fit in its Context
+   Pack (8), `src/context/semanticRules.ts` searches it with the part's paths and changed lines, and
+   `src/context/rulesRetrieval.ts` blends the similarity with path scope, BM25 and the rule's keep rate to choose
+   them. The database decides which rules apply; the index only ranks them. When the search fails
+   or takes over 4 seconds, the ranking falls back to BM25 and the review records a warning. Private local reviews never
+   use it, because their diff goes only to the configured model endpoint. `ember dev` and the tests embed offline by
+   shared words, not meaning, unless a remote AI binding is used.
 
 ---
 

@@ -341,6 +341,7 @@ async function review(ctx: ActionCtx, id: Id<"localReviews">, onCost: (usd: numb
   const result = await runLocalReview({
     owner: repo.owner, repo: repo.name, author: data.author, files, profile, repoId: repo._id, gaps, rejected: data.rejected,
     head: new LocalHead(row.diffHash, row.baseSha, files, base),
+    // Ranked by text only: a private diff goes to the configured model endpoint and nowhere else (docs/CONFIG.md).
     learnedRules: data.learnedRules.map(({ _id, createdAt: _c, updatedAt: _u, status: _s, ...rule }) => ({ ...rule, id: _id })),
     plan: planReviewBudget(now(), resolveBudgetSettings({ timeBudgetSeconds: Math.min(MAX_BUDGET_SECONDS, profile.values["budget.time_seconds"]) }, runtime.budget)),
     now,

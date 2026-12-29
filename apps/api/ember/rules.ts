@@ -8,8 +8,8 @@
  * mutation's transaction.
  *
  * `active` stays the indexed flag the review pipeline reads; `status` explains an inactive rule. The pipeline ranks
- * the active rules per review part with `selectRelevantRules` (`src/context/rulesRetrieval.ts`) and counts a hit on
- * every rule it applied (`recordHits`).
+ * the active rules per review part with `selectRelevantRules` (`src/context/rulesRetrieval.ts`), fed by the table's
+ * `semantic` vector index (`src/context/semanticRules.ts`), and counts a hit on every rule it applied (`recordHits`).
  */
 import { Audit } from "@freecorps/ember-audit";
 import { EmberError, v } from "@freecorps/ember-server";
