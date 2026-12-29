@@ -14,8 +14,8 @@ const MAX_LINES = 40;
 /** Minified files: a card never needs a whole one-line bundle. */
 const MAX_LINE_CHARS = 500;
 
-/** A line that is only base64, maybe quoted, indented or ending in an escaped newline. */
-const BASE64_LINE = /^\W*[A-Za-z0-9+/]+={0,2}\W*(?:n\W*)?$/;
+/** The last line of a key body, of any length: only base64, maybe a quoted string with an escaped newline. */
+const LAST_KEY_LINE = /^\s*["'`]?[A-Za-z0-9+/]+={0,2}(?:\\r)?(?:\\n)?["'`]?\s*[+,;]?\s*$/;
 /** Longer lines are not PEM, and matching them could backtrack for a long time. */
 const MAX_KEY_LINE_CHARS = 200;
 /** Full PEM body lines have 64 to 76 characters; prose and code rarely fill a line with this many. */
@@ -29,7 +29,8 @@ const matches = (pattern: RegExp, line: string | undefined) =>
  * key does not hold the `BEGIN` line `redactText` looks for. The hunk itself may also start or end inside a key:
  * - no `END`: blank to the end of the hunk;
  * - no `BEGIN`: blank everything above the `END`, back to the previous block;
- * - neither: blank runs of two or more full base64 lines, and the shorter last line after them.
+ * - neither: blank runs of two or more full base64 lines, or a single one when the hunk holds nothing else. The key's
+ *   shorter last line can only be the hunk's last one, since `END` follows it.
  */
 function maskPem(lines: readonly string[]): string[] {
   const hidden = lines.map(() => false);
@@ -46,9 +47,9 @@ function maskPem(lines: readonly string[]): string[] {
   for (let i = 0; i < lines.length; i++) {
     const start = i;
     while (matches(KEY_LINE, lines[i])) i++;
-    if (i - start < 2) continue;
-    hidden.fill(true, start, i);
-    if (matches(BASE64_LINE, lines[i])) hidden[i] = true;
+    if (i === start) continue;
+    const end = i === lines.length - 1 && matches(LAST_KEY_LINE, lines[i]) ? i + 1 : i;
+    if (i - start >= 2 || (start === 0 && end === lines.length)) hidden.fill(true, start, end);
   }
   return lines.map((line, i) => (hidden[i] ? "[REDACTED]" : line));
 }

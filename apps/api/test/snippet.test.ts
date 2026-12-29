@@ -17,9 +17,11 @@ describe("findingSnippet", () => {
     ["its middle", ["before", BEGIN, ...BODY, END, "after"], 9],
     ["the line after it", ["before", BEGIN, ...BODY, END, "after"], 16],
     ["a key whose BEGIN is not in the hunk", [...BODY, END, "after"], 12],
-    ["a key with a short last line and no BEGIN in the hunk", [...BODY, LAST, END, "after"], 10],
+    ["a key with a short last line and no BEGIN in the hunk", [...BODY, LAST, END, "after"], 13],
     ["a hunk inside a key, with neither marker", BODY.slice(0, 7), 4],
     ["the end of a key, with neither marker", [...BODY.slice(0, 3), LAST], 3],
+    ["the last two lines of a key, with neither marker", [BODY[0]!, LAST], 2],
+    ["one line of a key, alone in its hunk", [BODY[0]!], 1],
     ["a quoted key, with neither marker", BODY.slice(0, 7).map((l) => `  "${l}\\n" +`), 4],
     ["a key whose END is not in the hunk", ["before", BEGIN, ...BODY], 12],
   ])("never shows a private key: the finding is at %s", (_, lines, line) => {
@@ -38,6 +40,11 @@ describe("findingSnippet", () => {
   it("leaves ordinary code alone", () => {
     const code = ["import { a } from './a.ts';", "const sha =", "  'da39a3ee5e6b4b0d3255bfef95601890afd80709';", "return", "}"];
     expect(findingSnippet(added(code), 3)!.code).toBe(code.join("\n"));
+  });
+
+  it("keeps the code that follows base64 data", () => {
+    const code = [BODY[0]!, BODY[1]!, "done", "}"];
+    expect(findingSnippet(added(code), 3)!.code).toBe("[REDACTED]\n[REDACTED]\ndone\n}");
   });
 
   it("stays fast on huge lines of base64 punctuation", () => {
