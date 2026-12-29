@@ -3,7 +3,7 @@ import { createOnigurumaEngine } from "shiki/engine/oniguruma";
 import type { CodeSnippet } from "@/components/reviews/types";
 import type { ChatCodeLanguage } from "./use-chat-data";
 
-export type CodeLanguage = CodeSnippet["language"] | ChatCodeLanguage;
+export type CodeLanguage = NonNullable<CodeSnippet["language"]> | ChatCodeLanguage;
 
 // Explicit imports keep unused grammars out of the build and load each supported language on demand.
 const createHighlighter = createBundledHighlighter<CodeLanguage, "one-light" | "one-dark-pro">({

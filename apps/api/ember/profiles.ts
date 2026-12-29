@@ -90,6 +90,37 @@ export const setOrgDefaults = mutation({
   },
 });
 
+/** When automatic reviews start (Settings → Automatic reviews). */
+export function orgAutomation(ctx: { db: DatabaseReader }): { autoReviewNewRepos: boolean; reviewDrafts: boolean } {
+  const settings = orgSettingsOf(ctx);
+  return { autoReviewNewRepos: settings?.autoReviewNewRepos ?? true, reviewDrafts: settings?.reviewDrafts ?? false };
+}
+
+export const getAutomation = query({
+  shard: { org: fromAuth("org") },
+  args: {},
+  handler: (ctx) => orgAutomation(ctx),
+});
+
+/** Changes the given switches and keeps the others. */
+export const setAutomation = mutation({
+  shard: { org: fromAuth("org") },
+  args: { autoReviewNewRepos: v.optional(v.boolean()), reviewDrafts: v.optional(v.boolean()) },
+  handler: (ctx, { autoReviewNewRepos, reviewDrafts }) => {
+    ctx.auth.require();
+    const values = {
+      ...(autoReviewNewRepos !== undefined ? { autoReviewNewRepos } : {}),
+      ...(reviewDrafts !== undefined ? { reviewDrafts } : {}),
+    };
+    if (Object.keys(values).length === 0) return null;
+    const existing = orgSettingsOf(ctx);
+    if (existing) ctx.db.patch(existing._id, { ...values, updatedAt: ctx.now });
+    const target = existing?._id ?? ctx.db.insert("orgSettings", { modelRoles: [], ...values, updatedAt: ctx.now });
+    auditLog.log(ctx, { action: "settings.automation_updated", target, data: values });
+    return null;
+  },
+});
+
 /**
  * Replaces a repository's review profile layer. The legacy columns (`reviewModel`, `mechanicalModel`,
  * `reviewInstructions`, `timeBudgetSeconds`) are rewritten from it so chat, checks and autofix keep reading them.

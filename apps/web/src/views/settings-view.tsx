@@ -1,9 +1,8 @@
-import { Check, Copy, ExternalLink, Github, LogOut, Moon, RotateCcw, Sun } from "lucide-react";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { Check, Copy, ExternalLink, Github, LogOut, Moon, Sun } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { SegmentedControl } from "@/components/common/segmented-control";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { useSession } from "@/lib/session";
 import { useTheme } from "@/lib/theme-context";
 import { useReviewsData } from "@/lib/use-reviews-data";
@@ -11,67 +10,8 @@ import { GITHUB_APP_INSTALL_URL, VIEWS } from "@/lib/views";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/common/page-header";
 import { OrgReviewDefaults } from "@/components/profile/review-profile-forms";
+import { AutomationSettings } from "@/components/settings/automation-settings";
 import { LocalReviewTokens } from "@/components/settings/local-review-tokens";
-
-/* -------------------------------------------------------------------------------------------------------------------
- * Workspace preferences kept per org in this browser (review behaviour lives in the org's review defaults)
- * ----------------------------------------------------------------------------------------------------------------- */
-
-const SETTINGS_STORAGE_PREFIX = "prunae-workspace-settings:";
-
-interface WorkspaceDefaults {
-  autoReviewNewRepos: boolean;
-  reviewDrafts: boolean;
-  summaryComment: boolean;
-}
-
-const DEFAULTS: WorkspaceDefaults = {
-  autoReviewNewRepos: true,
-  reviewDrafts: false,
-  summaryComment: true,
-};
-
-function readDefaults(orgKey: string): WorkspaceDefaults {
-  try {
-    const raw = globalThis.localStorage?.getItem(SETTINGS_STORAGE_PREFIX + orgKey);
-    if (!raw) return DEFAULTS;
-    const parsed = JSON.parse(raw) as Partial<WorkspaceDefaults>;
-    return {
-      autoReviewNewRepos: parsed.autoReviewNewRepos ?? DEFAULTS.autoReviewNewRepos,
-      reviewDrafts: parsed.reviewDrafts ?? DEFAULTS.reviewDrafts,
-      summaryComment: parsed.summaryComment ?? DEFAULTS.summaryComment,
-    };
-  } catch {
-    return DEFAULTS;
-  }
-}
-
-function writeDefaults(orgKey: string, value: WorkspaceDefaults | null): void {
-  try {
-    if (value) globalThis.localStorage?.setItem(SETTINGS_STORAGE_PREFIX + orgKey, JSON.stringify(value));
-    else globalThis.localStorage?.removeItem(SETTINGS_STORAGE_PREFIX + orgKey);
-  } catch {
-    // Storage can be unavailable (private mode): the defaults still apply for this session.
-  }
-}
-
-const TOGGLES: readonly { key: keyof WorkspaceDefaults; label: string; hint: string }[] = [
-  {
-    key: "autoReviewNewRepos",
-    label: "Auto-review new repositories",
-    hint: "Repositories the GitHub App gains access to start with auto-review on.",
-  },
-  {
-    key: "reviewDrafts",
-    label: "Review draft pull requests",
-    hint: "Off: drafts wait until they are marked ready for review.",
-  },
-  {
-    key: "summaryComment",
-    label: "Post a summary comment",
-    hint: "A walkthrough and verdict on the pull request alongside inline findings.",
-  },
-];
 
 /* -------------------------------------------------------------------------------------------------------------------
  * View
@@ -81,25 +21,13 @@ const TOGGLES: readonly { key: keyof WorkspaceDefaults; label: string; hint: str
 export function SettingsView() {
   const { activeOrg, session, signOut } = useSession();
   const orgKey = activeOrg?.id ?? "none";
-  return <SettingsContent key={orgKey} orgKey={orgKey} live={session?.mode === "live"} signOut={signOut} />;
+  return <SettingsContent key={orgKey} live={session?.mode === "live"} signOut={signOut} />;
 }
 
-function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: boolean; signOut: () => Promise<void> }) {
+function SettingsContent({ live, signOut }: { live: boolean; signOut: () => Promise<void> }) {
   const { activeOrg } = useSession();
   const { repositories } = useReviewsData();
   const { theme, setTheme } = useTheme();
-  const [defaults, setDefaults] = useState<WorkspaceDefaults>(() => readDefaults(orgKey));
-
-  const save = useCallback(
-    (patch: Partial<WorkspaceDefaults>) => {
-      setDefaults((prev) => {
-        const next = { ...prev, ...patch };
-        writeDefaults(orgKey, next);
-        return next;
-      });
-    },
-    [orgKey],
-  );
 
   const installed = repositories.filter((r) => r.enabled);
   const autoReviewing = installed.filter((r) => r.autoReview).length;
@@ -161,51 +89,12 @@ function SettingsContent({ orgKey, live, signOut }: { orgKey: string; live: bool
             <LocalReviewTokens />
           </Card>
 
-          <Card
-            title="Workspace preferences"
-            aside={<span className="font-mono text-[11px] text-muted-foreground">Saved in this browser</span>}
-          >
-            <ul className="m-0 -mb-1 list-none divide-y divide-border border-t border-border p-0">
-              {TOGGLES.map((toggle) => (
-                <li key={toggle.key} className="flex items-center justify-between gap-4 py-3 last:pb-0">
-                  <div className="min-w-0">
-                    <p className="text-[13px]" id={`setting-${toggle.key}`}>
-                      {toggle.label}
-                    </p>
-                    <p className="text-[12px] text-muted-foreground">{toggle.hint}</p>
-                  </div>
-                  <Switch
-                    checked={defaults[toggle.key]}
-                    aria-labelledby={`setting-${toggle.key}`}
-                    onCheckedChange={(checked) => save({ [toggle.key]: checked })}
-                  />
-                </li>
-              ))}
-            </ul>
+          <Card title="Automatic reviews" description="Apply to every repository of the organization.">
+            <AutomationSettings />
           </Card>
 
           <Card title="Danger zone" className="border-destructive/30">
             <ul className="m-0 list-none divide-y divide-border p-0">
-              <DangerRow
-                title="Reset workspace preferences"
-                hint="Restores the preferences saved in this browser."
-                action={
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="pressable h-7 gap-1.5 px-2 text-[12px]"
-                    onClick={() => {
-                      writeDefaults(orgKey, null);
-                      setDefaults(DEFAULTS);
-                      toast.success("Workspace preferences reset");
-                    }}
-                  >
-                    <RotateCcw className="size-3" aria-hidden="true" />
-                    Reset
-                  </Button>
-                }
-              />
               <DangerRow
                 title="Uninstall the GitHub App"
                 hint="Prunae stops receiving webhooks; reviews, findings and rules stay on this workspace's shard."

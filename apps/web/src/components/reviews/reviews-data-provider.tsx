@@ -1,4 +1,4 @@
-import { useMutation, useQueryState } from "@freecorps/ember-react";
+import { useAction, useMutation, useQueryState } from "@freecorps/ember-react";
 import { repoLayerFromRow } from "@freecorps/prunae-core/profile";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useSession } from "@/lib/session";
@@ -9,6 +9,7 @@ import {
   toReviewDetail,
   toReviewRow,
   type LiveReviewDoc,
+  type OrgAutomation,
   type ReviewsDataValue,
 } from "@/lib/use-reviews-data";
 import { isRunning } from "./format";
@@ -75,9 +76,19 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
     },
   });
   const feedback = useMutation(LIVE_REFS.findingFeedback, { shard });
+  const snippet = useAction(LIVE_REFS.findingSnippet, { shard });
   const orgState = useQueryState(LIVE_REFS.orgDefaults, {}, { shard });
   const orgProfile = orgState.status === "success" ? orgState.data : orgState.status === "error" ? null : undefined;
   const setOrgDefaults = useMutation(LIVE_REFS.setOrgDefaults, { shard });
+  const automationState = useQueryState(LIVE_REFS.automation, {}, { shard });
+  const automation =
+    automationState.status === "success" ? automationState.data : automationState.status === "error" ? null : undefined;
+  const setAutomation = useMutation(LIVE_REFS.setAutomation, {
+    shard,
+    optimisticUpdate(store, patch) {
+      store.updateQuery(LIVE_REFS.automation, {}, (current) => ({ ...current, ...patch }), { shard });
+    },
+  });
   const setRepoProfile = useMutation(LIVE_REFS.setRepoProfile, { shard });
 
   const onRepoReviews = useCallback((repoId: string, docs: LiveReviewDoc[]) => {
@@ -111,7 +122,10 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
       watch: setWatched,
       updateReviewSettings: async (updates) => (await update.safe({ updates })).ok,
       sendFeedback: async (findingId, kind: FindingFeedback) => (await feedback.safe({ findingId, feedback: kind })).ok,
+      loadSnippet: (findingId) => snippet({ findingId }),
       orgProfile,
+      automation,
+      saveAutomation: async (patch) => (await setAutomation.safe(patch)).ok,
       saveOrgProfile: async (values, repoFileOverrides) =>
         (await setOrgDefaults.safe({ values, ...(repoFileOverrides ? { repoFileOverrides } : {}) })).ok,
       saveRepoProfile: async (repoId, values) => (await setRepoProfile.safe({ repoId, values })).ok,
@@ -124,7 +138,10 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
       detail,
       update,
       feedback,
+      snippet,
       orgProfile,
+      automation,
+      setAutomation,
       setOrgDefaults,
       setRepoProfile,
     ],
@@ -170,7 +187,10 @@ function UnavailableReviewsData({ children }: { children: ReactNode }) {
       watch: () => {},
       updateReviewSettings: async () => false,
       sendFeedback: async () => false,
+      loadSnippet: async () => null,
       orgProfile: null,
+      automation: null,
+      saveAutomation: async () => false,
       saveOrgProfile: async () => false,
       saveRepoProfile: async () => false,
     }),
@@ -186,6 +206,7 @@ function UnavailableReviewsData({ children }: { children: ReactNode }) {
 function PreviewReviewsData({ children }: { children: ReactNode }) {
   const [state, setState] = useState<PreviewState>(() => createPreviewState(Date.now()));
   const [orgProfile, setOrgProfile] = useState(PREVIEW_ORG_PROFILE);
+  const [automation, setAutomation] = useState<OrgAutomation>({ autoReviewNewRepos: true, reviewDrafts: false });
   const hasRunning = state.reviews.some((r) => isRunning(r.status));
 
   useEffect(() => {
@@ -219,6 +240,11 @@ function PreviewReviewsData({ children }: { children: ReactNode }) {
         return true;
       },
       orgProfile,
+      automation,
+      saveAutomation: async (patch) => {
+        setAutomation((prev) => ({ ...prev, ...patch }));
+        return true;
+      },
       saveOrgProfile: async (values, repoFileOverrides) => {
         setOrgProfile((prev) => ({ values, repoFileOverrides: repoFileOverrides ?? prev.repoFileOverrides }));
         return true;
@@ -239,12 +265,13 @@ function PreviewReviewsData({ children }: { children: ReactNode }) {
         }));
         return true;
       },
+      loadSnippet: async () => null,
       sendFeedback: async (findingId, kind) => {
         if (kind === "dismiss") setState((s) => dismissFinding(s, findingId));
         return true;
       },
     }),
-    [state, orgProfile],
+    [state, orgProfile, automation],
   );
 
   return <ReviewsDataContext.Provider value={value}>{children}</ReviewsDataContext.Provider>;

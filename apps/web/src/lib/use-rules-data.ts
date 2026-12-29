@@ -7,7 +7,7 @@ import { createContext, useContext } from "react";
  * A rule is a short instruction the reviewer follows, optionally scoped to a repository and a path glob. Rules come
  * from three places: written by hand (`manual`), proposed from PR feedback on findings (`feedback`), or proposed by
  * the peer-recall evaluator (`peer-recall`). Proposals start inactive and wait for a human: approving activates
- * them, rejecting deletes them.
+ * them, rejecting hides them for good and keeps the same feedback from proposing them again.
  * ----------------------------------------------------------------------------------------------------------------- */
 
 export type RuleSource = "manual" | "feedback" | "peer-recall";
@@ -89,7 +89,8 @@ export const RULES_REFS = {
   list: makeFunctionReference<"query", Record<string, never>, LiveRuleDoc[]>("rules:list"),
   create: makeFunctionReference<"mutation", RuleCreateArgs, string>("rules:create"),
   update: makeFunctionReference<"mutation", RuleUpdateArgs, null>("rules:update"),
-  remove: makeFunctionReference<"mutation", { ruleId: string }, null>("rules:remove"),
+  approve: makeFunctionReference<"mutation", Omit<RuleUpdateArgs, "active">, null>("rules:approve"),
+  reject: makeFunctionReference<"mutation", { ruleId: string }, null>("rules:reject"),
 } as const;
 
 /**
@@ -173,7 +174,7 @@ export interface RulesDataValue {
   rules: RuleRow[];
   /** Activates a proposal, optionally with edits. */
   approve: (ruleId: string, edits?: RuleInput) => Promise<RuleOutcome>;
-  /** Deletes a proposal. */
+  /** Rejects a proposal: it never applies and is not proposed again. */
   reject: (ruleId: string) => Promise<RuleOutcome>;
   create: (input: RuleInput) => Promise<RuleOutcome>;
   update: (ruleId: string, input: RuleInput) => Promise<RuleOutcome>;

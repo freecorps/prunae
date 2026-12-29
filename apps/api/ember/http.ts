@@ -321,8 +321,10 @@ async function enqueueReview(
     baseSha: pr.baseSha,
     headSha: pr.headSha,
     ...(rest ? { rest: true } : {}),
+    ...(pr.draft ? { draft: true } : {}),
     trigger,
   });
+  if (result.status === "skipped" && result.reason === "draft") return { kind: "ignored", reason: "draft" };
   if (result.status === "skipped") {
     return { kind: "review", orgShardKey: route.orgShardKey, prNumber: pr.number, status: "skipped", reason: result.reason };
   }
@@ -355,8 +357,6 @@ async function onPullRequest(ctx: ActionCtx, action: string, payload: Json): Pro
   if (isPrunaeBot(login(payload, "sender")) || isPrunaeBot(pr.author)) {
     return { kind: "ignored", reason: "self_triggered" };
   }
-  // Drafts are reviewed once they are marked ready (`ready_for_review`).
-  if (trigger && action !== "ready_for_review" && pr.draft) return { kind: "ignored", reason: "draft" };
 
   const route = await resolveRoute(ctx, repo);
   if (!route) {
@@ -396,7 +396,8 @@ async function onPullRequest(ctx: ActionCtx, action: string, payload: Json): Pro
       reason: "installation_suspended",
     };
   }
-  return enqueueReview(ctx, route, repo, pr, trigger);
+  // Unless the org reviews drafts, they wait until they are marked ready (`ready_for_review`).
+  return enqueueReview(ctx, route, repo, { ...pr, draft: pr.draft && action !== "ready_for_review" }, trigger);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

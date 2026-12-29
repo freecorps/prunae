@@ -483,10 +483,7 @@ describe("learned rules governance", () => {
 describe("workspace settings", () => {
   useCleanPage();
 
-  const stored = () =>
-    JSON.parse(localStorage.getItem("prunae-workspace-settings:org_freecorps") ?? "{}") as Record<string, unknown>;
-
-  it("renders the GitHub App summary, shortcuts and toggles workspace preferences", async () => {
+  it("renders the GitHub App summary, shortcuts and toggles automatic reviews", async () => {
     openView("settings");
     expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
 
@@ -500,23 +497,14 @@ describe("workspace settings", () => {
     expect(shortcuts.textContent).toContain("Command palette");
     expect(shortcuts.textContent).toContain("Costs & Models");
 
-    const prefs = screen.getByRole("region", { name: "Workspace preferences" });
-    // Incremental follow-ups moved to the review profile (`incremental`).
-    expect(within(prefs).queryByRole("switch", { name: "Incremental follow-up reviews" })).toBeNull();
-    const drafts = within(prefs).getByRole("switch", { name: "Review draft pull requests" });
-    expect(drafts.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(drafts);
-    expect(screen.getByRole("switch", { name: "Review draft pull requests" }).getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    expect(stored().reviewDrafts).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    expect(await screen.findByText("Workspace preferences reset")).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "Review draft pull requests" }).getAttribute("aria-checked")).toBe(
-      "false",
-    );
-    expect(localStorage.getItem("prunae-workspace-settings:org_freecorps")).toBeNull();
+    const card = screen.getByRole("region", { name: "Automatic reviews" });
+    const drafts = () => within(card).getByRole("switch", { name: "Review draft pull requests" });
+    expect(drafts().getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(drafts());
+    await waitFor(() => expect(drafts().getAttribute("aria-checked")).toBe("true"));
+    expect(
+      within(card).getByRole("switch", { name: "Auto-review new repositories" }).getAttribute("aria-checked"),
+    ).toBe("true");
   });
 
   it("creates a local review token, shows it once and revokes it", async () => {
