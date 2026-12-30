@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionGlobalConfig } from "motion/react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -329,20 +329,15 @@ it("keeps the open review open when a newer one arrives", async () => {
   const fresh = review("fresh", { status: "queued", verdict: undefined, startedAt: now });
   answerDetails([old, fresh]);
   listFor([old]);
-  let rerender = () => {};
-  function Host() {
-    const [, tick] = useState(0);
-    rerender = () => tick((n) => n + 1);
-    return (
-      <Page>
-        <ReviewsView />
-      </Page>
-    );
-  }
-  render(<Host />);
+  const page = () => (
+    <Page>
+      <ReviewsView />
+    </Page>
+  );
+  const view = render(page());
   await waitFor(() => expect(selected()).toBe("review-option-old"));
   listFor([fresh, old]);
-  await act(async () => rerender());
+  await act(async () => view.rerender(page()));
   expect(document.querySelectorAll('[id^="review-option-"]')).toHaveLength(2);
   expect(selected()).toBe("review-option-old");
 });

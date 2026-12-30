@@ -43,11 +43,11 @@ async function load({
       return { body: orgs };
     },
     "/organization/set-active": (init) => {
-      result.serverOrg = (JSON.parse(String(init?.body)) as { organizationId: string }).organizationId;
+      result.serverOrg = (JSON.parse(init?.body as string) as { organizationId: string }).organizationId;
       return { body: {} };
     },
     "/organization/update": (init) => {
-      const { organizationId, data } = JSON.parse(String(init?.body)) as {
+      const { organizationId, data } = JSON.parse(init?.body as string) as {
         organizationId: string;
         data: { name: string; slug: string };
       };
