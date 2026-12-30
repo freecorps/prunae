@@ -38,7 +38,7 @@ import {
 import { applyFindingFeedback, rememberRejection } from "./findings";
 import { activeEndpoint, exhaustedUntil } from "../src/llm/failover.ts";
 import { enqueueLaneAction, estimateCallCost, governedStream, LLM_PRIORITY, resolveApiKey } from "./llm";
-import { ensureInstalledRepository } from "./repos";
+import { ensureInstalledRepository, followRename } from "./repos";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
@@ -255,6 +255,7 @@ export const handleComment = internalMutation({
       .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", req.repository.githubRepoId))
       .first();
     if (existing && !existing.enabled) return { status: "repo_disabled" };
+    if (existing) followRename(ctx, existing, req.repository.fullName);
     const repoId = existing?._id ?? ensureInstalledRepository(ctx, req.repository).repoId;
     const repo = ctx.db.get(repoId);
     if (!repo) return { status: "repo_disabled" };

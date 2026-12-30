@@ -16,7 +16,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo } from "./githubAccess";
 import { estimateCallCost, governedStream, resolveApiKey } from "./llm";
-import { ensureInstalledRepository } from "./repos";
+import { ensureInstalledRepository, followRename } from "./repos";
 import { llmFixGenerator, runAutofix, type AutofixOutcome, type GenerateFix } from "../src/autofix/service.ts";
 import type { ReactionContent } from "../src/github/types.ts";
 import { getReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
@@ -96,6 +96,7 @@ export const request = internalMutation({
       .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", args.repository.githubRepoId))
       .first();
     if (existing && !existing.enabled) return { status: "repo_disabled" };
+    if (existing) followRename(ctx, existing, args.repository.fullName);
     const repoId = existing?._id ?? ensureInstalledRepository(ctx, args.repository).repoId;
     const repo = ctx.db.get(repoId);
     if (!repo) return { status: "repo_disabled" };

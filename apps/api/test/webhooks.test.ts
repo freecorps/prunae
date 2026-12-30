@@ -385,10 +385,70 @@ describe("pull_request dispatch", () => {
     const repos = await rows("org:hooli", "repositories");
     expect(repos).toHaveLength(1);
     expect(repos[0]).toMatchObject({ fullName: "hooli/nucleus", enabled: true, autoReview: true, defaultBranch: "main" });
+    // The review finds its GitHub access through the stored route.
+    expect(await run("installations:resolveRepoRoute", { fullName: "Hooli/nucleus" }, "global:main"))
+      .toMatchObject({ githubRepoId: 901, githubInstallationId: 2003, orgShardKey: "hooli" });
 
     const closed = await deliver("pull_request", pullRequestEvent("closed", { ...pr, headSha: "n0000001" }));
     expect(closed.body.dispatch).toMatchObject({ kind: "pull_request_closed", orgShardKey: "hooli", prNumber: 3 });
     expect(typeof closed.body.dispatch.canceled).toBe("number");
+  });
+});
+
+describe("repository renames and transfers", () => {
+  const route = (fullName: string) => run("installations:resolveRepoRoute", { fullName }, "global:main");
+  const event = (action: string, id: number, fullName: string, installation: number) =>
+    ({ action, changes: {}, repository: repo(id, fullName), installation: { id: installation }, sender: { login: "admin", type: "User" } });
+
+  it("moves the route, the settings and the chats to the new name", async () => {
+    await deliver("installation", installationCreated(29101, "Renco", [repo(2951, "Renco/old"), repo(2952, "Renco/other")]));
+    const [before] = (await rows("org:renco", "repositories")).filter((r) => r.githubRepoId === 2951);
+    const review = { installationId: 29101, repoId: 2951, number: 3 };
+    await deliver("pull_request", pullRequestEvent("opened", { ...review, fullName: "Renco/old", headSha: "r0000001" }));
+    await deliver("issue_comment", {
+      action: "created", issue: { number: 3, title: "Old", pull_request: { url: "https://api.github.com/x" } },
+      comment: { id: 29_510, body: "@prunae help", user: { login: "dev", type: "User" } },
+      repository: repo(2951, "Renco/old"), installation: { id: 29101 }, sender: { login: "dev", type: "User" },
+    });
+    await run("repos:disableByGithubIds", { githubRepoIds: [2951] }, "org:renco");
+
+    const renamed = await deliver("repository", event("renamed", 2951, "Renco/New", 29101));
+    expect(renamed.body.dispatch).toEqual({ kind: "repository", action: "renamed", orgShardKey: "renco" });
+    expect(await route("renco/new")).toMatchObject({ githubRepoId: 2951, githubInstallationId: 29101 });
+    expect(await route("renco/old")).toBeNull();
+    // A rename changes no setting: a repository someone disabled stays disabled.
+    const [after] = (await rows("org:renco", "repositories")).filter((r) => r.githubRepoId === 2951);
+    expect(after).toMatchObject({ _id: before._id, owner: "Renco", name: "New", fullName: "renco/new", enabled: false });
+    expect((await rows("org:renco", "chatThreads")).map((t) => t.repoFullName)).toEqual(["renco/new"]);
+
+    // The old name is free again: a new repository takes it without disturbing the renamed one.
+    await deliver("pull_request", pullRequestEvent("opened", { installationId: 29101, repoId: 2953, fullName: "Renco/old", number: 1, headSha: "r0000002" }));
+    expect(await route("renco/old")).toMatchObject({ githubRepoId: 2953 });
+    expect(await route("renco/new")).toMatchObject({ githubRepoId: 2951 });
+    expect(await route("renco/other")).toMatchObject({ githubRepoId: 2952 });
+  });
+
+  it("follows a rename whose event was missed, also when the old name was reused first", async () => {
+    await deliver("installation", installationCreated(29102, "Missco", [repo(2961, "Missco/old")]));
+    await deliver("pull_request", pullRequestEvent("opened", { installationId: 29102, repoId: 2962, fullName: "Missco/old", number: 1, headSha: "m0000001" }));
+    expect(await route("missco/old")).toMatchObject({ githubRepoId: 2962 });
+    await deliver("pull_request", pullRequestEvent("opened", { installationId: 29102, repoId: 2961, fullName: "Missco/new", number: 1, headSha: "m0000002" }));
+    expect(await route("missco/new")).toMatchObject({ githubRepoId: 2961 });
+    expect(await route("missco/old")).toMatchObject({ githubRepoId: 2962 });
+    expect((await rows("org:missco", "repositories")).map((r) => [r.githubRepoId, r.fullName]).sort()).toEqual([[2961, "missco/new"], [2962, "missco/old"]]);
+  });
+
+  it("hands a transferred repository over to its new organization", async () => {
+    await deliver("installation", installationCreated(29103, "Seller", [repo(2971, "Seller/app")]));
+    await deliver("installation", installationCreated(29104, "Buyer", []));
+    const moved = await deliver("repository", event("transferred", 2971, "Buyer/app", 29104));
+    expect(moved.body.dispatch).toMatchObject({ kind: "repository", orgShardKey: "buyer" });
+    expect(await route("buyer/app")).toMatchObject({ orgShardKey: "buyer", githubInstallationId: 29104 });
+    expect(await route("seller/app")).toBeNull();
+    expect(await rows("org:seller", "repositories")).toMatchObject([{ githubRepoId: 2971, enabled: false }]);
+    // A transfer to an account without the App changes nothing.
+    const away = await deliver("repository", event("transferred", 2971, "Stranger/app", 29199));
+    expect(away.body.dispatch).toEqual({ kind: "ignored", reason: "unknown_repository" });
   });
 });
 

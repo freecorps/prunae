@@ -147,6 +147,7 @@ export type ReviewSkipReason =
 
 export type WebhookDispatch =
   | { kind: "intent" }
+  | { kind: "repository"; action: string; orgShardKey: string }
   | { kind: "ci"; status: string }
   | { kind: "corrections"; recorded: number }
   | { kind: "ignored"; reason: string }
@@ -296,11 +297,29 @@ async function onInstallationRepositories(ctx: ActionCtx, action: string, payloa
 
 type Route = { orgShardKey: string; githubInstallationId: number; suspended: boolean };
 
+/**
+ * Where a repository's events go. A repository without a route under its current name (created after an "all
+ * repositories" install, renamed or transferred) gets one here, because everything that runs after the webhook finds
+ * its GitHub access through the directory. The tenant row is renamed first: a failure in between is retried with the
+ * redelivery.
+ */
 async function resolveRoute(ctx: ActionCtx, repo: RepoContext): Promise<Route | null> {
-  return ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepository, {
-    fullName: repo.fullName,
+  const global = ctx.onShard(GLOBAL_SHARD);
+  const { githubRepoId, fullName } = repo;
+  const route = await global.runQuery(internal.installations.resolveRepository, {
+    fullName,
+    githubRepoId,
     ...(repo.installationId !== null ? { githubInstallationId: repo.installationId } : {}),
   });
+  if (route?.source !== "installation") return route;
+  const { orgShardKey, githubInstallationId } = route;
+  await ctx.onShard(orgShard(orgShardKey)).runMutation(internal.repos.syncName, { githubRepoId, fullName });
+  const { replaced } = await global.runMutation(internal.installations.upsertRepoRoute, { fullName, githubRepoId, githubInstallationId, orgShardKey });
+  // Transferred to another organization: its previous one no longer has access.
+  for (const previous of new Set(replaced)) {
+    if (previous !== orgShardKey) await ctx.onShard(orgShard(previous)).runMutation(internal.repos.disableByGithubIds, { githubRepoIds: [githubRepoId] });
+  }
+  return route;
 }
 
 async function enqueueReview(
@@ -701,6 +720,14 @@ async function dispatch(ctx: ActionCtx, event: string, action: string, payload: 
       return onInstallation(ctx, action, payload);
     case "installation_repositories":
       return onInstallationRepositories(ctx, action, payload);
+    case "repository": {
+      if (action !== "renamed" && action !== "transferred") return { kind: "ignored", reason: `unhandled_action:${action}` };
+      const repo = repoContext(payload);
+      if (!repo) return { kind: "ignored", reason: "malformed_payload" };
+      // Resolving the new name moves the route and the tenant row to it.
+      const route = await resolveRoute(ctx, repo);
+      return route ? { kind: "repository", action, orgShardKey: route.orgShardKey } : { kind: "ignored", reason: "unknown_repository" };
+    }
     case "pull_request":
       return onPullRequest(ctx, action, payload);
     case "issue_comment":

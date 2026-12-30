@@ -10,7 +10,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { components, fromAuth, internalMutation, internalQuery, mutation, query, type DatabaseReader, type MutationCtx } from "./_generated/server";
 import { orgAutomation } from "./profiles";
-import { ensureInstalledRepository } from "./repos";
+import { ensureInstalledRepository, followRename } from "./repos";
 import { SEVERITIES } from "@freecorps/prunae-core";
 import { vFindingVerifier } from "../src/review/verifierRow.ts";
 
@@ -299,6 +299,7 @@ export const enqueueFromWebhook = internalMutation({
       ? existing._id
       : ensureInstalledRepository(ctx, { githubRepoId, fullName, ...(defaultBranch ? { defaultBranch } : {}) })
           .repoId;
+    if (existing) followRename(ctx, existing, fullName);
     if (existing && defaultBranch && existing.defaultBranch !== defaultBranch) {
       ctx.db.patch(existing._id, { defaultBranch, updatedAt: ctx.now });
     }
