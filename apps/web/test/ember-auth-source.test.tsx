@@ -25,6 +25,17 @@ function renderProvider(routes: Parameters<typeof fakeAuthServer>[0] = {}) {
   return { setAuth, clearAuth, action, server, session: () => latest! };
 }
 
+function organizationOf(init: RequestInit | undefined): string {
+  return (JSON.parse(init?.body as string) as { organizationId: string }).organizationId;
+}
+
+/** The organizations the server was asked to make active, in order. */
+function activated(server: ReturnType<typeof fakeAuthServer>): string[] {
+  return server.calls
+    .filter((c) => c.path === "/organization/set-active")
+    .map((c) => (c.body as { organizationId: string }).organizationId);
+}
+
 describe("Ember identity of the dashboard", () => {
   useCleanPage();
 
@@ -52,50 +63,111 @@ describe("Ember identity of the dashboard", () => {
     expect(session().activeOrg?.id).toBe("org_freecorps");
   });
 
-  it("goes back to the organization of the session when the server refuses the switch", async () => {
-    const { setAuth, session } = renderProvider({ "/organization/set-active": () => ({ status: 500, body: {} }) });
+  it("puts the organization before back on the server too when it refuses the switch", async () => {
+    // Better Auth clears the active organization when it refuses one.
+    const { setAuth, server, session } = renderProvider({
+      "/organization/set-active": (init) => ({ status: organizationOf(init) === "org_acme" ? 403 : 200, body: {} }),
+    });
     act(() => session().setActiveOrg("org_acme"));
     expect(session().activeOrg?.id).toBe("org_acme");
     await waitFor(() => expect(session().activeOrg?.id).toBe("org_freecorps"));
-    expect(setAuth).toHaveBeenCalledTimes(1);
+    expect(activated(server)).toEqual(["org_acme", "org_freecorps"]);
+    // The token of the refused attempt names no organization: a new one is asked for after each change.
+    expect(setAuth).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps a switch waiting while an installation syncs, and the sync leaves the user's pick", async () => {
-    const orgs = [
+  describe("a GitHub sync", () => {
+    const ORGS = [
       { id: "org_freecorps", slug: "freecorps", name: "FreeCorps" },
       { id: "org_acme", slug: "acme-robotics", name: "Acme Robotics" },
     ];
-    const { action, server, session } = renderProvider({
-      "/list-accounts": () => ({ body: [{ id: "acc", providerId: "github" }] }),
-      "/get-access-token": () => ({ body: { accessToken: "gh" } }),
-      "/organization/list": () => ({ body: orgs }),
+    const INSTALLED = { login: "freecorps", name: "FreeCorps", accountType: "Organization", installationId: 7 };
+
+    /** A provider whose sync has found `orgs` on GitHub and waits in the call for the first installation. */
+    async function syncing(routes: Parameters<typeof fakeAuthServer>[0] = {}, orgs: unknown[] = [INSTALLED]) {
+      const provider = renderProvider({
+        "/list-accounts": () => ({ body: [{ id: "acc", providerId: "github" }] }),
+        "/get-access-token": () => ({ body: { accessToken: "gh" } }),
+        "/organization/list": () => ({ body: ORGS }),
+        "/sign-out": () => ({ body: {} }),
+        ...routes,
+      });
+      let finish!: (result: unknown) => void;
+      provider.action
+        .mockResolvedValueOnce({ orgs })
+        .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      let result!: ReturnType<NonNullable<SessionContextValue["syncGitHubOrgs"]>>;
+      act(() => void (result = provider.session().syncGitHubOrgs!()));
+      await waitFor(() => expect(provider.action).toHaveBeenCalledTimes(2));
+      const end = () =>
+        act(async () => {
+          finish({ installations: 1, repositoriesSynced: 3 });
+          await result;
+        });
+      return { ...provider, result, end };
+    }
+
+    it("keeps a switch waiting while an installation syncs, and leaves the user's pick", async () => {
+      const { action, server, session, result, end } = await syncing();
+      expect(action.mock.lastCall![1]).toMatchObject({ githubInstallationId: 7, organizationId: "org_freecorps" });
+
+      act(() => session().setActiveOrg("org_acme"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(activated(server)).toEqual(["org_freecorps"]);
+
+      await end();
+      expect(await result).toMatchObject({ ok: true, syncedRepos: 3 });
+      expect(activated(server)).toEqual(["org_freecorps", "org_acme", "org_acme"]);
+      expect(session().activeOrg?.id).toBe("org_acme");
     });
-    let finish!: (result: unknown) => void;
-    action
-      .mockResolvedValueOnce({
-        orgs: [{ login: "freecorps", name: "FreeCorps", accountType: "Organization", installationId: 7 }],
-      })
-      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
 
-    let result: Promise<{ syncedRepos: number }>;
-    act(() => void (result = session().syncGitHubOrgs!()));
-    await waitFor(() => expect(action).toHaveBeenCalledTimes(2));
-    expect(action.mock.lastCall![1]).toMatchObject({ githubInstallationId: 7, organizationId: "org_freecorps" });
-
-    const activated = () => server.calls.filter((c) => c.path === "/organization/set-active").map((c) => c.body);
-    act(() => session().setActiveOrg("org_acme"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(activated()).toEqual([{ organizationId: "org_freecorps" }]);
-
-    await act(async () => {
-      finish({ installations: 1, repositoriesSynced: 3 });
-      expect((await result).syncedRepos).toBe(3);
+    it("keeps the pick when the organizations cannot be listed at the end", async () => {
+      let lists = 0;
+      const { server, session, end } = await syncing({
+        "/organization/list": () => (++lists === 1 ? { body: ORGS } : { status: 500, body: {} }),
+      });
+      act(() => session().setActiveOrg("org_acme"));
+      await end();
+      expect(lists).toBe(2);
+      expect(activated(server).at(-1)).toBe("org_acme");
+      expect(session().activeOrg?.id).toBe("org_acme");
+      expect(session().orgs).toHaveLength(ORGS.length);
     });
-    expect(activated().at(-1)).toEqual({ organizationId: "org_acme" });
-    expect(
-      activated().filter((b) => (b as { organizationId: string }).organizationId === "org_freecorps"),
-    ).toHaveLength(1);
-    expect(session().activeOrg?.id).toBe("org_acme");
+
+    it("shows the organization the server is on, and says so, when the pick cannot be restored", async () => {
+      const { session, result, end } = await syncing({
+        "/organization/set-active": (init) => ({ status: organizationOf(init) === "org_acme" ? 500 : 200, body: {} }),
+      });
+      act(() => session().setActiveOrg("org_acme"));
+      await end();
+      await waitFor(() => expect(session().activeOrg?.id).toBe("org_freecorps"));
+      expect(await result).toMatchObject({ ok: true });
+    });
+
+    it("creates organizations without making them active", async () => {
+      const beta = { id: "org_beta", slug: "beta", name: "Beta" };
+      const { server, end } = await syncing({ "/organization/create": () => ({ body: beta }) }, [
+        { login: "beta", name: "Beta", accountType: "Organization" },
+        INSTALLED,
+      ]);
+      expect(server.calls.find((c) => c.path === "/organization/create")?.body).toMatchObject({
+        slug: "beta",
+        keepCurrentActiveOrganization: true,
+      });
+      await end();
+    });
+
+    it("ends with its session: nothing more is asked with the next user's cookie", async () => {
+      const second = { login: "beta", name: "Beta", accountType: "Organization", installationId: 8 };
+      const { action, server, session, result, end } = await syncing({}, [INSTALLED, second]);
+      await act(async () => session().signOut());
+      const before = server.calls.length;
+      await end();
+      expect(await result).toMatchObject({ ok: false, error: "The session ended meanwhile." });
+      expect(server.calls).toHaveLength(before);
+      expect(action).toHaveBeenCalledTimes(2);
+      expect(session().session).toBeNull();
+    });
   });
 
   it("says so when somebody else signs in, and signs out", async () => {

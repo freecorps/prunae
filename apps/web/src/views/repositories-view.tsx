@@ -95,7 +95,7 @@ function RepositoryList({
   onPeriodChange,
 }: ListProps & { costs: Costs | null; displayedPeriod?: Period }) {
   const { repositories, reviews, updateReviewSettings, loading, mode, orgProfile } = useReviewsData();
-  const { client, syncGitHubOrgs, activeOrg } = useSession();
+  const { client, syncGitHubOrgs, activeOrg, runInOrg } = useSession();
   const [syncing, setSyncing] = useState(false);
   const [profileRepoId, setProfileRepoId] = useState<string | null>(null);
   const profileRepo = repositories.find((r) => r.id === profileRepoId) ?? null;
@@ -105,11 +105,9 @@ function RepositoryList({
     if (syncing) return;
     setSyncing(true);
     try {
-      if (client) {
-        const direct = await client.action(
-          SYNC_FROM_GITHUB_REF,
-          activeOrg && !activeOrg.id.startsWith("personal_") ? { organizationId: activeOrg.id } : {},
-        );
+      if (client && activeOrg && !activeOrg.id.startsWith("personal_")) {
+        const organizationId = activeOrg.id;
+        const direct = await runInOrg(organizationId, () => client.action(SYNC_FROM_GITHUB_REF, { organizationId }));
         if (direct.repositoriesSynced > 0) {
           toast.success(`Synced ${direct.repositoriesSynced} repositories from GitHub`);
           return;
