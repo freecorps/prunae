@@ -1,7 +1,12 @@
 import { EmberError, v } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
-import { action, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { getGitHubAppAuth, GITHUB_API_BASE_URL, GITHUB_API_VERSION, GITHUB_USER_AGENT } from "../src/github/auth.ts";
+import {
+  administersEveryRepository,
+  fetchUserInstallations,
+  ownsInstallationAccount,
+} from "../src/github/installationAccess.ts";
 
 /**
  * Global directory (`global:main`): maps GitHub App installations & repositories to org shards.
@@ -71,17 +76,6 @@ function putRepoRoute(
   return ctx.db.insert("repoDirectory", doc);
 }
 
-export const upsertInstallation = internalMutation({
-  args: {
-    githubInstallationId: v.number(),
-    accountLogin: v.string(),
-    accountType: vAccountType,
-    orgShardKey: v.string(),
-    suspended: v.boolean(),
-  },
-  handler: (ctx, args) => putInstallation(ctx, args),
-});
-
 export const resolveByInstallationId = internalQuery({
   args: { githubInstallationId: v.number() },
   handler: (ctx, { githubInstallationId }) =>
@@ -148,22 +142,33 @@ export const syncInstallation = internalMutation({
 
 /**
  * Re-binds a GitHub App installation (and all of its repository routes) from its default GitHub-login shard key to a
- * Better Auth organization shard key (`org:<organizationId>`). Refuses if already bound to a different org unless
- * `verifiedOwner` is true (caller proved access via GitHub's `/user/installations` endpoint).
+ * Better Auth organization shard key (`org:<organizationId>`), adding the row when its webhook has not arrived yet.
+ * Callers must have checked the user's access first (`claimInstallation`). Refuses if already bound to a different org
+ * unless `verifiedOwner` is true (the caller owns the GitHub account the App is installed on).
  */
 export const bindInstallationOrg = internalMutation({
-  args: { githubInstallationId: v.number(), orgShardKey: v.string(), verifiedOwner: v.optional(v.boolean()) },
-  handler: (ctx, { githubInstallationId, orgShardKey, verifiedOwner }) => {
+  args: {
+    githubInstallationId: v.number(),
+    accountLogin: v.string(),
+    accountType: vAccountType,
+    suspended: v.boolean(),
+    orgShardKey: v.string(),
+    verifiedOwner: v.boolean(),
+  },
+  handler: (ctx, { verifiedOwner, ...installation }) => {
+    const { githubInstallationId, orgShardKey } = installation;
     const existing = ctx.db
       .query("installations")
       .withIndex("by_installation_id", (q) => q.eq("githubInstallationId", githubInstallationId))
       .first();
-    if (!existing) throw new EmberError("NotFound", "GitHub App installation not found");
-    const defaultKey = orgShardKeyForLogin(existing.accountLogin);
-    if (!verifiedOwner && existing.orgShardKey !== defaultKey && existing.orgShardKey !== orgShardKey) {
-      throw new EmberError("Forbidden", "GitHub App installation is already linked to another organization");
+    if (existing) {
+      if (!verifiedOwner && existing.orgShardKey !== orgShardKey && isLinked(existing)) {
+        throw new EmberError("Forbidden", LINKED_ELSEWHERE);
+      }
+      ctx.db.patch(existing._id, { orgShardKey, updatedAt: ctx.now });
+    } else {
+      putInstallation(ctx, installation);
     }
-    ctx.db.patch(existing._id, { orgShardKey, updatedAt: ctx.now });
     const routes = ctx.db
       .query("repoDirectory")
       .withIndex("by_installation_id", (q) => q.eq("githubInstallationId", githubInstallationId))
@@ -173,11 +178,91 @@ export const bindInstallationOrg = internalMutation({
     }
     return {
       orgShardKey,
-      accountLogin: existing.accountLogin,
+      accountLogin: existing?.accountLogin ?? installation.accountLogin.toLowerCase(),
       repositories: routes.map((r) => ({ githubRepoId: r.githubRepoId, fullName: r.fullName })),
     };
   },
 });
+
+const LINKED_ELSEWHERE =
+  "GitHub App installation is already linked to another organization. An owner of the GitHub account can move it with Sync GitHub organizations.";
+
+/** Whether an installation was linked to a Prunae organization, rather than left on its GitHub login's default key. */
+function isLinked(installation: { orgShardKey: string; accountLogin: string }): boolean {
+  return installation.orgShardKey !== orgShardKeyForLogin(installation.accountLogin);
+}
+
+/** The App's own token for an installation. Throws when the App's credentials are missing or GitHub refuses. */
+async function appInstallationToken(ctx: ActionCtx, githubInstallationId: number): Promise<string> {
+  const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey } = ctx.env;
+  return getGitHubAppAuth({
+    ...(typeof appId === "string" ? { GITHUB_APP_ID: appId } : {}),
+    ...(typeof privateKey === "string" ? { GITHUB_APP_PRIVATE_KEY: privateKey } : {}),
+  }).getInstallationAccessToken(githubInstallationId);
+}
+
+/**
+ * Links an installation to `orgId` after GitHub confirms what the user may do with it. The id alone proves nothing: it
+ * comes from a URL. Anything GitHub does not confirm is refused.
+ *
+ * - Already linked to `orgId`: the installation must be listed for the user (nothing moves).
+ * - Not linked: the user must own the GitHub account, or administer every repository of the installation (GitHub lets
+ *   repository admins install the App without owning the organization).
+ * - Linked to another organization: only an owner of the GitHub account, and only with `allowMove`.
+ */
+async function claimInstallation(
+  ctx: ActionCtx,
+  args: { githubInstallationId: number; githubAccessToken: string | undefined; orgId: string; allowMove: boolean },
+) {
+  const { githubInstallationId, orgId, allowMove } = args;
+  const token = args.githubAccessToken?.trim();
+  if (!token) {
+    throw new EmberError(
+      "Forbidden",
+      "Linking a GitHub App installation needs a GitHub sign-in. Sign out, then sign in with the GitHub account that manages it.",
+    );
+  }
+  const installation = (await fetchUserInstallations(token)).find((i) => i.installationId === githubInstallationId);
+  if (!installation) {
+    throw new EmberError("Forbidden", "Your GitHub account does not have access to this GitHub App installation");
+  }
+
+  const global = ctx.onShard("global:main");
+  const existing = await global.runQuery(internal.installations.resolveByInstallationId, { githubInstallationId });
+  let verifiedOwner = false;
+  if (existing?.orgShardKey !== orgId) {
+    const linked = existing !== null && isLinked(existing);
+    if (linked && !allowMove) throw new EmberError("Forbidden", LINKED_ELSEWHERE);
+    const owner = await ownsInstallationAccount(token, installation);
+    if (linked && !owner) {
+      throw new EmberError(
+        "Forbidden",
+        `GitHub App installation is already linked to another organization, and GitHub did not confirm that you own @${installation.login}. An owner can also reinstall the App to link it again.`,
+      );
+    }
+    const allowed =
+      owner ||
+      (installation.accountType === "Organization" &&
+        (await administersEveryRepository(token, githubInstallationId, () =>
+          appInstallationToken(ctx, githubInstallationId),
+        )));
+    if (!allowed) {
+      throw new EmberError(
+        "Forbidden",
+        `Only an owner of @${installation.login} on GitHub, or an admin of every repository in the installation, can link it`,
+      );
+    }
+    verifiedOwner = owner && allowMove;
+  }
+  return global.runMutation(internal.installations.bindInstallationOrg, {
+    githubInstallationId,
+    accountLogin: installation.login,
+    accountType: installation.accountType,
+    suspended: installation.suspended,
+    orgShardKey: orgId,
+    verifiedOwner,
+  });
+}
 
 /**
  * The caller's active organization (the token's `org` claim). `expected` is the one the page means: the claim may have
@@ -194,16 +279,19 @@ function activeOrgOf(claim: unknown, expected: string | undefined, doing: string
 
 /**
  * Links an installed GitHub App (`?installation_id=...` after GitHub's setup redirect) to the caller's active Better
- * Auth organization so webhooks and dashboard queries target the exact same `org:<claims.org>` shard.
+ * Auth organization so webhooks and dashboard queries target the exact same `org:<claims.org>` shard. Needs the
+ * caller's GitHub access token (never logged or persisted), and never takes an installation from another organization.
  */
 export const linkToActiveOrg = action({
-  args: { githubInstallationId: v.number(), organizationId: v.optional(v.string()) },
-  handler: async (ctx, { githubInstallationId, organizationId }) => {
+  args: {
+    githubInstallationId: v.number(),
+    githubAccessToken: v.optional(v.string()),
+    organizationId: v.optional(v.string()),
+  },
+  handler: async (ctx, { githubInstallationId, githubAccessToken, organizationId }) => {
     const identity = await ctx.auth.require();
     const orgId = activeOrgOf(identity.claims?.org, organizationId, "linking a GitHub App installation");
-    const bound = await ctx
-      .onShard("global:main")
-      .runMutation(internal.installations.bindInstallationOrg, { githubInstallationId, orgShardKey: orgId });
+    const bound = await claimInstallation(ctx, { githubInstallationId, githubAccessToken, orgId, allowMove: false });
     if (bound.repositories.length > 0) {
       await ctx
         .onShard(`org:${orgId}`)
@@ -212,43 +300,6 @@ export const linkToActiveOrg = action({
     return { orgShardKey: bound.orgShardKey, accountLogin: bound.accountLogin, repositoriesSynced: bound.repositories.length };
   },
 });
-
-interface GitHubUserInstallation {
-  installationId: number;
-  login: string;
-  accountType: "Organization" | "User";
-  avatarUrl?: string;
-}
-
-async function fetchUserInstallations(githubAccessToken: string): Promise<GitHubUserInstallation[]> {
-  const res = await fetch(`${GITHUB_API_BASE_URL}/user/installations?per_page=100`, {
-    headers: {
-      accept: "application/vnd.github+json",
-      authorization: `Bearer ${githubAccessToken}`,
-      "x-github-api-version": GITHUB_API_VERSION,
-      "user-agent": GITHUB_USER_AGENT,
-    },
-  });
-  if (!res.ok) return [];
-  const body = (await res.json()) as {
-    installations?: Array<{
-      id?: unknown;
-      account?: { login?: unknown; type?: unknown; avatar_url?: unknown };
-    }>;
-  };
-  const out: GitHubUserInstallation[] = [];
-  for (const item of Array.isArray(body.installations) ? body.installations : []) {
-    if (typeof item.id === "number" && typeof item.account?.login === "string") {
-      out.push({
-        installationId: item.id,
-        login: item.account.login,
-        accountType: item.account.type === "User" ? "User" : "Organization",
-        ...(typeof item.account.avatar_url === "string" ? { avatarUrl: item.account.avatar_url } : {}),
-      });
-    }
-  }
-  return out;
-}
 
 /**
  * Lists the signed-in user's GitHub organizations and `@prunae` GitHub App installations using their GitHub OAuth
@@ -269,7 +320,7 @@ export const listGitHubOrgs = action({
     };
 
     const [installations, orgsRes] = await Promise.all([
-      fetchUserInstallations(token),
+      fetchUserInstallations(token).catch(() => []),
       fetch(`${GITHUB_API_BASE_URL}/user/orgs?per_page=100`, { headers }).catch(() => null),
     ]);
 
@@ -315,8 +366,8 @@ export const listGitHubOrgs = action({
 /**
  * Fetches all repositories currently accessible to the active organization's GitHub App installation(s) directly
  * from `GET /installation/repositories`, updating both `global:main` routes and `org:<claims.org>` repositories.
- * When `githubInstallationId` + `githubAccessToken` are supplied, verifies the caller has access to that installation
- * via `GET /user/installations` and binds it to the active org shard first.
+ * With `githubInstallationId`, first links that installation to the active org shard, which needs `githubAccessToken`
+ * to prove the caller's access (`claimInstallation`). An owner of the GitHub account can move it from another org.
  */
 export const syncFromGitHub = action({
   args: {
@@ -336,27 +387,7 @@ export const syncFromGitHub = action({
 
     const global = ctx.onShard("global:main");
     if (githubInstallationId !== undefined) {
-      let verified: GitHubUserInstallation | undefined;
-      if (githubAccessToken && githubAccessToken.trim() !== "") {
-        const userInstalls = await fetchUserInstallations(githubAccessToken.trim());
-        verified = userInstalls.find((i) => i.installationId === githubInstallationId);
-      }
-      const existing = await global.runQuery(internal.installations.resolveByInstallationId, { githubInstallationId });
-      if (!existing && verified) {
-        await global.runMutation(internal.installations.upsertInstallation, {
-          githubInstallationId: verified.installationId,
-          accountLogin: verified.login,
-          accountType: verified.accountType,
-          orgShardKey: orgId,
-          suspended: false,
-        });
-      } else {
-        await global.runMutation(internal.installations.bindInstallationOrg, {
-          githubInstallationId,
-          orgShardKey: orgId,
-          verifiedOwner: verified !== undefined,
-        });
-      }
+      await claimInstallation(ctx, { githubInstallationId, githubAccessToken, orgId, allowMove: true });
     }
 
     const linked = await global.runQuery(internal.installations.listForOrg, { orgShardKey: orgId });

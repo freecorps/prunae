@@ -633,6 +633,8 @@ export function PrunaeEmberProvider({
       let preferredOrgId: string | null = null;
       const autoPlaceholderSlug = session.user ? defaultOrgSlug(session.user) : "";
       let claimedPlaceholder = false;
+      let failure: string | null = null;
+      let linkedAny = false;
 
       for (const ghOrg of ghOrgs) {
         const slug = ghOrg.login.toLowerCase();
@@ -681,24 +683,30 @@ export function PrunaeEmberProvider({
         if (match && ghOrg.installationId !== undefined) {
           const organizationId = match.id;
           const githubInstallationId = ghOrg.installationId;
-          preferredOrgId ??= organizationId;
           try {
             const res = await mine(
               runInOrg(
                 organizationId,
                 () =>
-                  client.action(SYNC_FROM_GITHUB_REF, {
-                    githubInstallationId,
-                    githubAccessToken: ghToken,
-                    organizationId,
-                  }),
+                  client
+                    .action(SYNC_FROM_GITHUB_REF, {
+                      githubInstallationId,
+                      githubAccessToken: ghToken,
+                      organizationId,
+                    })
+                    .catch((error: unknown) => {
+                      failure ??= error instanceof Error ? error.message : "Could not link a GitHub App installation.";
+                      throw error;
+                    }),
                 false, // It visits every organization, whichever is on the screen.
               ),
             );
             syncedRepos += res.repositoriesSynced;
+            linkedAny = true;
+            preferredOrgId ??= organizationId;
           } catch (error) {
             if (error instanceof SessionEndedError) throw error;
-            // Installation may not yet be synced; continue with remaining orgs.
+            // One installation the user may not link must not stop the others.
           }
         }
       }
@@ -737,6 +745,7 @@ export function PrunaeEmberProvider({
           : prev,
       );
       if (now !== target) throw new Error("Synced, but could not switch back to your organization. Pick it again.");
+      if (failure !== null && !linkedAny) return { ok: false, syncedOrgs, syncedRepos, error: failure };
       return { ok: true, syncedOrgs, syncedRepos };
     } catch (error) {
       // The loop above may have left the server on another organization.
@@ -769,6 +778,8 @@ export function PrunaeEmberProvider({
       setActiveOrg,
       runInOrg,
       syncGitHubOrgs,
+      // (By user, not by era: a view may ask as it mounts, just before this provider's effect starts the era.)
+      githubAccessToken: () => api.githubAccessToken(() => authUserRef.current === liveUserId),
       previewAvailable: allowPreview ?? (import.meta.env.DEV || backend === "offline"),
       signIn: {
         email: async (input) => completeLiveSignIn(await api.signInEmail(input)),
@@ -809,6 +820,7 @@ export function PrunaeEmberProvider({
       completeLiveSignIn,
       api,
       client,
+      liveUserId,
     ],
   );
 

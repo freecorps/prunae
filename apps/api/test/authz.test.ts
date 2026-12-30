@@ -305,7 +305,8 @@ describe("a GitHub installation is bound to the organization the page meant", ()
       expect(await owner(), fn).toBe("alpha");
     }
     const same = await rpc("action", "installations:linkToActiveOrg", { githubInstallationId, organizationId: "alpha" }, ALPHA_MEMBER, "global:main");
-    expect(same.body, JSON.stringify(same.body)).toMatchObject({ ok: true, value: { orgShardKey: "alpha" } });
+    // The organization is the right one: what is missing is the proof of access (installation-link.test.ts).
+    expect(same.body.error).toMatchObject({ code: "Forbidden", message: expect.stringContaining("needs a GitHub sign-in") });
   });
 });
 

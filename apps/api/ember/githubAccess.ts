@@ -11,7 +11,7 @@ import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
 import { guardOutbound } from "../src/github/outbound.ts";
 import { getReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
-import { redactText } from "../src/review/trace.ts";
+import { orgKeyOfShard, redactText } from "../src/review/trace.ts";
 
 /** The R2 bucket type, named through `SnapshotCache` so codegen does not need the Workers types. */
 export type Bucket = ConstructorParameters<typeof SnapshotCache>[0]["bucket"];
@@ -27,10 +27,15 @@ export function bucketOf(ctx: ActionCtx): Bucket | null {
   return bucket && typeof bucket.put === "function" && typeof bucket.get === "function" ? bucket : null;
 }
 
+/**
+ * The installation that reads a repository, or `null`. On an org shard only while the repository is routed to that org:
+ * its rows outlive a link that moved to another organization, its access must not.
+ */
 export async function installationIdOf(ctx: ActionCtx, fullName: string): Promise<number | null> {
   try {
     const route = await ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepoRoute, { fullName });
-    return route?.githubInstallationId ?? null;
+    if (!route || (ctx.shard.startsWith("org:") && route.orgShardKey !== orgKeyOfShard(ctx.shard))) return null;
+    return route.githubInstallationId;
   } catch {
     return null;
   }
