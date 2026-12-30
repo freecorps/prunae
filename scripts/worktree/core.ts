@@ -2,6 +2,8 @@
  * Pure pieces of the worktree tooling (no I/O), kept apart so they are unit tested. The CLI is `scripts/worktree.ts`.
  */
 
+import nodePath, { type PlatformPath } from "node:path";
+
 export interface Ports {
   /** Vite dev server (`apps/web`). */
   web: number;
@@ -147,13 +149,25 @@ export function parseWorktreeList(text: string): GitWorktree[] {
   return out;
 }
 
+/** One spelling per location, to compare paths: Git writes `C:/x` and Node `C:\x`, and Windows ignores case. */
+export function pathKey(path: string, platform: PlatformPath = nodePath): string {
+  const full = platform.resolve(path);
+  return platform.sep === "\\" ? full.toLowerCase() : full;
+}
+
+/** Whether `path` is `root` or below it. Both are real paths. */
+export function isInside(root: string, path: string, platform: PlatformPath = nodePath): boolean {
+  const rel = platform.relative(root, path);
+  return rel !== ".." && !rel.startsWith(`..${platform.sep}`) && !platform.isAbsolute(rel);
+}
+
 /** A worktree by full path, directory name or branch. Ambiguous names are refused, never guessed. */
 export function findWorktree(
   list: readonly GitWorktree[],
   query: string,
-  resolvePath: (p: string) => string,
+  key: (p: string) => string,
 ): GitWorktree | null {
-  const byPath = list.find((w) => w.path === resolvePath(query));
+  const byPath = list.find((w) => key(w.path) === key(query));
   if (byPath) return byPath;
   const matches = list.filter((w) => w.branch === query || basename(w.path) === query);
   if (matches.length > 1) {

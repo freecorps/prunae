@@ -16,16 +16,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 import {
   findWorktree,
+  isInside,
   MAIN_SLOT,
   parseArgs,
   parseIncludeList,
   parseRegistry,
   parseWorktreeList,
+  pathKey,
   pickSlot,
   portsForSlot,
   worktreeDirName,
@@ -263,8 +265,7 @@ function copyIncludes(ctx: Context): string[] {
     if (!existsSync(source) || existsSync(target) || lstatSync(target, { throwIfNoEntry: false })) continue;
     if (!lstatSync(source).isFile()) continue;
     mkdirSync(dirname(target), { recursive: true });
-    const rel = relative(ctx.root, realpathSync(dirname(target)));
-    if (rel.startsWith("..") || isAbsolute(rel)) {
+    if (!isInside(ctx.root, realpathSync(dirname(target)))) {
       console.warn(`Skipping ${entry}: it resolves outside the worktree.`);
       continue;
     }
@@ -472,7 +473,7 @@ async function remove(query: string | undefined, opts: { force: boolean; deleteB
   if (!query) fail("Usage: bun run worktree:remove <name|branch|path> [--force] [--delete-branch]");
   const ctx = context();
   const all = parseWorktreeList(git(["worktree", "list", "--porcelain"], ctx.root));
-  const target = findWorktree(all, query as string, (p) => resolve(p)) ?? fail(`No worktree matches "${query}".`);
+  const target = findWorktree(all, query as string, pathKey) ?? fail(`No worktree matches "${query}".`);
   const real = existsSync(target.path) ? realpathSync(target.path) : target.path;
   if (real === ctx.mainRoot) fail("Refusing to remove the main checkout.");
   if (real === ctx.root) fail("Run this from another checkout: the current directory is the worktree being removed.");
@@ -560,7 +561,7 @@ async function doctor(): Promise<void> {
   );
   const state = join(ctx.root, "apps/api/.ember");
   check(
-    !existsSync(state) || realpathSync(state).startsWith(`${ctx.root}/`),
+    !existsSync(state) || isInside(ctx.root, realpathSync(state)),
     "Ember dev state is local to this checkout (apps/api/.ember)",
     "apps/api/.ember is a link to another checkout: delete it so this worktree gets its own state",
   );
