@@ -18,6 +18,8 @@ export interface DigestData {
   orgName: string;
   periodStart: number;
   periodEnd: number;
+  /** The period had more activity than one digest reads: everything but `spend` covers the most recent part of it. */
+  truncated?: true;
   reviews: {
     total: number;
     completed: number;
@@ -42,10 +44,14 @@ export interface DigestData {
     outputTokens: number;
     reasoningTokens: number;
     estimatedUsd: number;
-    /** OpenDesign Cloud plan credits (endpoints with the `opendesign` provider). */
+    /** OpenDesign Cloud plan credits (existing endpoints with the `opendesign` provider). */
     openDesignCredits: number;
     openDesignUsd: number;
     topStages: { stage: string; estimatedUsd: number; calls: number }[];
+    /** How many of the latest calls `topStages` adds up, when that is not all of them. */
+    topStagesCalls?: number;
+    /** Older calls are missing: the usage rollup is still being built. */
+    partial?: true;
   };
   peerRecall: { evaluations: number; issues: number; recalled: number; prunaeOnly: number };
   checks: { runs: number; pass: number; warn: number; block: number; advisories: number };
@@ -89,6 +95,8 @@ function escapeHtml(text: string): string {
 }
 
 const SEVERITY_ORDER: readonly DigestSeverity[] = ["critical", "high", "medium", "low", "info"];
+
+const TRUNCATED_NOTE = "This period had more activity than one digest reads. Everything but the spend covers its most recent part.";
 
 export function digestTitle(data: DigestData): string {
   return `Prunae weekly digest — ${data.orgName} (${date(data.periodStart)} → ${date(data.periodEnd)})`;
@@ -135,9 +143,9 @@ function sections(data: DigestData): Section[] {
       title: "Spend",
       rows: [
         ["LLM calls", `${data.spend.calls} · ${compact(data.spend.inputTokens)} in / ${compact(data.spend.outputTokens)} out (${compact(data.spend.reasoningTokens)} reasoning)`],
-        ["Estimated cost", usd(data.spend.estimatedUsd)],
+        ["Estimated cost", `${usd(data.spend.estimatedUsd)}${data.spend.partial ? " (still totalling: older calls are missing)" : ""}`],
         ["OpenDesign Cloud", `${data.spend.openDesignCredits.toFixed(2)} plan credits (${usd(data.spend.openDesignUsd)})`],
-        ["Top stages", data.spend.topStages.length > 0 ? data.spend.topStages.map((s) => `${s.stage} ${usd(s.estimatedUsd)}`).join(" · ") : "—"],
+        [data.spend.topStagesCalls !== undefined ? `Top stages (latest ${data.spend.topStagesCalls} calls)` : "Top stages", data.spend.topStages.length > 0 ? data.spend.topStages.map((s) => `${s.stage} ${usd(s.estimatedUsd)}`).join(" · ") : "—"],
       ],
     },
     {
@@ -153,6 +161,7 @@ function sections(data: DigestData): Section[] {
 /** The digest as GitHub-flavoured Markdown. */
 export function renderDigestMarkdown(data: DigestData): string {
   const lines = [`# ${mdText(digestTitle(data))}`, ""];
+  if (data.truncated) lines.push(`_${TRUNCATED_NOTE}_`, "");
   for (const section of sections(data)) {
     lines.push(`## ${section.title}`, "", "| | |", "|---|---|");
     for (const [label, value] of section.rows) lines.push(`| ${label} | ${mdText(value).replace(/\\\(/g, "(").replace(/\\\)/g, ")")} |`);
@@ -171,6 +180,7 @@ export function renderDigestMarkdown(data: DigestData): string {
 export function renderDigestHtml(data: DigestData): string {
   const title = escapeHtml(digestTitle(data));
   const body: string[] = [];
+  if (data.truncated) body.push(`<p style="font-size:13px;color:#666">${TRUNCATED_NOTE}</p>`);
   for (const section of sections(data)) {
     body.push(`<h2 style="font-size:15px;margin:24px 0 8px;color:#111">${escapeHtml(section.title)}</h2>`);
     body.push('<table role="presentation" style="width:100%;border-collapse:collapse;font-size:13px">');

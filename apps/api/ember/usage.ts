@@ -225,7 +225,7 @@ type WindowTotals = (
   endpointId: Id<"llmEndpoints">, fiveStart: number, sevenStart: number, monthStart?: number,
 ) => [five: UsageTotals, seven: UsageTotals, partial: boolean, monthly: UsageTotals | undefined];
 
-function endpointRows(ctx: QueryCtx, endpointId: Id<"llmEndpoints">, from: number, to: number) {
+function endpointRows(ctx: QueryCtx, endpointId: Id<"llmEndpoints"> | undefined, from: number, to: number) {
   return ctx.db
     .query("usageLedger")
     .withIndex("by_endpoint_time", (q) => q.eq("endpointId", endpointId).gte("createdAt", from).lte("createdAt", to))
@@ -286,31 +286,69 @@ export interface HourSpend {
   estimatedPlanCredits: number;
 }
 
+/** The organization's calls in `[from, to]` among its last `limit`, whatever became of their endpoints: the scan while the rollup is not ready. */
+function latestCalls(ctx: QueryCtx, from: number, to: number, limit: number): { rows: Doc<"usageLedger">[]; partial: boolean } {
+  // A caller may backdate a call but never dates it ahead, so none of the period was inserted before it.
+  const rows = ctx.db.query("usageLedger").withIndex("by_creation_time", (q) => q.gte("_creationTime", from)).order("desc").take(limit);
+  return { rows: rows.filter((row) => row.createdAt >= from && row.createdAt <= to), partial: rows.length === limit };
+}
+
 /**
- * Spend of the given endpoints since `since`, one entry per hour dated at its start. The hour in progress is as of the
- * last finished review (`currentHourSpend`), so a subscriber does not re-run on every call.
+ * The organization's spend since `since`, deleted endpoints included, one entry per hour dated at its start. The hour
+ * in progress is as of the last finished review (`currentHourSpend`), so a subscriber does not re-run on every call.
  */
-export function hourlySpend(ctx: QueryCtx, endpointIds: readonly Id<"llmEndpoints">[], since: number, now: number): { spend: HourSpend[]; partial: boolean } {
+export function hourlySpend(ctx: QueryCtx, since: number, now: number): { spend: HourSpend[]; partial: boolean } {
   if (!ledgerReady(ctx)) {
-    const limit = Math.floor(SPEND_SCAN_ROWS / Math.max(1, endpointIds.length));
-    const scans = endpointIds.map((id) => endpointRows(ctx, id, since, now).take(limit));
-    return { spend: scans.flat(), partial: scans.some((rows) => rows.length === limit) };
+    const { rows, partial } = latestCalls(ctx, since, now, SPEND_SCAN_ROWS);
+    return { spend: rows, partial };
   }
-  const known = new Set(endpointIds);
   const currentHour = hourOf(ctx.now);
   const spend: HourSpend[] = ctx.db
     .aggregate("usageLedger", "by_hour")
     .range((q) => q.gte("hour", since).lt("hour", Math.min(currentHour, now + 1)))
-    .flatMap(({ group: [hour, id], sum }) =>
-      hour !== undefined && id && known.has(id)
-        ? [{ createdAt: hour, estimatedUsd: sum.estimatedUsd, estimatedPlanCredits: sum.estimatedPlanCredits }]
-        : [],
+    .flatMap(({ group: [hour], sum }) =>
+      hour !== undefined ? [{ createdAt: hour, estimatedUsd: sum.estimatedUsd, estimatedPlanCredits: sum.estimatedPlanCredits }] : [],
     );
   const current = ctx.db.query("currentHourSpend").first();
   if (current?.hour === currentHour && currentHour <= now) {
-    for (const { endpointId, ...cost } of current.endpoints) if (known.has(endpointId)) spend.push({ createdAt: currentHour, ...cost });
+    for (const { endpointId: _, ...cost } of current.endpoints) spend.push({ createdAt: currentHour, ...cost });
   }
   return { spend, partial: false };
+}
+
+export interface PeriodUsage {
+  /** Deleted endpoints included. */
+  byEndpoint: Map<Id<"llmEndpoints"> | undefined, UsageTotals>;
+  /** The period's calls, or the latest of them when it has more than the query may read. */
+  calls: Doc<"usageLedger">[];
+  /** Older calls are missing from both: the rollup is still being built and the raw scan hit its bound. */
+  partial: boolean;
+}
+
+/**
+ * Usage of `[from, to]` reading at most `limit` ledger rows. With more calls than that the totals come from the hourly
+ * rollup, where an hour counts when it starts inside the period.
+ */
+export function periodUsage(ctx: QueryCtx, from: number, to: number, limit: number): PeriodUsage {
+  const byEndpoint: PeriodUsage["byEndpoint"] = new Map();
+  const add = (id: Id<"llmEndpoints"> | undefined, row: Omit<UsageTotals, "calls">, calls?: number) =>
+    byEndpoint.set(id, addToTotals(byEndpoint.get(id) ?? emptyTotals(), row, calls));
+  if (!ledgerReady(ctx)) {
+    const { rows, partial } = latestCalls(ctx, from, to, limit);
+    for (const row of rows) add(row.endpointId, row);
+    return { byEndpoint, calls: rows, partial };
+  }
+  const hours = ctx.db.aggregate("usageLedger", "by_hour").range((q) => q.gte("hour", hourOf(from)).lte("hour", to));
+  const counts = new Map<Id<"llmEndpoints"> | undefined, number>();
+  for (const { group: [, id], count } of hours) counts.set(id, (counts.get(id) ?? 0) + count);
+  const total = [...counts.values()].reduce((n, count) => n + count, 0);
+  const all = total <= limit;
+  const calls = [...counts].flatMap(([id, count]) =>
+    endpointRows(ctx, id, from, to).take(all ? count : Math.max(1, Math.floor((limit * count) / total))),
+  );
+  if (all) for (const row of calls) add(row.endpointId, row);
+  else for (const { group: [hour, id], count, sum } of hours) if (hour !== undefined && hour >= from) add(id, sum, count);
+  return { byEndpoint, calls, partial: false };
 }
 
 /**

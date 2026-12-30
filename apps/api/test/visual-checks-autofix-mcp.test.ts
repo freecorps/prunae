@@ -364,7 +364,7 @@ async function seedFinding(
   org: Org,
   reviewId: string,
   prNumber: number,
-  f: { path: string; line: number; severity: string; title: string; suggestion?: string; githubCommentId?: number; category?: string },
+  f: { path: string; line: number; severity: string; title: string; suggestion?: string; githubCommentId?: number; category?: string; status?: string; feedback?: string; publication?: string },
 ) {
   return insert(org.shard, "findings", {
     reviewId,
@@ -377,8 +377,10 @@ async function seedFinding(
     confidence: 0.9,
     title: f.title,
     body: `${f.title}.`,
-    status: "posted",
+    status: f.status ?? "posted",
     createdAt: Date.now() - 30_000,
+    ...(f.feedback !== undefined ? { feedback: f.feedback } : {}),
+    ...(f.publication !== undefined ? { publication: f.publication } : {}),
     ...(f.suggestion !== undefined ? { suggestion: f.suggestion } : {}),
     ...(f.githubCommentId !== undefined ? { githubCommentId: f.githubCommentId } : {}),
   });
@@ -1035,6 +1037,21 @@ describe("#28 outbound webhooks, weekly digest and MCP", () => {
     expect(published.deliveries).toBe(1);
     const post = await waitFor(async () => received.find((r) => r.url === "https://hooks.example.com/weekly"), (r) => r !== undefined);
     expect(JSON.parse(post!.body)).toMatchObject({ data: { orgName: "Digestco" }, markdown: expect.stringContaining("Digestco") });
+  });
+
+  it("counts developers' votes in the digest, not the drafts Prunae refuted itself", async () => {
+    const { org, reviewId } = await setupHookOrg("Votesco", 4);
+    const finding = (line: number, extra: Record<string, string>) =>
+      seedFinding(org, reviewId, 61, { path: "src/a.ts", line, severity: "critical", title: `finding ${line}`, ...extra });
+    for (let line = 1; line <= 8; line++) await finding(line, { status: "dismissed" });
+    await finding(20, { status: "dismissed", feedback: "dismiss", publication: "inline" });
+    await finding(21, { status: "resolved", feedback: "helpful" });
+    const { data } = await ok("query", "digests:generate", { days: 7 }, org.shard);
+    // 3 posted by the setup, and the two above that reached the pull request.
+    expect(data.findings).toMatchObject({ posted: 5, helpful: 1, dismissed: 1, bySeverity: { critical: 3, high: 1, low: 1 } });
+    expect(data.findings.top.map((f: any) => f.title)).not.toContain("finding 20");
+    const pulse = await ok("query", "overview:pulse", {}, org.shard);
+    expect([pulse.current.posted, pulse.current.accepted, pulse.current.rejected]).toEqual([5, 1, 1]);
   });
 
   it("serves MCP over POST /mcp: initialize, tools/list, tools/call — and 401 without a token", async () => {

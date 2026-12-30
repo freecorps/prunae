@@ -406,6 +406,11 @@ subscription never scans it. `ember/rollups.ts` holds the read models:
   window cuts, so both windows are exact to the millisecond. One query reads at most 8,000 such rows; an hour with more
   calls than that counts whole. `overview:repositoryCosts` does the same with whole days and the reviews of cut days.
   `overview:pulse` has hour granularity: an hour's spend counts on the day its start falls in.
+- **Deleted endpoints.** The pulse and the digest total the organization's whole ledger, so past spend stays after its
+  endpoint is deleted. The digest's OpenDesign line needs the endpoint's provider and covers existing endpoints only.
+- **Digest.** `digests:generate` covers up to 31 days. It reads up to 3,000 calls; with more, its totals come from the
+  hourly rollup and `topStages` covers the latest `topStagesCalls` calls. Reviews, findings and runs have bounds too,
+  and reaching one sets `truncated`, which the rendered digest states.
 - **Re-runs.** Ember re-runs a query when a row or group it read changes, and has no throttle for that. A recorded call
   therefore touches only its ledger row, its hour and `reviewUsage`. `reviews:get` adds `reviewUsage` to the row, so
   the open review shows its running cost. A trigger (`ember/triggers.ts`) folds it onto the `reviews` row in the

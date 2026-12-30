@@ -34,7 +34,7 @@ function reviewsStarted(ctx: QueryCtx, from: number, to: number) {
 
 /**
  * `overview:pulse`: the active organization's last `days` (default 14) as rolling daily buckets — reviews started,
- * median duration of completed reviews, published findings, explicit votes and verified fixes, and LLM spend from the usage ledger — plus the current and previous 7-day windows for deltas.
+ * median duration of completed reviews, published findings, explicit votes and verified fixes, and LLM spend from the usage ledger (deleted endpoints included) — plus the current and previous 7-day windows for deltas.
  * Findings count on the day of their review's start.
  *
  * Spend has hour granularity: an hour counts on the day its start falls in, so a call can land one slice early, and
@@ -68,8 +68,7 @@ export const pulse = query({
       review.pulseCounts = countFindings(findings);
     }
 
-    const endpoints = ctx.db.query("llmEndpoints").collect();
-    const { spend, partial } = hourlySpend(ctx, endpoints.map((endpoint) => endpoint._id), since, at);
+    const { spend, partial } = hourlySpend(ctx, since, at);
     return { ...buildPulse({ now: at, days: span, reviews, findings: [], spend }), ...(feedbackPartial ? { feedbackPartial: true as const } : {}), ...(partial ? { spendPartial: true as const } : {}) };
   },
 });
