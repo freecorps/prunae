@@ -373,5 +373,5 @@ ordinary commits. This hook therefore lets a commit through when its review is i
 possible secret; read what it prints.
 
 Exit codes: `0` clean or no changes, `1` a finding at or above `--fail-on` (default `medium`), `2` an error, a canceled
-review, or an incomplete one, whatever it found. `--json` prints one object with `status`, `exitCode` and `result` or
+review, an incomplete one, whatever it found, or output that nobody reads (a closed pipe). `--json` prints one object with `status`, `exitCode` and `result` or
 `error`. Ctrl+C cancels the review on the server. The command collects no telemetry.

@@ -42,7 +42,9 @@ export class LocalReviewApi {
     this.#token = token;
   }
 
-  async #request(method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  async #request(method: string, path: string, options: { body?: unknown; signal?: AbortSignal } = {}): Promise<{ status: number; body: any }> {
+    const { body, signal } = options;
+    const timeout = AbortSignal.timeout(REQUEST_MS);
     let response: Response;
     let text: string;
     try {
@@ -50,7 +52,7 @@ export class LocalReviewApi {
         method,
         // A redirect would take the diff and the token somewhere else.
         redirect: "error",
-        signal: AbortSignal.timeout(REQUEST_MS),
+        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
         headers: { authorization: `Token ${this.#token}`, accept: "application/json", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
@@ -73,7 +75,7 @@ export class LocalReviewApi {
   }
 
   async submit(baseSha: string, diff: string): Promise<string> {
-    const { body } = await this.#request("POST", "", { baseSha, diff });
+    const { body } = await this.#request("POST", "", { body: { baseSha, diff } });
     if (typeof body.id !== "string") throw new CliError("server_unavailable", "Prunae did not answer correctly. Try again later.");
     return body.id;
   }
@@ -89,7 +91,7 @@ export class LocalReviewApi {
     while (Date.now() < until) {
       options.signal.throwIfAborted();
       try {
-        const state = (await this.#request("GET", `/${encodeURIComponent(id)}`)).body as ReviewState;
+        const state = (await this.#request("GET", `/${encodeURIComponent(id)}`, { signal: options.signal })).body as ReviewState;
         // Not an answer of the API, whoever sent it: ask again.
         if (!LOCAL_REVIEW_STATUSES.includes(state.status)) throw new CliError("server_unavailable", "Prunae did not answer correctly. Try again later.");
         misses = 0;
