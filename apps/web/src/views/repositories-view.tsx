@@ -94,8 +94,8 @@ function RepositoryList({
   displayedPeriod = period,
   onPeriodChange,
 }: ListProps & { costs: Costs | null; displayedPeriod?: Period }) {
-  const { client, syncGitHubOrgs, activeOrg, runInOrg } = useSession();
   const { repositories, reviews, updateReviewSettings, loading, error, mode, orgProfile } = useReviewsData();
+  const { client, syncGitHubOrgs, activeOrg, runInOrg } = useSession();
   const [syncing, setSyncing] = useState(false);
   const [profileRepoId, setProfileRepoId] = useState<string | null>(null);
   const profileRepo = repositories.find((r) => r.id === profileRepoId) ?? null;
