@@ -552,8 +552,10 @@ function matchBrace(m: string, open: number): number {
   return m.length - 1;
 }
 
-/** `{` after one of these opens a type literal (`): { a: T } {`), not a body. */
-const TYPE_LITERAL_PREV = new Set([":", "|", "&", ",", "<", "?"]);
+/** `{` after one of these opens a type literal (`): { a: T } {`, `<T = { a: T }>`), not a body. */
+const TYPE_LITERAL_PREV = new Set([":", "|", "&", ",", "<", "?", "="]);
+/** The same after a type operator: `<T extends { a: T }>`, `x is { a: T }`. */
+const TYPE_OPERATOR_PREV = /\b(?:extends|is|keyof|readonly)\s*$/;
 
 /** Finds a declaration's body (`{ … }`) or its bodiless end (`;`). */
 function scanBlock(ctx: Ctx, from: number): { end: number; bodyOpen: number | null } {
@@ -563,6 +565,13 @@ function scanBlock(ctx: Ctx, from: number): { end: number; bodyOpen: number | nu
   let last = "";
   for (let j = from; j < limit; j += 1) {
     const ch = m[j] as string;
+    if (isSpace(ch) && !isSpace(ctx.src[j])) {
+      // Masked: a comment is nothing, but a literal type (`): "a" | "b" {`) ends the type before a body.
+      const start = j;
+      while (j + 1 < limit && isSpace(m[j + 1])) j += 1;
+      if (/["'`]/.test(ctx.src.slice(start, j + 1).replace(/\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/g, ""))) last = '"';
+      continue;
+    }
     if (ch === "(" || ch === "[") paren += 1;
     else if (ch === ")" || ch === "]") {
       if (paren === 0) return { end: trimBack(m, j - 1, from), bodyOpen: null };
@@ -572,7 +581,7 @@ function scanBlock(ctx: Ctx, from: number): { end: number; bodyOpen: number | nu
       if (ch === "}") return { end: trimBack(m, j - 1, from), bodyOpen: null };
       if (ch === "{") {
         const close = matchBrace(m, j);
-        if (TYPE_LITERAL_PREV.has(last)) {
+        if (TYPE_LITERAL_PREV.has(last) || TYPE_OPERATOR_PREV.test(m.slice(Math.max(from, j - 40), j))) {
           j = close;
           last = "}";
           continue;
