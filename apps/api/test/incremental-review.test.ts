@@ -1,3 +1,4 @@
+import { buildDiffLineIndex, isCommentable, parseUnifiedDiff } from "@freecorps/prunae-core";
 import { manifest } from "./manifest.ts";
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
@@ -221,6 +222,8 @@ interface FakeRepo {
   renameTree?: "identical" | "edited" | "truncated" | "unavailable";
   /** The PR's current head. */
   head: string;
+  /** What the next reads of the PR answer as its head instead; `null` is an outage. */
+  headReads?: (string | null)[];
   /** Full PR diff per head. */
   prDiffs: Record<string, string>;
   /** `base...head` → comparison status and unified diff. */
@@ -257,6 +260,8 @@ function fakeGitHub(repo: FakeRepo) {
     if (repo.refuseDiff && path === `/pulls/${PR}` && accept.includes("diff")) return json({ message: "Diff too large" }, 406);
     if (path === `/pulls/${PR}`) {
       if (accept.includes("diff")) return new Response(repo.prDiffs[repo.head] ?? "", { status: 200 });
+      const headRead = repo.headReads?.shift();
+      if (headRead === null) return json({ message: "Not Found" }, 404);
       return json({
         id: 1,
         node_id: "PR_1",
@@ -270,7 +275,7 @@ function fakeGitHub(repo: FakeRepo) {
         html_url: `https://github.com/acme/app/pull/${PR}`,
         user: { login: "octo", type: "User" },
         base: { ref: "main", sha: BASE_SHA, repo: { full_name: "acme/app" } },
-        head: { ref: "feat/tax", sha: repo.head, repo: { full_name: "acme/app" } },
+        head: { ref: "feat/tax", sha: headRead ?? repo.head, repo: { full_name: "acme/app" } },
         labels: [],
         additions: 3,
         deletions: 2,
@@ -314,6 +319,11 @@ function fakeGitHub(repo: FakeRepo) {
       });
     }
     if (path === `/pulls/${PR}/reviews` && method === "POST") {
+      // As GitHub: one comment outside the pull request's own diff rejects the whole review.
+      const index = buildDiffLineIndex(parseUnifiedDiff(repo.prDiffs[body.commit_id] ?? ""));
+      if ((body.comments ?? []).some((c: any) => !isCommentable(index, c.path, c.line, c.side))) {
+        return json({ message: "Unprocessable Entity", errors: ["Line could not be resolved"] }, 422);
+      }
       const id = nextReviewId++;
       submitted.set(id, { commitId: body.commit_id, body: body.body, event: body.event, comments: body.comments ?? [] });
       return json({
@@ -388,6 +398,9 @@ function confirmed(user: string): Response {
   return toolCall("submit_verdict", { verdict: "confirmed", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: lines, reason: "the quoted line shows it" });
 }
 
+/** The verifier's answer to a draft. A test may replace it. */
+let verdictOf: (user: string) => Response = confirmed;
+
 type Kind = "degraded" | "part" | "system" | "security" | "critique";
 
 interface LlmCall {
@@ -421,7 +434,7 @@ function fakeLlm(onPart: (call: LlmCall) => Response | Promise<Response>, rechec
         ? toolCall("submit_fix_verdict", { verdict: "fixed", deciding_lines: [`src/billing/invoice.ts:${recheckLine}`], reason: "The response includes currency." })
         : toolCall("submit_fix_verdict", { verdict: "undetermined", deciding_lines: [], reason: "Cannot tell." });
     }
-    if (kind === "critique") return confirmed(user);
+    if (kind === "critique") return verdictOf(user);
     if (kind !== "part") return submit([]);
     return onPart(call);
   };
@@ -502,6 +515,7 @@ const RATE_BUMP = {
 
 afterEach(() => {
   setReviewRuntime(null);
+  verdictOf = confirmed;
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -627,7 +641,8 @@ describe("incremental follow-up reviews", () => {
     expect(second).toMatchObject({ status: "enqueued", superseded: 1 });
     expect(second.priorReviewId).toBeUndefined(); // nothing completed yet: a full review
 
-    const canceled = await ok("query", "reviews:get", { reviewId: first.reviewId }, shard);
+    // Canceled as soon as the new round sees that its push is the PR's current head.
+    const canceled = await waitForReview(shard, first.reviewId);
     expect(canceled.review).toMatchObject({ status: "canceled", supersededBy: second.reviewId });
     expect(canceled.review.error).toContain("superseded");
     expect(await run("reviews:workflowState", { reviewId: first.reviewId }, shard)).toBe("canceled");
@@ -683,9 +698,9 @@ describe("incremental follow-up reviews", () => {
       verdict: "request_changes",
       findingsPosted: 1,
     });
-    // Only the delta was fetched and reviewed: compare H1...H2, no second full PR diff.
+    // Only the delta was reviewed. The full PR diff is read again for the merge gate and the comment positions.
     expect(github.compareCalls(`${H1}...${H2}`).map((c) => (c.accept.includes("diff") ? "diff" : "json"))).toEqual(["json", "diff"]);
-    expect(github.prDiffFetches()).toHaveLength(1);
+    expect(github.prDiffFetches()).toHaveLength(2);
     expect(r2.parts.flatMap((p: any) => p.files).sort()).toEqual(["src/billing/invoice.ts", "src/billing/tax.ts"]);
     const round2Parts = llm.parts().slice(partsBefore);
     expect(round2Parts).toHaveLength(1);
@@ -1076,6 +1091,266 @@ describe("incremental follow-up reviews", () => {
     const trace = await r2Json(r1.review.r2TraceKey);
     expect(trace.diagnostics.secretsDetected).toBe(1);
     expect(JSON.stringify(trace)).not.toContain(LEAKED);
+  });
+});
+
+/** `@prunae review-rest` at a head. */
+const reviewRest = (shard: string, headSha: string, baseSha = BASE_SHA) => run("reviews:enqueueFromWebhook", {
+  githubRepoId: GITHUB_REPO_ID, fullName: "acme/app", defaultBranch: "main", prNumber: PR,
+  prTitle: "Invoices with tax", prAuthor: "octo", baseSha, headSha, trigger: "mention", rest: true,
+}, shard);
+const round = async (shard: string, headSha: string, trigger: "opened" | "synchronize" = "synchronize", baseSha = BASE_SHA) =>
+  waitForReview(shard, (await push(shard, headSha, trigger, baseSha)).reviewId);
+const reviewOf = (shard: string, reviewId: string) => ok("query", "reviews:get", { reviewId }, shard);
+type FakeGitHub = ReturnType<typeof fakeGitHub>;
+/** Final conclusions and titles of the `prunae/review` checks, in order. */
+const checkUpdates = (github: FakeGitHub) => github.calls.filter((c) => c.path.includes("/check-runs/") && c.method === "PATCH")
+  .map((c) => ({ conclusion: c.body.conclusion, title: c.body.output.title }));
+/** `prunae/checks` conclusion per head. */
+const gateRuns = (github: FakeGitHub) => github.calls.filter((c) => c.path.endsWith("/check-runs") && c.body?.name === "prunae/checks")
+  .map((c) => [c.body.head_sha, c.body.conclusion]);
+
+const DELTA_LOCK = "diff --git a/bun.lock b/bun.lock\n--- a/bun.lock\n+++ b/bun.lock\n@@ -1 +1 @@\n-a\n+b\n";
+const CURRENCY = {
+  ...ROUNDING, line: 6, title: "Currency is hard-coded", body: "All tenants are billed in euros.",
+  evidence: 'return { id, total, currency: "EUR" };', quote: '  return { id, total, currency: "EUR" };',
+};
+
+describe("state across rounds", () => {
+  it.each(["source", "dependency", "excluded"])("gates the whole pull request after a push of %s changes only", async (kind) => {
+    const shard = "org:gate-" + kind;
+    const pkg = (added: string, context = "") => `diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n@@ -1,4 +1,5 @@\n {\n   "dependencies": {\n${context}+    "${added}": "1.0.0",\n     "zod": "3.0.0"\n   }\n`;
+    const delta = kind === "source" ? DELTA_TAX : kind === "excluded" ? DELTA_LOCK : pkg("goodlib", '     "badlib": "1.0.0",\n');
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF + pkg("badlib"), [H2]: INVOICE_DIFF + pkg("badlib") + (kind === "dependency" ? "" : delta) },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: delta } } };
+    HEAD_FILES[".prunae.yaml"] = "checks:\n  - name: No unrounded totals\n    instructions: Round every total.\n    paths: [src/billing/invoice.ts]\n    blocking: true\n";
+    try {
+      const { github, llm } = await setup(shard, repo, () => submit([]));
+      setReviewRuntime({
+        ...getReviewRuntime(),
+        llmFetch: async (url, init) => String(init.body).includes("pre-merge check evaluator")
+          ? toolCall("submit_check_results", { results: [{ name: "No unrounded totals", passed: false, reason: "invoice.ts:5" }] }) : llm.fetch(url, init),
+        osvFetch: async (url, init) => url.includes("/vulns/") ? json({ id: "GHSA-bad", summary: "bad", database_specific: { severity: "CRITICAL" } })
+          : json({ results: JSON.parse(String(init.body)).queries.map((q: any) => q.package.name === "badlib" ? { vulns: [{ id: "GHSA-bad" }] } : {}) }),
+      });
+      // A base of its own: file snapshots are kept per commit.
+      const base = "9".repeat(40);
+      await round(shard, H1, "opened", base);
+      repo.head = H2;
+      const second = await round(shard, H2, "synchronize", base);
+      expect(gateRuns(github)).toEqual([[H1, "failure"], [H2, "failure"]]);
+      const [gate] = await ok("query", "checks:listByReview", { reviewId: second.review._id }, shard);
+      expect(gate.reasons.join()).toMatch(/GHSA-bad.*No unrounded totals/);
+    } finally {
+      delete HEAD_FILES[".prunae.yaml"];
+    }
+  });
+
+  it("evaluates no merge gate, and approves nothing, when the full PR diff cannot be read", async () => {
+    const shard = "org:gate-no-diff";
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 }, compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE } } };
+    const { github } = await setup(shard, repo, () => submit([]));
+    await round(shard, H1, "opened");
+    repo.head = H2;
+    const runtime = getReviewRuntime();
+    setReviewRuntime({ ...runtime, github: async (request) => Object.assign(await runtime.github!(request), {
+      getPullRequestDiff: async () => { throw new Error("GitHub is down"); }, approvalState: async () => "ready" }) });
+    const second = await round(shard, H2);
+    expect(second.review).toMatchObject({ status: "completed", verdict: "approve", diffMode: "incremental" });
+    const [gate] = await ok("query", "checks:listByReview", { reviewId: second.review._id }, shard);
+    expect(gate).toMatchObject({ status: "failed", error: "the pull request's full diff is unavailable" });
+    expect(github.reviewsFor(H2)[0]!.event).toBe("COMMENT");
+  });
+
+  it("keeps a blocking finding on the check after a push of excluded files, and stays incremental", async () => {
+    const shard = "org:excluded-push";
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: INVOICE_DIFF + DELTA_LOCK, [H3]: FULL_INVOICE_H2 + DELTA_LOCK },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_LOCK }, [`${H2}...${H3}`]: { status: "ahead", diff: DELTA_INVOICE } } };
+    const { github } = await setup(shard, repo, () => submit(repo.head === H1 ? [ROUNDING] : []));
+    await round(shard, H1, "opened");
+    repo.head = H2;
+    const second = await round(shard, H2);
+    expect(second.review.verdict).toBe("request_changes");
+    expect(checkUpdates(github).at(-1)).toEqual({ conclusion: "failure", title: "Changes requested · 1 still open from earlier rounds" });
+    repo.head = H3;
+    const third = await round(shard, H3);
+    expect(third.review).toMatchObject({ diffMode: "incremental", priorReviewId: second.review._id });
+  });
+
+  it("builds on the round before one that had no eligible file", async () => {
+    const shard = "org:empty-round";
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: INVOICE_DIFF + DELTA_LOCK, [H3]: FULL_INVOICE_H2 + DELTA_LOCK },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_LOCK }, [`${H1}...${H3}`]: { status: "ahead", diff: DELTA_LOCK + DELTA_INVOICE } } };
+    const { github } = await setup(shard, repo, () => submit([]));
+    const first = await round(shard, H1, "opened");
+    repo.head = H2;
+    await round(shard, H2);
+    await waitFor(async () => checkUpdates(github), (list) => list.length === 2);
+    expect(checkUpdates(github)[1]).toEqual({ conclusion: "neutral", title: "No eligible files" });
+    repo.head = H3;
+    const third = await round(shard, H3);
+    expect(third.review).toMatchObject({ diffMode: "incremental", priorReviewId: first.review._id });
+  });
+
+  it("keeps what needs a human look when review-rest reads the remaining files", async () => {
+    const shard = "org:rest-human-look";
+    verdictOf = () => toolCall("submit_verdict", { verdict: "undetermined", reachable: true, introduced_by_pr: true, actionable: true, deciding_lines: [], reason: "Cannot tell." });
+    const compare = { status: "ahead" as const, diff: DELTA_INVOICE, manifestDiff: DELTA_INVOICE + DELTA_TAX };
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 + DELTA_TAX }, compares: { [`${H1}...${H2}`]: compare } };
+    const { github } = await setup(shard, repo, (call) => submit(repo.head === H2 && call.user.includes("+  return { id, total, currency") ? [CURRENCY] : []));
+    await round(shard, H1, "opened");
+    repo.head = H2;
+    expect((await round(shard, H2)).review.verdict).toBe("partial");
+    compare.diff = compare.manifestDiff;
+    const rest = await waitForReview(shard, (await reviewRest(shard, H2)).reviewId);
+    expect(rest.parts.flatMap((p: any) => p.files)).toEqual(["src/billing/tax.ts"]);
+    expect(rest.review.verdict).toBe("partial");
+    const body = github.reviewsFor(H2)[1]!.body;
+    expect(body).toContain("### Needs a human look");
+    expect(body).toContain(CURRENCY.title);
+    // Nothing is left to resume: the next one reads every file again and judges the draft afresh.
+    verdictOf = confirmed;
+    const fresh = await waitForReview(shard, (await reviewRest(shard, H2)).reviewId);
+    expect(fresh.parts.flatMap((p: any) => p.files).sort()).toEqual(["src/billing/invoice.ts", "src/billing/tax.ts"]);
+    expect(github.reviewsFor(H2)[2]!.body).not.toContain("### Needs a human look");
+    expect(fresh.review.verdict).toBe("request_changes");
+  });
+
+  it("leaves the base branch's hunks out when review-rest resumes a round after a base merge", async () => {
+    const shard = "org:rest-base-merge";
+    const both = DELTA_INVOICE.replace("@@ -4,4", '@@ -1 +1 @@\n-import { log } from "./logger";\n+import { log } from "./log";\n@@ -4,4');
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 }, compares: {
+      [`${H1}...${H2}`]: { status: "ahead", diff: both + DELTA_TAX }, [`${BASE_SHA}...${NEW_BASE}`]: { status: "ahead", diff: DELTA_TAX },
+      [`${NEW_BASE}...${H2}`]: { status: "ahead", diff: FULL_INVOICE_H2 } } };
+    const { llm } = await setup(shard, repo, () => submit([]));
+    await round(shard, H1, "opened");
+    const runtime = getReviewRuntime();
+    setReviewRuntime({ ...runtime, llmFetch: async () => json({ error: { code: "bad", message: "model unavailable" } }, 400) });
+    repo.head = H2;
+    expect((await round(shard, H2, "synchronize", NEW_BASE)).review).toMatchObject({ verdict: "partial", filesChanged: 1 });
+    setReviewRuntime(runtime);
+    const before = llm.parts().length;
+    const rest = await waitForReview(shard, (await reviewRest(shard, H2, NEW_BASE)).reviewId);
+    expect(rest.review).toMatchObject({ verdict: "approve", diffMode: "incremental", filesChanged: 1 });
+    expect(llm.parts().slice(before).map((c) => c.user).join()).not.toContain("./logger");
+  });
+
+  it("keeps the inline comments when another finding sits on a line put back as in the base", async () => {
+    const shard = "org:reverted-line";
+    const taxAtH1 = DELTA_TAX.replace("-export const RATE = 0.2;", "-export const RATE = 0.21;").replace("+export const RATE = 0.21;", "+export const RATE = 0.2;");
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF + taxAtH1, [H2]: FULL_INVOICE_H2 },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE + DELTA_TAX } } };
+    const { github } = await setup(shard, repo, () => submit(repo.head === H1 ? [] : [CURRENCY, RATE_BUMP]));
+    await round(shard, H1, "opened");
+    repo.head = H2;
+    await round(shard, H2);
+    const [review, ...more] = github.reviewsFor(H2);
+    expect(more).toEqual([]);
+    expect(review!.event).toBe("REQUEST_CHANGES");
+    expect(review!.comments.map((c) => [c.path, c.line])).toEqual([["src/billing/invoice.ts", 6]]);
+    expect(review!.body).toContain(RATE_BUMP.title);
+  });
+
+  it.each(["deleted", "renamed"])("treats an earlier finding on a file that was then %s accordingly", async (change) => {
+    const shard = "org:finding-" + change;
+    const [path, moved] = ["src/api/old.ts", "src/api/new.ts"];
+    const body = "export const a = 1;\nexport const b = 2;\n";
+    const add = (p: string) => `diff --git a/${p} b/${p}\nnew file mode 100644\n--- /dev/null\n+++ b/${p}\n@@ -0,0 +1,2 @@\n+export const a = 1;\n+export const b = 2;\n`;
+    const gone = change === "deleted"
+      ? `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-export const a = 1;\n-export const b = 2;\n`
+      : `diff --git a/${path} b/${moved}\nsimilarity index 50%\nrename from ${path}\nrename to ${moved}\n--- a/${path}\n+++ b/${moved}\n@@ -1,2 +1,2 @@\n-export const a = 1;\n+export const a = 3;\n export const b = 2;\n`;
+    const after = change === "deleted" ? INVOICE_DIFF : INVOICE_DIFF + add(moved);
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF + add(path), [H2]: after, [H3]: after + DELTA_TAX }, compares: {
+      [`${H1}...${H2}`]: { status: "ahead", diff: gone }, [`${H2}...${H3}`]: { status: "ahead", diff: DELTA_TAX } } };
+    const bug = { ...ROUNDING, path, line: 2, title: "Constant b is wrong", body: "b must be three.", evidence: "export const b = 2;", quote: "export const b = 2;" };
+    HEAD_FILES[path] = body;
+    try {
+      const { github } = await setup(shard, repo, () => submit(repo.head === H1 ? [bug] : []));
+      const resolved: string[] = [];
+      const runtime = getReviewRuntime();
+      setReviewRuntime({ ...runtime, github: async (request) => Object.assign(await runtime.github!(request), {
+        listReviewThreads: async () => [{ id: "T1", isResolved: false, comments: [{ databaseId: 70000 }] }],
+        resolveReviewThread: async (id: string) => { resolved.push(id); },
+      }) });
+      const first = await round(shard, H1, "opened");
+      expect(first.findings[0]).toMatchObject({ status: "posted", githubCommentId: 70000 });
+      delete HEAD_FILES[path];
+      if (change === "renamed") HEAD_FILES[moved] = body.replace("a = 1", "a = 3");
+      repo.head = H2;
+      const second = await round(shard, H2);
+      repo.head = H3;
+      const third = await round(shard, H3);
+      const deleted = change === "deleted";
+      expect([second, third].map((r) => r.review.verdict)).toEqual(Array(2).fill(deleted ? "approve" : "request_changes"));
+      expect((await reviewOf(shard, first.review._id)).findings[0].status).toBe(deleted ? "resolved" : "posted");
+      expect(resolved).toEqual(deleted ? ["T1"] : []);
+      expect(github.reviewsFor(H2)[0]!.body.includes("1 earlier finding(s) closed: their file was deleted")).toBe(deleted);
+      if (deleted) expect(await run("gates:canStillApprove", { reviewId: third.review._id }, shard)).toBe(true);
+    } finally {
+      delete HEAD_FILES[path];
+      delete HEAD_FILES[moved];
+    }
+  });
+
+  it("turns the check green once every thread is resolved, whatever an old summary note says", async () => {
+    const shard = "org:old-note";
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 + DELTA_TAX }, compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE + DELTA_TAX } } };
+    const { github } = await setup(shard, repo, () => submit(repo.head === H1 ? [{ ...ROUNDING, severity: "low" }] : [RATE_BUMP]));
+    const first = await round(shard, H1, "opened");
+    expect(first.findings[0]).toMatchObject({ status: "posted", publication: "summary" });
+    // The note of the latest round itself still counts.
+    expect(await run("gates:openFindings", { reviewId: first.review._id }, shard)).toBe(1);
+    repo.head = H2;
+    const second = await round(shard, H2);
+    const threaded = second.findings.find((f: any) => f.status === "posted");
+    await run("findings:syncThreadResolution", { githubRepoId: GITHUB_REPO_ID, prNumber: PR, commentIds: [threaded.githubCommentId], resolved: true }, shard);
+    await waitFor(async () => checkUpdates(github), (list) => list.length === 3);
+    expect(checkUpdates(github)[2]).toEqual({ conclusion: "success", title: "Every finding resolved on GitHub" });
+  });
+});
+
+describe("pushes whose webhook arrives late", () => {
+  /** The review of H3 is running when a push of H2 arrives. */
+  async function lateWebhook(shard: string, compares: FakeRepo["compares"] = {}) {
+    const repo: FakeRepo = { head: H3, prDiffs: { [H2]: INVOICE_DIFF, [H3]: FULL_INVOICE_H2 }, compares };
+    const waits: number[] = [];
+    const { github, repoId } = await setup(shard, repo, async () => {
+      await delay(1_500);
+      return submit([]);
+    });
+    setReviewRuntime({ ...getReviewRuntime(), sleep: async (ms) => { waits.push(ms); } });
+    const newest = await push(shard, H3, "synchronize");
+    await waitFor(() => reviewOf(shard, newest.reviewId), (v) => v.review.status === "reviewing");
+    return { repo, github, waits, newest, rounds: () => ok("query", "reviews:listByRepo", { repoId }, shard) };
+  }
+
+  it("ignores an older push and lets the review of the current head finish", async () => {
+    const shard = "org:late-push";
+    const { github, waits, newest, rounds } = await lateWebhook(shard, { [`${BASE_SHA}...${H2}`]: { status: "ahead", diff: INVOICE_DIFF } });
+    await push(shard, H2, "synchronize");
+    expect((await waitForReview(shard, newest.reviewId)).review).toMatchObject({ status: "completed", verdict: "approve" });
+    // The late one leaves nothing behind that could pass for the latest review.
+    expect((await rounds()).map((r: any) => r._id)).toEqual([newest.reviewId]);
+    expect(waits).toEqual([2_000, 5_000]);
+    expect(github.reviewsFor(H2)).toEqual([]);
+    expect(github.reviewsFor(H3)).toHaveLength(1);
+  });
+
+  it.each([
+    ["GitHub still answers with the head a force-push replaced", [H3, H3], 2],
+    ["GitHub cannot be asked again", [H3, null], 1],
+  ] as const)("reviews the push when %s", async (_label, headReads, waited) => {
+    const shard = "org:late-doubt-" + waited;
+    const { repo, github, waits, newest } = await lateWebhook(shard, { [`${BASE_SHA}...${H2}`]: { status: "ahead", diff: INVOICE_DIFF } });
+    // Force-pushed back to the older commit.
+    repo.head = H2;
+    repo.headReads = [...headReads];
+    const back = await push(shard, H2, "synchronize");
+    const done = await waitForReview(shard, back.reviewId);
+    expect(done.review.status).toBe("completed");
+    expect(waits).toHaveLength(waited);
+    expect((await reviewOf(shard, newest.reviewId)).review).toMatchObject({ status: "canceled", supersededBy: back.reviewId });
+    expect(github.reviewsFor(H2)).toHaveLength(1);
   });
 });
 
