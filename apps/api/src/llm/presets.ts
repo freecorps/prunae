@@ -38,6 +38,8 @@ export interface ModelProfile {
   creditMultiplier?: number;
   /** USD per 1M input / cached / output tokens; falls back to `REFERENCE_PRICING` when unset. */
   pricing?: ModelPricing;
+  /** Prices of a call whose whole prompt, cache reads and writes included, is over `overInputTokens`. */
+  longPromptPricing?: { overInputTokens: number; pricing: ModelPricing };
   /** Reasoning levels the model honors. Empty means the model takes no reasoning parameter at all. */
   reasoningLevels?: readonly ReasoningLevel[];
   anthropicThinking?: AnthropicThinkingProfile;
@@ -117,75 +119,70 @@ const DEEPSEEK_FLASH_PRICING: ModelPricing = { inputUsdPerMillion: 0.3, cachedIn
 const OPENAI_STYLE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high"];
 const ADAPTIVE_LEVELS: readonly ReasoningLevel[] = ["none", "low", "medium", "high", "xhigh", "max"];
 
+/**
+ * Anthropic's first-party prices, from https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-30).
+ * Cache writes have no entry: they cost 1.25x (5 minutes) or 2x (1 hour) the input price on every model, which the
+ * usage parser counts as premium input tokens (`anthropicUsage`). Cache reads are not a fixed share of the input price.
+ */
+const usd = (input: number, cachedInput: number, output: number): ModelPricing =>
+  ({ inputUsdPerMillion: input, cachedInputUsdPerMillion: cachedInput, outputUsdPerMillion: output });
+
+const ALWAYS_THINKS: AnthropicThinkingProfile = { disable: "lowest_effort", enable: "adaptive" };
+const ADAPTIVE: AnthropicThinkingProfile = { disable: "disabled", enable: "adaptive" };
+
+/** The first match wins, so a minor version (`claude-opus-5-5*`) sits above its generation (`claude-opus-5*`). */
 const ANTHROPIC_MODELS: readonly ModelRule[] = [
   // Thinking is always on: "none" falls back to the lowest effort the API accepts.
-  { match: "claude-fable-*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "lowest_effort", enable: "adaptive" } },
-  { match: "claude-mythos-*", reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: { disable: "lowest_effort", enable: "adaptive" } },
-  {
-    match: "claude-opus-5-5*",
-    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
-    reasoningLevels: ADAPTIVE_LEVELS,
-    anthropicThinking: { disable: "lowest_effort", enable: "adaptive" },
-  },
+  { match: "claude-fable-5-2*", pricing: usd(8, 0.2, 40) },
+  { match: "claude-fable-5-1*", pricing: usd(10, 0.25, 50) },
+  { match: "claude-fable-*", pricing: usd(10, 1, 50), reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: ALWAYS_THINKS },
+  { match: "claude-mythos-5-2*", pricing: usd(8, 0.2, 40) },
+  { match: "claude-mythos-5-1*", pricing: usd(10, 0.25, 50) },
+  { match: "claude-mythos-*", pricing: usd(10, 1, 50), reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: ALWAYS_THINKS },
+  { match: "claude-opus-5-6*", pricing: usd(4, 0.2, 20), reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: ALWAYS_THINKS },
+  { match: "claude-opus-5-5*", pricing: usd(4, 0.2, 20), reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: ALWAYS_THINKS },
+  // Rejects `between_tools` as well as `disabled`.
+  { match: "claude-sonnet-5-6*", pricing: usd(2, 0.1, 10), reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: ALWAYS_THINKS },
   // Rejects `disabled`; `between_tools` is its thinking-off switch.
   {
     match: "claude-sonnet-5-5*",
-    pricing: { inputUsdPerMillion: 3, cachedInputUsdPerMillion: 0.3, outputUsdPerMillion: 15 },
+    pricing: usd(2, 0.1, 10),
     reasoningLevels: ADAPTIVE_LEVELS,
     anthropicThinking: { disable: "between_tools", enable: "adaptive" },
   },
-  {
-    match: "claude-opus-5*",
-    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
-    reasoningLevels: ADAPTIVE_LEVELS,
-    anthropicThinking: { disable: "disabled", enable: "adaptive" },
-  },
-  {
-    match: "claude-sonnet-5*",
-    pricing: { inputUsdPerMillion: 3, cachedInputUsdPerMillion: 0.3, outputUsdPerMillion: 15 },
-    reasoningLevels: ADAPTIVE_LEVELS,
-    anthropicThinking: { disable: "disabled", enable: "adaptive" },
-  },
+  { match: "claude-opus-5*", pricing: usd(5, 0.5, 25), reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: ADAPTIVE },
+  { match: "claude-sonnet-5*", pricing: usd(2, 0.2, 10), reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: ADAPTIVE },
+  // Haiku 5.5: a prompt over 100,000 tokens pays five times as much for all of its tokens.
   {
     match: "claude-haiku-5*",
-    pricing: { inputUsdPerMillion: 0.8, cachedInputUsdPerMillion: 0.08, outputUsdPerMillion: 4 },
+    pricing: usd(0.1, 0.01, 0.5),
+    longPromptPricing: { overInputTokens: 100_000, pricing: usd(0.5, 0.05, 2.5) },
     reasoningLevels: ADAPTIVE_LEVELS,
-    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+    anthropicThinking: ADAPTIVE,
   },
-  {
-    match: "claude-opus-4-8*",
-    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
-    reasoningLevels: ADAPTIVE_LEVELS,
-    anthropicThinking: { disable: "disabled", enable: "adaptive" },
-  },
-  {
-    match: "claude-opus-4-7*",
-    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
-    reasoningLevels: ADAPTIVE_LEVELS,
-    anthropicThinking: { disable: "disabled", enable: "adaptive" },
-  },
+  { match: "claude-opus-4-8*", pricing: usd(5, 0.5, 25), reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: ADAPTIVE },
+  { match: "claude-opus-4-7*", pricing: usd(5, 0.5, 25), reasoningLevels: ADAPTIVE_LEVELS, anthropicThinking: ADAPTIVE },
   {
     match: "claude-opus-4-6*",
-    pricing: { inputUsdPerMillion: 15, cachedInputUsdPerMillion: 1.5, outputUsdPerMillion: 75 },
+    pricing: usd(5, 0.5, 25),
     reasoningLevels: ["none", "low", "medium", "high", "max"],
-    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+    anthropicThinking: ADAPTIVE,
   },
   {
     match: "claude-sonnet-4-6*",
-    pricing: { inputUsdPerMillion: 3, cachedInputUsdPerMillion: 0.3, outputUsdPerMillion: 15 },
+    pricing: usd(3, 0.3, 15),
     reasoningLevels: ["none", "low", "medium", "high", "max"],
-    anthropicThinking: { disable: "disabled", enable: "adaptive" },
+    anthropicThinking: ADAPTIVE,
   },
-  {
-    match: "claude-haiku-*",
-    pricing: { inputUsdPerMillion: 0.8, cachedInputUsdPerMillion: 0.08, outputUsdPerMillion: 4 },
-    reasoningLevels: ["none", "low", "medium", "high"],
-    anthropicThinking: { disable: "disabled", enable: "budget" },
-  },
+  { match: "claude-opus-4-5*", pricing: usd(5, 0.5, 25) },
+  // Opus 4.1 and 4.
+  { match: "claude-opus-4*", pricing: usd(15, 1.5, 75) },
+  // Haiku 4.5.
+  { match: "claude-haiku-*", pricing: usd(1, 0.1, 5) },
   // Older models (Sonnet 4.5, …) only know fixed thinking budgets.
   {
     match: "claude-*",
-    pricing: { inputUsdPerMillion: 3, cachedInputUsdPerMillion: 0.3, outputUsdPerMillion: 15 },
+    pricing: usd(3, 0.3, 15),
     reasoningLevels: ["none", "low", "medium", "high"],
     anthropicThinking: { disable: "disabled", enable: "budget" },
   },
@@ -387,6 +384,7 @@ export function matchModel(pattern: string, model: string): boolean {
 export interface ResolvedModelProfile {
   creditMultiplier: number;
   pricing?: ModelPricing;
+  longPromptPricing?: NonNullable<ModelProfile["longPromptPricing"]>;
   reasoningLevels: readonly ReasoningLevel[];
   anthropicThinking?: AnthropicThinkingProfile;
   thinkingReserveTokens?: number;
@@ -415,6 +413,7 @@ export function resolveModelProfile(
 
   let creditMultiplier: number | undefined;
   let pricing: ModelPricing | undefined;
+  let longPromptPricing: ModelProfile["longPromptPricing"];
   let reasoningLevels: readonly ReasoningLevel[] | undefined;
   let anthropicThinking: AnthropicThinkingProfile | undefined;
   let thinkingReserveTokens: number | undefined;
@@ -425,6 +424,7 @@ export function resolveModelProfile(
     if (!matchModel(rule.match, model) && !matchModel(rule.match, bare)) continue;
     creditMultiplier ??= rule.creditMultiplier;
     pricing ??= rule.pricing;
+    longPromptPricing ??= rule.longPromptPricing;
     reasoningLevels ??= rule.reasoningLevels;
     anthropicThinking ??= rule.anthropicThinking;
     thinkingReserveTokens ??= rule.thinkingReserveTokens;
@@ -439,6 +439,7 @@ export function resolveModelProfile(
     reasoningLevels: endpoint.reasoningLevels ?? reasoningLevels ?? preset.defaultReasoningLevels,
   };
   if (pricing) profile.pricing = pricing;
+  if (longPromptPricing) profile.longPromptPricing = longPromptPricing;
   if (anthropicThinking) profile.anthropicThinking = anthropicThinking;
   if (thinkingReserveTokens !== undefined) profile.thinkingReserveTokens = thinkingReserveTokens;
   if (maxOutputTokens !== undefined) profile.maxOutputTokens = maxOutputTokens;
@@ -490,9 +491,13 @@ export function effectiveOutputCap(
   return Math.max(1, Math.min(wanted, Math.max(ceiling, requested)));
 }
 
-/** Per-model pricing when the preset knows it, else `undefined` (callers fall back to `REFERENCE_PRICING`). */
-export function modelPricing(provider: ProviderId, model: string): ModelPricing | undefined {
-  return resolveModelProfile({ provider }, model).pricing;
+/**
+ * Per-model pricing of a call with `inputTokens` of prompt when the preset knows it, else `undefined` (callers fall
+ * back to `REFERENCE_PRICING`).
+ */
+export function modelPricing(provider: ProviderId, model: string, inputTokens = 0): ModelPricing | undefined {
+  const { pricing, longPromptPricing: long } = resolveModelProfile({ provider }, model);
+  return long && inputTokens > long.overInputTokens ? long.pricing : pricing;
 }
 
 /** Credit multiplier for a model (OpenDesign Cloud plans); 1 when the preset does not price per model. */

@@ -473,7 +473,7 @@ export function estimateCallCost(
   usage: TokenUsage,
   pricing?: ModelPricing,
 ): { estimatedUsd: number; estimatedPlanCredits: number } {
-  const base = pricing ?? modelPricing(endpoint.provider, model) ?? REFERENCE_PRICING;
+  const base = pricing ?? modelPricing(endpoint.provider, model, usage.inputTokens) ?? REFERENCE_PRICING;
   const estimate = estimateUsage(usage, {
     ...base,
     planMultiplier: base.planMultiplier ?? creditMultiplier(endpoint.provider, model),

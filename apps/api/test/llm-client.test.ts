@@ -1,5 +1,6 @@
 import { AUTOMATIC_CACHE_MIN_CHARS, coordinatePrefixes, type LlmResult } from "../src/llm/client.ts";
 import { describe, expect, it } from "vitest";
+import { estimateCallCost } from "../ember/llm.ts";
 import {
   buildLlmHttpRequest,
   classifyHttpError,
@@ -9,6 +10,7 @@ import {
   hasDsmlMarkup,
   honoredReasoningLevels,
   LlmError,
+  modelPricing,
   parseRetryAfterMs,
   parseToolArguments,
   planConcurrency,
@@ -368,6 +370,11 @@ describe("reasoningMode", () => {
     const opus55 = none("claude-opus-5-5");
     expect(opus55.thinking).toBeUndefined();
     expect(opus55.output_config).toEqual({ effort: "low" });
+    // The 5.6 models answer 400 to `disabled`, and Sonnet 5.6 to `between_tools` too.
+    for (const model of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+      expect(none(model)).toMatchObject({ output_config: { effort: "low" } });
+      expect(none(model).thinking).toBeUndefined();
+    }
 
     const thinking = buildLlmHttpRequest(
       ANTHROPIC,
@@ -694,6 +701,28 @@ describe("error classification", () => {
 });
 
 describe("presets", () => {
+  // https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-30): input / cache read / output.
+  it.each([
+    ["claude-fable-5-2", 8, 0.2, 40], ["claude-mythos-5-2", 8, 0.2, 40], ["claude-fable-5-1", 10, 0.25, 50], ["claude-mythos-5-1", 10, 0.25, 50],
+    ["claude-fable-5", 10, 1, 50], ["claude-mythos-5", 10, 1, 50],
+    ["claude-opus-5-6", 4, 0.2, 20], ["claude-opus-5-5", 4, 0.2, 20], ["claude-opus-5", 5, 0.5, 25],
+    ["claude-opus-4-8", 5, 0.5, 25], ["claude-opus-4-7", 5, 0.5, 25], ["claude-opus-4-6", 5, 0.5, 25], ["claude-opus-4-5-20251101", 5, 0.5, 25],
+    ["claude-opus-4-1-20250805", 15, 1.5, 75], ["claude-opus-4-20250514", 15, 1.5, 75],
+    ["claude-sonnet-5-6", 2, 0.1, 10], ["claude-sonnet-5-5", 2, 0.1, 10], ["claude-sonnet-5", 2, 0.2, 10],
+    ["claude-sonnet-4-6", 3, 0.3, 15], ["claude-sonnet-4-5", 3, 0.3, 15],
+    ["claude-haiku-5-5", 0.1, 0.01, 0.5], ["claude-haiku-4-5", 1, 0.1, 5],
+  ])("prices %s as Anthropic does", (model, inputUsdPerMillion, cachedInputUsdPerMillion, outputUsdPerMillion) => {
+    expect(modelPricing("anthropic", model)).toEqual({ inputUsdPerMillion, cachedInputUsdPerMillion, outputUsdPerMillion });
+  });
+
+  it("prices a whole Haiku 5.5 call higher once its prompt passes 100,000 tokens, cache reads included", () => {
+    const usd = (inputTokens: number) => estimateCallCost(
+      { provider: "anthropic", costScale: 1 }, "claude-haiku-5-5", { inputTokens, cachedInputTokens: 90_000, outputTokens: 1_000, reasoningTokens: 0 },
+    ).estimatedUsd;
+    expect(usd(100_000)).toBeCloseTo((10_000 * 0.1 + 90_000 * 0.01 + 1_000 * 0.5) / 1e6, 12);
+    expect(usd(100_001)).toBeCloseTo((10_001 * 0.5 + 90_000 * 0.05 + 1_000 * 2.5) / 1e6, 12);
+  });
+
   it("exposes OpenDesign plan concurrency and model credit multipliers", () => {
     expect(planConcurrency({ provider: "opendesign", plan: "go" })).toBe(10);
     expect(planConcurrency({ provider: "opendesign", plan: "plus" })).toBe(20);
