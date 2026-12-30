@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { signGitHubPayload } from "../src/github/signature.ts";
+import { compareVersions, fixedVersionFor } from "../src/checks/osv.ts";
 import { CHECKS_SYSTEM_PROMPT } from "../src/checks/runner.ts";
 import { MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
@@ -820,6 +821,40 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
 
 const MATH_TS = ["export function total(a: number, b: number): number {", "  return a * b;", "}", ""].join("\n");
 const CI_YML = ["name: ci", "on: [push]", "jobs: {}", ""].join("\n");
+
+describe("#28 fixed version of an advisory", () => {
+  const affected = (ecosystem: string, name: string, ...ranges: Record<string, string>[][]) =>
+    ({ affected: ranges.map((events) => ({ package: { name, ecosystem }, ranges: [{ type: "SEMVER", events }] })) });
+
+  it("comes from the range the installed version is in", () => {
+    // GHSA-f82v-jwr5-mffw, in the order OSV lists it.
+    const next = affected("npm", "next", [{ introduced: "13.0.0" }, { fixed: "13.5.9" }], [{ introduced: "14.0.0" }, { fixed: "14.2.25" }],
+      [{ introduced: "15.0.0" }, { fixed: "15.2.3" }], [{ introduced: "12.0.0" }, { fixed: "12.3.5" }]);
+    const fixed = (version: string) => fixedVersionFor(next, { ecosystem: "npm", name: "next", version });
+    expect(["12.0.0", "13.4.0", "14.0.0", "15.1.0", "15.2.3-canary.1"].map(fixed)).toEqual(["12.3.5", "13.5.9", "14.2.25", "15.2.3", "15.2.3"]);
+    // Listed as affected outside every range: the next fix, never an older version.
+    expect(fixed("11.1.4")).toBe("12.3.5");
+    expect(fixed("16.0.0")).toBeUndefined();
+  });
+
+  it("reads several ranges of one entry, ranges without a fix, and commit ranges", () => {
+    const two = affected("Go", "m", [{ introduced: "0" }, { fixed: "1.2.0" }, { introduced: "2.0.0" }, { fixed: "2.0.10" }]);
+    expect(fixedVersionFor(two, { ecosystem: "Go", name: "m", version: "2.0.9" })).toBe("2.0.10");
+    const open = affected("npm", "p", [{ introduced: "1.0.0" }, { last_affected: "1.9.0" }], [{ introduced: "3.0.0" }, { fixed: "3.1.0" }]);
+    expect(fixedVersionFor(open, { ecosystem: "npm", name: "p", version: "1.5.0" })).toBeUndefined();
+    const git = { affected: [{ package: { name: "p", ecosystem: "npm" }, ranges: [{ type: "GIT", events: [{ introduced: "0" }, { fixed: "deadbeef" }] }] }] };
+    expect(fixedVersionFor(git, { ecosystem: "npm", name: "p", version: "1.0.0" })).toBeUndefined();
+  });
+
+  it("orders pre-releases and Python versions", () => {
+    const sorted = (ecosystem: string, versions: string[]) => [...versions].reverse().sort((a, b) => compareVersions(ecosystem, a, b));
+    const semver = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.10"];
+    expect(sorted("npm", semver)).toEqual(semver);
+    const python = ["1.0.dev1", "1.0a1", "1.0b2", "1.0rc1", "1.0", "1.0.post1", "1.1", "1!0.1"];
+    expect(sorted("PyPI", python)).toEqual(python);
+    expect(compareVersions("PyPI", "1.0", "1.0.0")).toBe(0);
+  });
+});
 
 describe("#28 @prunae fix (GitHub API autofix)", () => {
   const HEAD = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1";

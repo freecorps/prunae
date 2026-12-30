@@ -4,7 +4,7 @@
  * 1. `POST https://api.osv.dev/v1/querybatch` with one query per `(ecosystem, name, version)`; the batch answer only
  *    carries advisory ids (paged per query with `next_page_token`).
  * 2. `GET https://api.osv.dev/v1/vulns/{id}` for each distinct id (bounded), for the summary, severity, aliases and
- *    the first fixed version of the affected package.
+ *    the version that fixes the installed one.
  *
  * Severity comes from the GitHub-reviewed `database_specific.severity` when present, else from the highest CVSS v3
  * base score among `severity[]` vectors (computed here), else `unknown`.
@@ -146,19 +146,61 @@ function samePackage(ecosystem: string, a: string, b: string): boolean {
   return a === b;
 }
 
-/** The first `fixed` event of the record's ranges for `dep`'s package. */
-export function fixedVersionFor(vuln: Json, dep: Pick<ChangedDependency, "ecosystem" | "name">): string | undefined {
+/** Pre-release spellings in the order they sort; a release sorts after them and a PyPI `post` after the release. */
+const PRE_RELEASE: Readonly<Record<string, number>> = { dev: 0, a: 1, alpha: 1, b: 2, beta: 2, c: 3, rc: 3, pre: 3, preview: 3 };
+const POST_RELEASE: ReadonlySet<string> = new Set(["post", "rev", "r"]);
+
+/** Orders two versions of one ecosystem: SemVer 2, or for PyPI the usual PEP 440 forms (`1!2.0rc1`, `2.0.post1`). */
+export function compareVersions(ecosystem: string, a: string, b: string): number {
+  const python = ecosystem === "PyPI";
+  const read = (version: string) => {
+    const [, epoch = "0", release = "0", rest = ""] = /^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(.*)$/.exec(version.trim().toLowerCase().replace(/\+.*$/, "")) ?? [];
+    return { release: [epoch, ...release.split(".")].map(Number), rest: rest.match(python ? /[a-z]+|\d+/g : /[^.-][^.]*/g) ?? [] };
+  };
+  const x = read(a);
+  const y = read(b);
+  for (let i = 0; i < Math.max(x.release.length, y.release.length); i += 1) {
+    const diff = (x.release[i] ?? 0) - (y.release[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  if (python) {
+    const rank = (tag: string | undefined) => (tag === undefined ? 4 : POST_RELEASE.has(tag) ? 5 : (PRE_RELEASE[tag] ?? 3));
+    return rank(x.rest[0]) - rank(y.rest[0]) || Number(x.rest[1] ?? 0) - Number(y.rest[1] ?? 0);
+  }
+  if (x.rest.length === 0 || y.rest.length === 0) return y.rest.length - x.rest.length;
+  for (let i = 0; i < Math.max(x.rest.length, y.rest.length); i += 1) {
+    const [p, q] = [x.rest[i], y.rest[i]];
+    if (p === undefined || q === undefined) return p === undefined ? -1 : 1;
+    if (p === q) continue;
+    const [m, n] = [/^\d+$/.test(p), /^\d+$/.test(q)];
+    return m && n ? Number(p) - Number(q) : m !== n ? (m ? -1 : 1) : p < q ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * The version that fixes the installed one: the `fixed` event that ends the affected range it is in. An advisory that
+ * lists it outside every range gives the lowest later fix. `undefined` when nothing newer fixes it.
+ */
+export function fixedVersionFor(vuln: Json, dep: Pick<ChangedDependency, "ecosystem" | "name" | "version">): string | undefined {
+  const compare = (a: string, b: string) => compareVersions(dep.ecosystem, a, b);
+  const later: string[] = [];
   for (const affected of arr(vuln.affected)) {
     const pkg = obj(obj(affected)?.package);
     if (pkg && (pkg.ecosystem !== dep.ecosystem || typeof pkg.name !== "string" || !samePackage(dep.ecosystem, pkg.name, dep.name))) continue;
     for (const range of arr(obj(affected)?.ranges)) {
-      for (const event of arr(obj(range)?.events)) {
-        const fixed = obj(event)?.fixed;
-        if (typeof fixed === "string" && fixed !== "") return fixed;
-      }
+      // A GIT range holds commits, not versions.
+      if (obj(range)?.type === "GIT") continue;
+      const events = arr(obj(range)?.events).flatMap((event) =>
+        Object.entries(obj(event) ?? {}).flatMap(([kind, version]) => (typeof version === "string" && version !== "" ? [{ kind, version }] : [])));
+      events.sort((a, b) => compare(a.version, b.version));
+      const reached = events.filter((e) => compare(e.version, dep.version) <= 0).at(-1);
+      const next = events.find((e) => compare(e.version, dep.version) > 0);
+      if (reached?.kind === "introduced") return next?.kind === "fixed" ? next.version : undefined;
+      later.push(...events.filter((e) => e.kind === "fixed" && compare(e.version, dep.version) > 0).map((e) => e.version));
     }
   }
-  return undefined;
+  return later.sort(compare)[0];
 }
 
 const SEVERITY_RANK: Readonly<Record<AdvisorySeverity, number>> = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0 };
