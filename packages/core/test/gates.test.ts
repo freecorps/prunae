@@ -187,6 +187,35 @@ describe("locateQuote", () => {
   });
 });
 
+describe("locateQuote on code that looks like a diff or a cut", () => {
+  const FILE = ["import x from 'y';", "export function a(args) {", "  return b({", "    ...args,", "    n: x ?? 0,", "  });", "}", "// trailing note", "<div>", "  -1,", "</div>"].join("\n");
+  const at = (quote: string) => {
+    const match = locateQuote(FILE, quote, 6);
+    return match.status === "found" ? match.location : match.status;
+  };
+
+  it("strips a diff marker before any code character", () => {
+    expect(at("+// trailing note")).toEqual({ line: 8, endLine: 8 });
+    expect(at("+// trailing note\n+<div>")).toEqual({ line: 8, endLine: 9 });
+    expect(at("+<div>\n+  -1,")).toEqual({ line: 9, endLine: 10 });
+    expect(at("-    ...args,\n     n: x ?? 0,")).toEqual({ line: 4, endLine: 5 });
+  });
+
+  it("reads a leading spread as written before reading it as a cut", () => {
+    expect(at("    ...args,")).toEqual({ line: 4, endLine: 4 });
+    expect(at("+    ...args,")).toEqual({ line: 4, endLine: 4 });
+    expect(at("return b({\n...args,\nn: x ?? 0,")).toEqual({ line: 3, endLine: 5 });
+    expect(at("...function a(args) {")).toEqual({ line: 2, endLine: 2 });
+  });
+
+  it("calls a fragment too short to identify code unusable, with or without a marker", () => {
+    expect(at("x ?? 0")).toBe("unusable");
+    expect(at("+x ?? 0")).toBe("unusable");
+    for (const quote of ["  });", "+  });", "-  });", "+}\n+}"]) expect(at(quote)).toBe("unusable");
+    expect(at("n: y ?? 0,")).toBe("not_found");
+  });
+});
+
 describe("changedHeadLines", () => {
   it("lists added lines and where deletions happened", () => {
     expect(changedHeadLines(PIPELINE_DIFF[0]!)).toEqual([6, 7, 8]);
