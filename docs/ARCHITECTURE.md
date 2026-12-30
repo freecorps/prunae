@@ -243,7 +243,7 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   speculation, questions, test/doc asks and style preferences. Imperatives ("Verify that…") and questions count only
   at the start of the title or of a clause. The draft is dropped only when no clause without a hedge states a concrete
   failure (`CONCRETE_FAILURE_PATTERNS`). Security findings are exempt.
-- **Rejected memory** (`gates.rejected_memory`). Dismissals, `-1` reactions, `@prunae ignore` and disputing replies
+- **Rejected memory** (`gates.rejected_memory`). Dismissals, `-1` reactions, and `@prunae ignore` and disputing replies from people with write access
   store a fingerprint (`rejectedFindings`): normalized path, enclosing symbol (`symbols.ts`), category and stemmed
   title tokens. Same PR: Jaccard ≥ 0.5 with a compatible symbol. Other PRs: ≥ 0.8 with the same symbol, never for
   security or data-loss.

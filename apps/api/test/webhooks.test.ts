@@ -540,7 +540,13 @@ describe("comment dispatch", () => {
       },
     });
 
-    const ignore = await deliver("issue_comment", issueComment("@prunae ignore: generated code"));
+    // Without GitHub access nobody's permission can be read, so nothing is muted.
+    const unverified = await deliver("issue_comment", issueComment("@prunae ignore"));
+    expect(unverified.body.dispatch.status).toBe("permission_denied");
+    expect(await rows("org:wayne", "pullRequestSettings")).toHaveLength(0);
+
+    setReviewRuntime({ github: () => new GitHubClient({ auth: { token: "test" }, fetch: async () => Response.json({ permission: "write" }) }) });
+    const ignore = await deliver("issue_comment", issueComment("@prunae ignore: generated code")).finally(() => setReviewRuntime(null));
     expect(ignore.body.dispatch.request.command).toEqual({ kind: "ignore", reason: "generated code" });
     expect(ignore.body.dispatch).toMatchObject({ status: "pr_ignored", mode: "notice" });
 

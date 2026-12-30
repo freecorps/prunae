@@ -7,7 +7,7 @@ import { httpAction, type ActionCtx } from "./_generated/server";
 import type { AutofixRequestResult } from "./autofix";
 import type { ChatHandleResult } from "./chat";
 import type { ThreadSyncResult } from "./findings";
-import { githubForRepo } from "./githubAccess";
+import { githubForRepo, writeAccess, type WriteAccess } from "./githubAccess";
 import { localDiffKey, localResultKey, sha256Hex } from "./localReviews";
 import type { WebhookEnqueueSkipReason } from "./reviews";
 import type { RecordPreviewResult } from "./visual";
@@ -203,6 +203,8 @@ export interface ChatCommentRequest {
   comment: { id: number; author: string; body: string; inReplyToId: number | null; path: string | null };
   /** Set when the comment replies to a posted Prunae finding. */
   finding: { findingId: Id<"findings">; reviewId: Id<"reviews"> } | null;
+  /** The commenter's write access, read for `ignore` and `resume` only. */
+  access?: WriteAccess;
 }
 
 /**
@@ -543,7 +545,16 @@ async function onComment(
     return { kind: "autofix", orgShardKey: route.orgShardKey, prNumber, mode: command.mode, ...result };
   }
 
+  // `ignore` and `resume` decide what Prunae reports for everyone, so they need write access.
+  let access: WriteAccess | undefined;
+  if (command?.kind === "ignore" || command?.kind === "resume") {
+    const [owner = "", name = ""] = repo.fullName.split("/");
+    const target = { owner, name, fullName: repo.fullName };
+    access = await writeAccess(await githubForRepo(ctx, target), target, author);
+  }
+
   return handleChatComment(ctx, {
+    ...(access !== undefined ? { access } : {}),
     orgShardKey: route.orgShardKey,
     githubInstallationId: route.githubInstallationId,
     repository: { githubRepoId: repo.githubRepoId, fullName: repo.fullName },
