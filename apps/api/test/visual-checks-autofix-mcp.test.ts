@@ -12,7 +12,8 @@ import { signGitHubPayload } from "../src/github/signature.ts";
 import { CHECKS_SYSTEM_PROMPT } from "../src/checks/runner.ts";
 import { MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
-import { DIAGNOSTICS_ELEMENT_ID, screenshotKey } from "../src/visual/browserRendering.ts";
+import { relocateLines } from "../src/autofix/service.ts";
+import { DIAGNOSTICS_ELEMENT_ID, routeUrl, screenshotKey } from "../src/visual/browserRendering.ts";
 
 const BASE = "http://prunae.test";
 const WEBHOOK_SECRET = "whsec_test_prunae";
@@ -112,11 +113,14 @@ interface FakeRepo {
   files: Record<string, Record<string, string>>;
   /** PR number → head SHA. */
   heads: Record<number, string>;
+  /** Git modes other than 100644, by path. */
+  modes?: Record<string, string>;
 }
 
 function fakeGitHub(spec: FakeRepo) {
   const calls: GitHubCall[] = [];
   let nextId = 60_000;
+  let treeOf = "";
   const fetch: FetchLike = async (input, init) => {
     const url = new URL(input);
     const method = init.method ?? "GET";
@@ -159,6 +163,21 @@ function fakeGitHub(spec: FakeRepo) {
       if (text === undefined) return json({ message: "Not Found" }, 404);
       return json({ type: "file", path: file, sha: `blob-${file}`, size: text.length, encoding: "base64", content: utf8Base64(text) });
     }
+    // The tree of the last commit read, one directory at a time.
+    const dir = /^\/git\/trees\/(?:7ree0+1|dir-(.+))$/.exec(decodeURIComponent(path));
+    if (dir && method === "GET") {
+      const prefix = dir[1] ? `${dir[1]}/` : "";
+      const paths = Object.keys(spec.files[treeOf] ?? {}).filter((p) => p.startsWith(prefix));
+      const names = [...new Set(paths.map((p) => p.slice(prefix.length).split("/")[0]!))];
+      return json({
+        sha: "x",
+        truncated: false,
+        tree: names.map((name) =>
+          paths.includes(prefix + name)
+            ? { path: name, mode: spec.modes?.[prefix + name] ?? "100644", type: "blob", sha: `blob-${name}` }
+            : { path: name, mode: "040000", type: "tree", sha: `dir-${prefix}${name}` }),
+      });
+    }
     const tree = /^\/git\/trees\/([0-9a-f]+)$/.exec(path);
     if (tree && method === "GET") {
       const files = spec.files[tree[1]!] ?? {};
@@ -198,6 +217,7 @@ function fakeGitHub(spec: FakeRepo) {
     if (path === "/git/blobs" && method === "POST") return json({ sha: "b10b000000000000000000000000000000000001", url: "https://api.github.com/blob" }, 201);
     const commit = /^\/git\/commits\/([0-9a-f]+)$/.exec(path);
     if (commit && method === "GET") {
+      treeOf = commit[1]!;
       return json({ sha: commit[1], tree: { sha: "7ree000000000000000000000000000000000001" }, parents: [{ sha: BASE_SHA }], message: "head", html_url: "https://github.com/c" });
     }
     if (path === "/git/trees" && method === "POST") return json({ sha: "7ree000000000000000000000000000000000002", url: "https://api.github.com/tree" }, 201);
@@ -288,6 +308,7 @@ interface OrgOptions {
   repo: string;
   files: Record<string, Record<string, string>>;
   heads: Record<number, string>;
+  modes?: Record<string, string>;
   llm?: (call: LlmCall) => Response;
   runtime?: Partial<ReviewRuntime>;
 }
@@ -306,7 +327,7 @@ async function setupOrg(options: OrgOptions) {
   expect(repoRow, "installed repository").toBeTruthy();
   const endpointId = await ok("mutation", "endpoints:create", { name: "epic8-llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 8 }, shard);
   await run("reviews:configurePipeline", { repoId: repoRow._id, endpointId, reviewModel: MODEL }, shard);
-  const github = fakeGitHub({ owner: orgKey, repo: options.repo, files: options.files, heads: options.heads });
+  const github = fakeGitHub({ owner: orgKey, repo: options.repo, files: options.files, heads: options.heads, ...(options.modes ? { modes: options.modes } : {}) });
   const llm = fakeLlm(options.llm ?? (() => textAnswer("unexpected")));
   const org = {
     shard,
@@ -947,6 +968,120 @@ describe("#28 @prunae fix (GitHub API autofix)", () => {
     expect(suggestionJob.githubCommentId).toBeTypeOf("number");
     // Only one commit was ever created (the branch job).
     expect(org.github.of("POST", /\/git\/commits$/)).toHaveLength(1);
+  });
+
+  const NEXT = "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2";
+  let seq = 0;
+
+  /** One finding on `path`, posted on a review of `HEAD`, and one `@prunae fix` reply in its thread. */
+  async function fixOnce(options: {
+    files: OrgOptions["files"]; path: string; line: number; suggestion: string; command?: string; head?: string; inThread?: boolean;
+    modes?: Record<string, string>; intercept?: (method: string, path: string, next: () => Promise<Response>) => Promise<Response>;
+  }) {
+    seq += 1;
+    const org = await setupOrg({
+      login: `Fixone${seq}`, installationId: 18_400 + seq, githubRepoId: 184_000 + seq, repo: "lib",
+      files: options.files, heads: { [PR]: options.head ?? HEAD }, ...(options.modes ? { modes: options.modes } : {}),
+    });
+    const { intercept } = options;
+    if (intercept) {
+      const fetch: FetchLike = (url, init) => intercept(init.method ?? "GET", new URL(url).pathname, () => org.github.fetch(url, init) as Promise<Response>);
+      org.runtime({ github: () => new GitHubClient({ auth: { token: "ghs_epic8token0123456789abcdef" }, fetch, sleep: async () => undefined }) });
+    }
+    const reviewId = await seedReview(org, { prNumber: PR, headSha: HEAD, findingsPosted: 1 });
+    const root = 8_500 + seq;
+    await seedFinding(org, reviewId, PR, {
+      path: options.path, line: options.line, severity: "high", title: "Wrong value", suggestion: options.suggestion,
+      ...(options.inThread === false ? {} : { githubCommentId: root }),
+    });
+    const command = options.command ?? "@prunae fix branch";
+    await (options.inThread === false
+      ? deliver("issue_comment", issueComment(org, PR, 9_500 + seq, command))
+      : deliver("pull_request_review_comment", threadReply(org, PR, options.head ?? HEAD, 9_500 + seq, root, command, options.path)));
+    const [job] = await waitFor(() => ok("query", "autofix:listByReview", { reviewId }, org.shard), (list: any[]) => list.length === 1 && settled(list[0].status));
+    const posted = (pattern: RegExp) => org.github.of("POST", pattern).map((c) => c.body);
+    return { job, posted, replies: posted(new RegExp(`/pulls/${PR}/comments/${root}/replies$`)), comments: posted(/\/issues\/41\/comments$/) };
+  }
+
+  it("follows the finding's lines when the pull request moved, and refuses when they are gone", async () => {
+    const path = "src/math.ts";
+    const suggestion = "  return Math.round(a * b);";
+    const moved = `// Totals of an invoice.\n\n${MATH_TS}`;
+    const shifted = await fixOnce({ files: { [HEAD]: { [path]: MATH_TS }, [NEXT]: { [path]: moved } }, head: NEXT, path, line: 2, suggestion });
+    expect(shifted.job).toMatchObject({ status: "completed", headSha: NEXT });
+    expect(shifted.posted(/\/git\/blobs$/)[0].content).toBe(moved.replace("  return a * b;", suggestion));
+
+    const rewritten = MATH_TS.replace("return a * b;", "return b * a;");
+    const gone = await fixOnce({ files: { [HEAD]: { [path]: MATH_TS }, [NEXT]: { [path]: rewritten } }, head: NEXT, path, line: 2, suggestion });
+    expect(gone.job).toMatchObject({ status: "rejected", rejection: "stale_head" });
+    expect(gone.replies).toHaveLength(1);
+    expect(gone.replies[0].body).toContain("couldn't find its original lines");
+    expect(gone.posted(/\/git\//)).toHaveLength(0);
+  });
+
+  it("relocates lines only when their new place is certain", () => {
+    expect(relocateLines("a\nb\nc", "x\r\na\r\nb\r\nc", 2, 3)).toBe(3);
+    // Twice in the file: the context tells them apart.
+    expect(relocateLines("f {\n}\ng {\n}\n", "new\nf {\n}\ng {\n}\n", 4, 4)).toBe(5);
+    // The flagged copy was removed; the other one is not it.
+    expect(relocateLines("f {\n  x()\n}\ng {\n  x()\n}\n", "g {\n  x()\n}\n", 2, 2)).toBeNull();
+    // Duplicated since.
+    expect(relocateLines("a\nb\n", "a\nb\na\nb\n", 1, 1)).toBeNull();
+    expect(relocateLines("a", "b", 4, 4)).toBeNull();
+  });
+
+  it("commits a fix without touching line endings, the byte order mark or the file mode", async () => {
+    const path = "tools/build/run.cs";
+    const before = "\ufeffusing System;\r\nclass A {\r\n  int x = 1;\n}\r\n";
+    const fixed = await fixOnce({ files: { [HEAD]: { [path]: before } }, modes: { [path]: "100755" }, path, line: 2, suggestion: "class B {" });
+    expect(fixed.job).toMatchObject({ status: "completed", linesChanged: 2 });
+    expect(fixed.posted(/\/git\/blobs$/)[0].content).toBe(before.replace("class A", "class B"));
+    expect(fixed.posted(/\/git\/trees$/)[0].tree).toMatchObject([{ path, mode: "100755" }]);
+
+    const link = await fixOnce({ files: { [HEAD]: { [path]: before } }, modes: { [path]: "120000" }, path, line: 2, suggestion: "class B {" });
+    expect(link.job).toMatchObject({ status: "rejected", rejection: "file_unavailable" });
+    expect(link.posted(/\/git\//)).toHaveLength(0);
+  });
+
+  it("answers in the thread when GitHub refuses the inline comment, and once when a fix fails", async () => {
+    const change = { files: { [HEAD]: { "src/math.ts": MATH_TS } }, path: "src/math.ts", line: 2, suggestion: "  return 1; // ```", command: "@prunae fix" };
+    const refuse = async (method: string, path: string, next: () => Promise<Response>) =>
+      method === "POST" && path.endsWith(`/pulls/${PR}/comments`) ? json({ message: "Validation Failed", errors: [{ message: "line could not be resolved" }] }, 422) : next();
+    const refused = await fixOnce({ ...change, intercept: refuse });
+    expect(refused.job).toMatchObject({ status: "completed", mode: "suggestion" });
+    expect(refused.replies).toHaveLength(1);
+    expect(refused.replies[0].body).toContain("````diff\n");
+    expect(refused.replies[0].body).toContain("+  return 1; // ```");
+    // Without a thread the patch goes to the conversation.
+    const loose = await fixOnce({ ...change, intercept: refuse, inThread: false });
+    expect(loose.job.status).toBe("completed");
+    expect(loose.comments).toHaveLength(1);
+
+    const failed = await fixOnce({ ...change, intercept: async (method, path, next) => (path.includes("/contents/") ? json({ message: "boom" }, 500) : next()) });
+    expect(failed.job.status).toBe("failed");
+    expect(failed.replies.map((r) => r.body)).toEqual([expect.stringMatching(/^@dev ⚠️ I couldn't finish this fix/)]);
+    expect(failed.comments).toHaveLength(0);
+
+    const closed = await fixOnce({ ...change, intercept: async (_method, path, next) => {
+      const response = await next();
+      return path.endsWith(`/pulls/${PR}`) ? json({ ...((await response.json()) as object), state: "closed" }) : response;
+    } });
+    expect(closed.job).toMatchObject({ status: "rejected", rejection: "pr_closed" });
+    expect(closed.replies).toHaveLength(1);
+  });
+
+  it("compares a fork's branch with the fix branch", async () => {
+    const forked = await fixOnce({
+      files: { [HEAD]: { "src/math.ts": MATH_TS } }, path: "src/math.ts", line: 2, suggestion: "  return 1;",
+      intercept: async (_method, path, next) => {
+        const response = await next();
+        if (!path.endsWith(`/pulls/${PR}`)) return response;
+        const pr = (await response.json()) as any;
+        return json({ ...pr, head: { ...pr.head, ref: "patch-1", repo: { full_name: "contributor/lib" } } });
+      },
+    });
+    expect(forked.job.status).toBe("completed");
+    expect(forked.comments[0].body).toContain("/lib/compare/contributor:patch-1...prunae/fix-pr-41-");
   });
 });
 

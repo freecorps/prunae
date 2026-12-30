@@ -105,6 +105,8 @@ interface RepoFileBase {
 export interface RepoTextFile extends RepoFileBase {
   kind: "text";
   text: string;
+  /** The file starts with a UTF-8 byte order mark, which `text` leaves out. */
+  bom?: true;
 }
 
 export interface RepoBinaryFile extends RepoFileBase {

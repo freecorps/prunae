@@ -290,6 +290,15 @@ describe("patches and suggestions", () => {
     expect(diff).toContain("@@ -26,5 +26,5 @@");
   });
 
+  it("keeps every line ending, also in files that mix them", () => {
+    expect(applyLineReplacement("a\r\nb\r\nc\r\n", 2, 2, "x\ny")).toBe("a\r\nx\r\ny\r\nc\r\n");
+    expect(applyLineReplacement("a\nb\r\nc\nd\r\n", 2, 3, "x\ny\nz")).toBe("a\nx\r\ny\nz\nd\r\n");
+    expect(applyLineReplacement("a\nb\r\nc\n", 2, 2, "")).toBe("a\nc\n");
+    expect(applyLineReplacement("a\r\nb", 2, 2, "x\r\ny")).toBe("a\r\nx\r\ny");
+    expect(applyLineReplacement("a\r\nb", 2, 2, "")).toBe("a");
+    expect(applyLineReplacement("a\r\nb\r\n", 2, 2, "b")).toBe("a\r\nb\r\n");
+  });
+
   it("rejects ranges outside the file", () => {
     expect(() => applyLineReplacement(original, 0, 1, "x")).toThrow(RangeError);
     expect(() => applyLineReplacement(original, 2, 9, "x")).toThrow(RangeError);

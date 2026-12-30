@@ -1203,7 +1203,9 @@ export class GitHubClient {
       throw invalid("file content is not valid base64");
     }
     const text = decodeUtf8Text(bytes);
-    return text === null ? { kind: "binary", ...meta, bytes } : { kind: "text", ...meta, text };
+    if (text === null) return { kind: "binary", ...meta, bytes };
+    const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+    return { kind: "text", ...meta, text, ...(bom ? { bom } : {}) };
   }
 
   /** Convenience wrapper: UTF-8 text of a regular file, or `null` when missing, binary, oversized or not a file. */
