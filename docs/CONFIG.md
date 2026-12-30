@@ -50,6 +50,11 @@ layer. The review always runs. Invalid values or keys inside `review:` never aff
 `visual`. A YAML syntax error is different: it makes the whole file unreadable, so the checks run reports the broken
 configuration (as it did before review profiles existed) and the review ignores the file's settings with a warning.
 
+Each check under `checks:` is judged on the changed files its `paths` match (all of them without `paths`). One prompt holds
+up to 60,000 characters of diff. When the checks' files together exceed that, each set of files gets its own call. A check
+whose own files do not fit is reported as not evaluated, unless what was read already breaks it. That makes the gate
+`warn` and withholds the approval, so give checks narrow `paths`, especially where large lockfiles or generated files change.
+
 Dashboard edits are stricter: the API rejects the whole edit if any value is invalid.
 
 ## Cost guard: `repoFileOverrides`

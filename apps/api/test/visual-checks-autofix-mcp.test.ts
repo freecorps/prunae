@@ -10,7 +10,7 @@ import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { signGitHubPayload } from "../src/github/signature.ts";
 import { compareVersions, fixedVersionFor } from "../src/checks/osv.ts";
-import { CHECKS_SYSTEM_PROMPT } from "../src/checks/runner.ts";
+import { CHECKS_SYSTEM_PROMPT, evaluateNaturalLanguageChecks, parsePrunaeConfig } from "../src/checks/runner.ts";
 import { MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
 import { DIAGNOSTICS_ELEMENT_ID, screenshotKey } from "../src/visual/browserRendering.ts";
@@ -821,6 +821,47 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
 
 const MATH_TS = ["export function total(a: number, b: number): number {", "  return a * b;", "}", ""].join("\n");
 const CI_YML = ["name: ci", "on: [push]", "jobs: {}", ""].join("\n");
+
+describe("#28 checks on a diff larger than one prompt", () => {
+  const section = (path: string, size: number) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${path}${"x".repeat(size)}\n`;
+  const evaluate = async (diff: string, config: string, options: { omitted?: string[]; passed?: boolean } = {}) => {
+    const { checks } = parsePrunaeConfig(config);
+    const prompts: string[] = [];
+    const { results } = await evaluateNaturalLanguageChecks({
+      title: "t", checks, diff, model: "m", maxDiffChars: 1_000, ...(options.omitted ? { omitted: options.omitted } : {}),
+      complete: async (request) => {
+        const prompt = String(request.messages[1]!.content);
+        prompts.push(prompt);
+        const asked = checks.filter((c) => prompt.includes(`name: "${c.name}"`));
+        return { text: "", toolCalls: [{ id: "1", name: "submit_check_results", arguments: JSON.stringify({ results: asked.map((c) => ({ name: c.name, passed: options.passed ?? true, reason: "seen" })) }) }], usage: {} } as any;
+      },
+    });
+    return { prompts, outcomes: results.map((r) => [r.name, r.outcome]), results };
+  };
+  const TWO = "checks:\n  - name: A\n    instructions: a\n    paths: [a/**]\n    blocking: true\n  - name: B\n    instructions: b\n    paths: [b/**]\n";
+
+  it("shows each check only the files it covers, in one call while they fit", async () => {
+    const small = await evaluate(section("a/1.ts", 10) + section("b/1.ts", 10) + section("c/1.ts", 5_000), TWO);
+    expect(small.prompts).toHaveLength(1);
+    expect(small.prompts[0]).not.toContain("c/1.ts");
+    const large = await evaluate(section("a/1.ts", 700) + section("b/1.ts", 700), TWO);
+    expect(large.outcomes).toEqual([["A", "pass"], ["B", "pass"]]);
+    expect(large.prompts.map((p) => [p.includes("a/1.ts"), p.includes("b/1.ts")]).sort()).toEqual([[false, true], [true, false]]);
+  });
+
+  it("never passes a check without reading all of its files", async () => {
+    const diff = section("b/1.ts", 10) + section("a/1.ts", 700) + section("a/2.ts", 700);
+    const cut = await evaluate(diff, TWO);
+    expect(cut.outcomes).toEqual([["A", "error"], ["B", "pass"]]);
+    expect(cut.results[0]!.reason).toBe("1 changed file(s) could not be read in full: a/2.ts");
+    // A violation in the files it did read stands.
+    expect((await evaluate(diff, TWO, { passed: false })).outcomes).toEqual([["A", "fail"], ["B", "fail"]]);
+    // One file over the limit, or a patch GitHub left out: nothing to ask the model.
+    const none = await evaluate(section("a/1.ts", 5_000), TWO.split("  - name: B")[0]!);
+    expect(none).toMatchObject({ prompts: [], outcomes: [["A", "error"]] });
+    expect((await evaluate(section("b/1.ts", 10), TWO, { omitted: ["a/1.ts"] })).outcomes).toEqual([["A", "error"], ["B", "pass"]]);
+  });
+});
 
 describe("#28 fixed version of an advisory", () => {
   const affected = (ecosystem: string, name: string, ...ranges: Record<string, string>[][]) =>
