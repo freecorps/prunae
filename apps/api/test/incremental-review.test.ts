@@ -1175,6 +1175,27 @@ describe("state across rounds", () => {
     }
   });
 
+  it("does not take the files of a newer push for files GitHub left out of the diff", async () => {
+    const shard = "org:gate-newer-manifest";
+    const base = "5".repeat(40);
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 }, prManifests: { [H2]: FULL_INVOICE_H2 + DELTA_TAX },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE }, [`${base}...${H2}`]: { status: "ahead", diff: FULL_INVOICE_H2 } } };
+    HEAD_FILES[".prunae.yaml"] = "checks:\n  - name: Tax rates\n    instructions: Rates come from the law.\n    paths: [src/billing/tax.ts]\n    blocking: true\n";
+    try {
+      await setup(shard, repo, () => submit([]));
+      setReviewRuntime({ ...getReviewRuntime(), sleep: async () => undefined });
+      await round(shard, H1, "opened", base);
+      repo.head = H2;
+      repo.headReads = Array.from({ length: 20 }, () => H3);
+      const second = await round(shard, H2, "synchronize", base);
+      expect(second.review.diffMode).toBe("incremental");
+      const runs = await ok("query", "checks:listByReview", { reviewId: second.review._id }, shard);
+      expect(runs.flatMap((r: any) => r.checks)).toEqual([]);
+    } finally {
+      delete HEAD_FILES[".prunae.yaml"];
+    }
+  });
+
   it("evaluates no merge gate, and approves nothing, when the full PR diff cannot be read", async () => {
     const shard = "org:gate-no-diff";
     const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 }, compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE } } };

@@ -881,7 +881,8 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
         httpMetadata: { contentType: "text/x-diff; charset=utf-8" },
         customMetadata: { reviewId, headSha: review.headSha, baseSha: review.baseSha },
       });
-      const pullFiles = whole.files ?? await listFiles();
+      // GitHub lists the files of the current head only.
+      const pullFiles = whole.files ?? (pull.head.sha === review.headSha ? await listFiles() : null);
       if (!pullFiles) warnings.push("GitHub file manifest unavailable. The merge gate may miss files GitHub left out of the diff.");
       wholeDiff = { key, omitted: leftOut(pullFiles, parseUnifiedDiff(whole.diff)) };
     } catch (error) {
