@@ -367,7 +367,12 @@ function browserEmberClient(baseUrl: string): EmberClient | null {
   const cached = clients.get(baseUrl);
   if (cached) return cached;
   try {
-    const client = new EmberClient({ url: baseUrl, defaultShard: "global:main" });
+    const client = new EmberClient({
+      url: baseUrl,
+      defaultShard: "global:main",
+      // The API judges the shard before the socket reaches it (`admitShard`), so the token has to come with the upgrade.
+      tokenInUpgrade: true,
+    });
     clients.set(baseUrl, client);
     return client;
   } catch {
@@ -439,11 +444,16 @@ export function PrunaeEmberProvider({
   }, [api, hasInitial]);
 
   // Ember identity follows the Better Auth session: short-lived JWTs from `/api/auth/token` (they carry the org claim).
+  const liveUserId = session?.mode === "live" ? session.user.id : null;
+  const authUserRef = useRef<string | null>(null);
   useEffect(() => {
     if (!client) return;
-    if (session?.mode === "live") client.setAuth(() => api.token());
-    else client.clearAuth();
-  }, [api, client, session?.mode, activeOrgId]);
+    const before = authUserRef.current;
+    authUserRef.current = liveUserId;
+    if (liveUserId === null) client.clearAuth();
+    // Somebody else's session: nothing of the one before stays on the screen while the new token is on its way.
+    else client.setAuth(() => api.token(), { otherPerson: before !== null && before !== liveUserId });
+  }, [api, client, liveUserId]);
 
   const orgs = useMemo(() => session?.orgs ?? [], [session]);
   const activeOrg =
@@ -455,7 +465,8 @@ export function PrunaeEmberProvider({
       writeStored(ACTIVE_ORG_KEY, orgId);
       if (session?.mode === "live" && !orgId.startsWith("personal_")) {
         void api.setActiveOrganization(orgId).then(() => {
-          client?.setAuth(() => api.token());
+          // The same user with another `org` claim: only what the claim routes starts over.
+          client?.setAuth(() => api.token(), { samePerson: true });
         });
       }
     },
@@ -546,7 +557,7 @@ export function PrunaeEmberProvider({
         if (match && ghOrg.installationId !== undefined) {
           preferredOrgId ??= match.id;
           await api.setActiveOrganization(match.id);
-          client.setAuth(() => api.token());
+          client.setAuth(() => api.token(), { samePerson: true });
           try {
             const res = await client.action(SYNC_FROM_GITHUB_REF, {
               githubInstallationId: ghOrg.installationId,
@@ -567,7 +578,7 @@ export function PrunaeEmberProvider({
         await api.setActiveOrganization(targetOrgId);
         setActiveOrgId(targetOrgId);
         writeStored(ACTIVE_ORG_KEY, targetOrgId);
-        client.setAuth(() => api.token());
+        client.setAuth(() => api.token(), { samePerson: true });
       }
       setSession((prev) =>
         prev ? { ...prev, orgs: refreshed.length > 0 ? refreshed : prev.orgs, activeOrgId: targetOrgId } : prev,

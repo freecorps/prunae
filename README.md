@@ -23,7 +23,7 @@
 | Path | Description |
 |---|---|
 | `packages/core` | Pure TypeScript domain engine (`@freecorps/prunae-core`): unified diff parser, file filter, hunk line-mapper, PR chunker, zero-dep symbol/import extractor, secret scanner, Mermaid walkthrough, grouping/verdict, quality scoring, dependency parser & autofix path guards |
-| `apps/api` | Ember `0.12.x` backend (`@freecorps/prunae-api`): 279 functions & 41 tables across `global:main` routing directory and isolated per-org SQLite Durable Objects (`org:<key>`), R2 storage, Workflows, Workpool, Webhooks, Audit & MCP |
+| `apps/api` | Ember `0.13.x` backend (`@freecorps/prunae-api`): 279 functions & 41 tables across `global:main` routing directory and isolated per-org SQLite Durable Objects (`org:<key>`), R2 storage, Workflows, Workpool, Webhooks, Audit & MCP |
 | `apps/web` | Reactive web dashboard + Cloudflare Worker same-origin proxy (`@freecorps/prunae-web`): Overview/Onboarding, Live Reviews & Findings, Repositories, Ask `@prunae` Chat, Quality Lab, Learned Rules, Costs & Models, Settings |
 | `packages/cli` | `prunae review` (`@freecorps/prunae-cli`): sends local changes for a private review before a push |
 | `docs/PLAN.md` | Product specification & roadmap |

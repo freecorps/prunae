@@ -17,12 +17,12 @@ components freshly using Ember and FreeCorps conventions.
 |---|---|---|
 | `packages/core` | `@freecorps/prunae-core` | Pure, runtime-agnostic TypeScript: unified diff parser, file filters, PR chunking, finding/verdict/grouping logic, token & OpenDesign cost math. Zero `node:*` or Cloudflare-only imports. |
 | `packages/cli` | `@freecorps/prunae-cli` | The `prunae review` command (Node). The only package that runs local Git, always with fixed arguments and no shell. Never logs the token or sends anything it did not list first. |
-| `apps/api` | `@freecorps/prunae-api` | Ember `0.12.x` backend: schema, `global:main` webhook directory, per-org shard functions, GitHub App auth & API client, LLM gateway, `@freecorps/ember-workflows` staged pipeline, `@freecorps/ember-workpool` concurrency governor, `@freecorps/ember-agent` PR chat. |
+| `apps/api` | `@freecorps/prunae-api` | Ember `0.13.x` backend: schema, `global:main` webhook directory, per-org shard functions, GitHub App auth & API client, LLM gateway, `@freecorps/ember-workflows` staged pipeline, `@freecorps/ember-workpool` concurrency governor, `@freecorps/ember-agent` PR chat. |
 | `apps/web` | `@freecorps/prunae-web` | Reactive dashboard: Vite+ (`vp`), React 19, Tailwind CSS, Better Auth client, `@freecorps/ember-react`. Must remain same-origin with `apps/api`. |
 
 ## Stack & Ember conventions
 
-- **Backend = Ember (`@freecorps/ember-*` `^0.12.3`).** Use Ember's SQLite Durable Objects, R2 files, Workflows,
+- **Backend = Ember (`@freecorps/ember-*` `^0.13.5`).** Use Ember's SQLite Durable Objects, R2 files, Workflows,
   Workpool, Agent, Webhooks, Audit, and Auth components. Never introduce external databases, Redis, or separate queue
   services.
 - **No subprocesses or native binaries.** Everything in `apps/api` and `packages/core` must run in Cloudflare `workerd`
@@ -37,6 +37,8 @@ components freshly using Ember and FreeCorps conventions.
     `repoDirectory`, `webhookDeliveries`), then dispatch all tenant work into `org:<orgShardKey>`.
   - Tenant data (`repositories`, `llmEndpoints`, `reviews`, `reviewParts`, `findings`, `learnedRules`, `usageLedger`)
     never lives on `global:main`.
+- **Shards a client may reach:** `admitShard` (`apps/api/src/auth/admitShard.ts`) refuses every shard but the caller's
+  active organization and `global:main` before it is made. A new shard kind that clients reach has to be admitted there.
 - **Ember generated types:** `apps/api/ember/*.ts` must import builders, `components`, and context types from
   `./_generated/server` and typed function references from `./_generated/api`. Never cast string function names as
   `any`. `_generated/` is gitignored; run `bun run --filter '@freecorps/prunae-api' codegen` after changing function
@@ -60,12 +62,19 @@ components freshly using Ember and FreeCorps conventions.
   - `motion` (`motion/react`) for spring/layout transitions, `@number-flow/react` for live numbers, and plain SVG/CSS
     bars for charts (add `recharts` back only when a chart genuinely needs axes and tooltips). Split views use
     shadcn `Resizable`; mobile detail surfaces use the vaul `Drawer`.
-- **Installed skills (`.claude/skills/`):** Emil Kowalski's design-engineering & animation skills (`emil-design-eng`,
+- **Installed design skills (`.claude/skills/`):** Emil Kowalski's design-engineering & animation skills (`emil-design-eng`,
   `animate`, `choreograph`, `review-animations`, `animation-performance`, `animation-vocabulary`, `ask-sonner`,
   `break-ui`, `find-animation-opportunities`, `gestures`, `improve-animations`, `pick-ui-library`, `prototype`,
   `remove-animations`). Read and apply `emil-design-eng`, `animate`, and `animation-performance` before building or
   polishing UI views — animations must feel purposeful, crisp (<250ms UI transitions, compositor-only properties), and
   respect `prefers-reduced-motion`.
+
+## Ember skills
+
+`.claude/skills/ember*` come from `freecorps/ember` (`npx skills update` brings the text of the newest Ember). Read `ember`
+before changing `apps/api/ember` or the web app's Ember client, and `ember-auth`, `ember-components` or `ember-testing`
+when the work touches them. `ember-setup` and `ember-migrate-convex` are for other projects: Prunae already runs on Ember.
+The skills describe Ember in general; where they differ from this file, this file wins.
 
 ## Worktrees
 

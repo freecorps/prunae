@@ -17,25 +17,9 @@
 import { EmberError, v } from "@freecorps/ember-server";
 import { Webhooks } from "@freecorps/ember-webhooks";
 import type { Doc, Id } from "./_generated/dataModel";
-import { components, fromAuth, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { components, fromAuth, internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 
 export const hooks = new Webhooks(components.webhooks);
-
-/**
- * `Webhooks` picks sync vs. async results from the ctx's shape, and Ember's generic `runQuery` signature also matches
- * its async shape. Inside a query or mutation the calls are synchronous at runtime (`"db" in ctx`), so they go through
- * this sync view of the same ctx.
- */
-type SyncReadView = { db: unknown; runQuery(fn: unknown, args?: unknown): unknown };
-type SyncWriteView = SyncReadView & { runMutation(fn: unknown, args?: unknown): unknown };
-
-export function txView(ctx: MutationCtx): SyncWriteView {
-  return ctx as unknown as SyncWriteView;
-}
-
-export function readView(ctx: QueryCtx): SyncReadView {
-  return ctx as unknown as SyncReadView;
-}
 
 export const OUTBOUND_EVENTS = ["review.completed", "finding.critical", "check.failed", "digest.weekly"] as const;
 export type OutboundEvent = (typeof OUTBOUND_EVENTS)[number];
@@ -102,7 +86,7 @@ export function emitReviewEvents(ctx: MutationCtx, reviewId: Id<"reviews">): { e
   if (!repo) return { events: [], deliveries: 0 };
   const events: string[] = [];
   let deliveries = 0;
-  const sent = hooks.send(txView(ctx), "review.completed", reviewCompletedPayload(review, repo));
+  const sent = hooks.send(ctx, "review.completed", reviewCompletedPayload(review, repo));
   events.push("review.completed");
   deliveries += sent.deliveries.length;
   const critical = ctx.db
@@ -111,7 +95,7 @@ export function emitReviewEvents(ctx: MutationCtx, reviewId: Id<"reviews">): { e
     .collect()
     .filter((f) => f.severity === "critical" && f.status === "posted");
   for (const finding of critical.slice(0, 25)) {
-    const one = hooks.send(txView(ctx), "finding.critical", {
+    const one = hooks.send(ctx, "finding.critical", {
       findingId: finding._id,
       reviewId,
       repository: repo.fullName,
@@ -134,7 +118,7 @@ export function emitCheckFailed(ctx: MutationCtx, checkRunId: Id<"checkRuns">): 
   const run = ctx.db.get(checkRunId);
   if (!run || run.decision !== "block") return 0;
   const repo = ctx.db.get(run.repoId);
-  const sent = hooks.send(txView(ctx), "check.failed", {
+  const sent = hooks.send(ctx, "check.failed", {
     checkRunId,
     reviewId: run.reviewId,
     repository: repo?.fullName ?? null,
@@ -163,10 +147,10 @@ export const createEndpoint = mutation({
   shard: { org: fromAuth("org") },
   args: { url: v.string(), events: v.optional(v.array(v.string())), description: v.optional(v.string()) },
   handler: (ctx, args) => {
-    if (hooks.endpoints(readView(ctx)).length >= MAX_ENDPOINTS) invalid(`An organization can have at most ${MAX_ENDPOINTS} webhook endpoints.`);
+    if (hooks.endpoints(ctx).length >= MAX_ENDPOINTS) invalid(`An organization can have at most ${MAX_ENDPOINTS} webhook endpoints.`);
     const events = cleanEvents(args.events) ?? [...OUTBOUND_EVENTS];
     const description = args.description?.trim().slice(0, 200);
-    return hooks.createEndpoint(txView(ctx), { url: cleanUrl(args.url), events, ...(description ? { description } : {}) });
+    return hooks.createEndpoint(ctx, { url: cleanUrl(args.url), events, ...(description ? { description } : {}) });
   },
 });
 
@@ -175,7 +159,7 @@ export const updateEndpoint = mutation({
   args: { endpointId: v.string(), url: v.optional(v.string()), events: v.optional(v.array(v.string())), description: v.optional(v.string()) },
   handler: (ctx, args) => {
     const events = cleanEvents(args.events);
-    return hooks.updateEndpoint(txView(ctx), args.endpointId, {
+    return hooks.updateEndpoint(ctx, args.endpointId, {
       ...(args.url !== undefined ? { url: cleanUrl(args.url) } : {}),
       ...(events !== undefined ? { events } : {}),
       ...(args.description !== undefined ? { description: args.description.trim().slice(0, 200) } : {}),
@@ -186,27 +170,27 @@ export const updateEndpoint = mutation({
 export const setEndpointEnabled = mutation({
   shard: { org: fromAuth("org") },
   args: { endpointId: v.string(), enabled: v.boolean() },
-  handler: (ctx, { endpointId, enabled }) => hooks.setEnabled(txView(ctx), endpointId, enabled),
+  handler: (ctx, { endpointId, enabled }) => hooks.setEnabled(ctx, endpointId, enabled),
 });
 
 /** Every endpoint of the org (secrets never leave the component). */
 export const listEndpoints = query({
   shard: { org: fromAuth("org") },
   args: {},
-  handler: (ctx) => hooks.endpoints(readView(ctx)),
+  handler: (ctx) => hooks.endpoints(ctx),
 });
 
 /** A new signing secret (shown once); the previous one keeps signing for `graceMs` (default 24 h). */
 export const rotateSecret = mutation({
   shard: { org: fromAuth("org") },
   args: { endpointId: v.string(), graceMs: v.optional(v.number()) },
-  handler: (ctx, { endpointId, graceMs }) => hooks.rotateSecret(txView(ctx), endpointId, graceMs !== undefined ? { graceMs: Math.max(0, graceMs) } : {}),
+  handler: (ctx, { endpointId, graceMs }) => hooks.rotateSecret(ctx, endpointId, graceMs !== undefined ? { graceMs: Math.max(0, graceMs) } : {}),
 });
 
 export const deleteEndpoint = mutation({
   shard: { org: fromAuth("org") },
   args: { endpointId: v.string() },
-  handler: (ctx, { endpointId }) => hooks.deleteEndpoint(txView(ctx), endpointId),
+  handler: (ctx, { endpointId }) => hooks.deleteEndpoint(ctx, endpointId),
 });
 
 /** Deliveries newest first (all, by status, or of one endpoint). */
@@ -218,7 +202,7 @@ export const listDeliveries = query({
     limit: v.optional(v.number()),
   },
   handler: (ctx, { endpointId, status, limit }) =>
-    hooks.deliveries(readView(ctx), {
+    hooks.deliveries(ctx, {
       ...(endpointId !== undefined ? { endpointId } : {}),
       ...(status !== undefined ? { status } : {}),
       paginationOpts: { cursor: null, numItems: Math.max(1, Math.min(100, Math.floor(limit ?? 50))) },
@@ -228,5 +212,5 @@ export const listDeliveries = query({
 export const replayDelivery = mutation({
   shard: { org: fromAuth("org") },
   args: { deliveryId: v.string() },
-  handler: (ctx, { deliveryId }) => hooks.replay(txView(ctx), deliveryId),
+  handler: (ctx, { deliveryId }) => hooks.replay(ctx, deliveryId),
 });

@@ -8,7 +8,7 @@
 import { v } from "@freecorps/ember-server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, mutation, query, type QueryCtx } from "./_generated/server";
-import { hooks, txView } from "./outboundWebhooks";
+import { hooks } from "./outboundWebhooks";
 import { median, renderDigestHtml, renderDigestMarkdown, type DigestData, type DigestFinding, type DigestSeverity } from "../src/digests/render.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -173,7 +173,7 @@ export const publish = mutation({
   handler: (ctx, { now, days, orgName }) => {
     const data = buildDigestData(ctx, { now: now ?? ctx.now, days: windowDays(days), orgName: orgNameOf(orgName) });
     const markdown = renderDigestMarkdown(data);
-    const sent = hooks.send(txView(ctx), "digest.weekly", { data, markdown });
+    const sent = hooks.send(ctx, "digest.weekly", { data, markdown });
     return { data, markdown, deliveries: sent.deliveries.length };
   },
 });

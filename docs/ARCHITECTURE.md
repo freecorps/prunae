@@ -2,7 +2,7 @@
 
 ## 1. Runtime & Sharding Topology
 
-Prunae runs on **Ember (`0.12.x`)** over Cloudflare Workers + SQLite Durable Objects + R2 + Queues.
+Prunae runs on **Ember (`0.13.x`)** over Cloudflare Workers + SQLite Durable Objects + R2 + Queues.
 
 ```text
 GitHub Webhook ──► Worker HTTP (/webhooks/github)
@@ -27,6 +27,14 @@ GitHub Webhook ──► Worker HTTP (/webhooks/github)
                     ├── traces/<org>/<reviewId>/<stage>.json
                     └── fixtures/<org>/<fixtureId>/...
 ```
+
+### Which shards a client may reach
+A Durable Object is made by its first contact, so anyone who invents `org:<name>` could make one. `admitShard`
+(`apps/api/src/auth/admitShard.ts`) is asked in the Worker before the shard is reached: a client gets the organization of
+its token's `org` claim and `global:main`, and anything else is a 403 `shard_refused`. It adds to `fromAuth("org")` and
+replaces no check. Webhooks, jobs and `ctx.onShard` are not asked. The dashboard sends its token with the socket's upgrade
+(`tokenInUpgrade`), as a subprotocol: Workers Logs may keep that header, so whoever reads the logs can see a token for the
+minutes it is good.
 
 ### Why `global:main` is strictly a thin directory
 Unauthenticated GitHub webhooks carry no user JWT (and Ember's global directory feature is tracked in
