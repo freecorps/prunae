@@ -1,5 +1,5 @@
 /**
- * Redaction of private keys and of tokens named in text.
+ * Redaction of private keys, and of credentials recognized by the word before them (`Bearer …`, `token …`).
  *
  * Redacted text is still read: a review part goes to the model after it. So only key material is hidden, code that
  * merely mentions a `BEGIN` mark stays, and the text keeps its line count, or every line number after a key would shift.
@@ -142,4 +142,27 @@ export function redactPem(text: string, options: { privateOnly?: boolean } = {})
     pieces[i] = out + pieces[i]!.slice(at);
   }
   return { text: pieces.join(""), redactions };
+}
+
+/** Whether a word after "token" is a credential (random text) rather than prose, a path or an identifier. */
+export function looksLikeCredential(value: string): boolean {
+  if (value.length < 8) return false;
+  return value.split(/[._~+/=-]+/).some((part) => {
+    if (part.length < 8) return value.length >= 16 && /[a-z]\d+[a-z]|\d[a-z]+\d/i.test(part);
+    if (/^(?=\D*\d)[0-9a-f]+$/i.test(part)) return true;
+    // Words may end in a few digits (`sha256`); a credential has them anywhere, or no word that short.
+    if (!/^[A-Za-z]{1,20}\d{0,4}$/.test(part)) return true;
+    // Random case changes every other letter; `camelCase` does not.
+    const humps = part.split(/(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/);
+    return part.length / humps.length < 3;
+  });
+}
+
+/** Words that follow "Bearer" in prose ("Bearer token", "Bearer authentication"). */
+const BEARER_PROSE = /^(?:[A-Za-z]{1,7}|[A-Z]?[a-z]{4,14}(?:tions?|ials?|ing|ed|ers?|ments?))?$/;
+
+/** Masks the value of `Bearer <value>`, on one line, unless it is a plain word. */
+export function redactBearer(text: string, mask: string): string {
+  return text.replace(/\b(Bearer)([ \t]+)([A-Za-z0-9._~+/=-]+)/gi, (match, name: string, space: string, value: string) =>
+    BEARER_PROSE.test(value.replace(/^[._~+/=-]+|[._~+/=-]+$/g, "")) ? match : `${name}${space}${mask}`);
 }
