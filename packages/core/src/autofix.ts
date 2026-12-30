@@ -6,6 +6,7 @@
  * CI workflows (unless explicitly allowed) or secret files, never escapes the repository root, and never commits a
  * credential.
  */
+import { redactPem } from "./redact.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Path safety
@@ -157,7 +158,6 @@ export function buildAutofixCommitMessage(input: {
 const REDACTED = "[REDACTED]";
 
 const SECRET_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END[^-]*-----|$)/g,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,255}|github_pat_[A-Za-z0-9_]{20,255})\b/g,
   /\bsk-(?:proj-|ant-|amr-|svcacct-|admin-|live-)?[A-Za-z0-9_-]{20,}/g,
@@ -188,8 +188,7 @@ function placeholder(value: string): boolean {
  * obvious placeholders are left alone.
  */
 export function redactAutofixSecrets(text: string): RedactionResult {
-  let redactions = 0;
-  let out = text;
+  let { text: out, redactions } = redactPem(text, { privateOnly: true });
   for (const pattern of SECRET_PATTERNS) {
     out = out.replace(pattern, () => {
       redactions += 1;
