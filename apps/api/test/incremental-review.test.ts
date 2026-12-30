@@ -226,6 +226,8 @@ interface FakeRepo {
   headReads?: (string | null)[];
   /** Full PR diff per head. */
   prDiffs: Record<string, string>;
+  /** Files of the PR's manifest per head, when GitHub left some out of the diff. */
+  prManifests?: Record<string, string>;
   /** `base...head` → comparison status and unified diff. */
   compares: Record<string, { status: "ahead" | "behind" | "identical" | "diverged"; manifestDiff?: string; diff?: string }>;
 }
@@ -245,7 +247,7 @@ function fakeGitHub(repo: FakeRepo) {
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname;
 
     if (path.endsWith("/files")) {
-      const rows = manifest(repo.prDiffs[repo.head] ?? "");
+      const rows = manifest(repo.prManifests?.[repo.head] ?? repo.prDiffs[repo.head] ?? "");
       if (!repo.refuseDiff) return json(rows);
       const page = Number(url.searchParams.get("page") ?? 1);
       const reply = json(rows.slice((page - 1) * 100, page * 100).map(f => f.status === "renamed"
@@ -1141,6 +1143,33 @@ describe("state across rounds", () => {
       expect(gateRuns(github)).toEqual([[H1, "failure"], [H2, "failure"]]);
       const [gate] = await ok("query", "checks:listByReview", { reviewId: second.review._id }, shard);
       expect(gate.reasons.join()).toMatch(/GHSA-bad.*No unrounded totals/);
+    } finally {
+      delete HEAD_FILES[".prunae.yaml"];
+    }
+  });
+
+  it.each(["same", "moved"])("fails a check over a file GitHub left out of the diff on a follow-up round (%s base)", async (kind) => {
+    const shard = "org:gate-left-out-" + kind;
+    // Bases of their own: file snapshots are kept per commit.
+    const from = (kind === "same" ? "8" : "7").repeat(40);
+    const to = kind === "same" ? from : "6".repeat(40);
+    const all = FULL_INVOICE_H2 + DELTA_TAX;
+    const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 }, prManifests: { [H2]: all },
+      compares: {
+        [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE, manifestDiff: DELTA_INVOICE + DELTA_TAX },
+        [`${from}...${to}`]: { status: "ahead", diff: "" },
+        [`${to}...${H2}`]: { status: "ahead", diff: FULL_INVOICE_H2 },
+      } };
+    HEAD_FILES[".prunae.yaml"] = "checks:\n  - name: Tax rates\n    instructions: Rates come from the law.\n    paths: [src/billing/tax.ts]\n    blocking: true\n";
+    try {
+      const { github } = await setup(shard, repo, () => submit([]));
+      await round(shard, H1, "opened", from);
+      repo.head = H2;
+      const second = await round(shard, H2, "synchronize", to);
+      expect(second.review.diffMode).toBe("incremental");
+      const [gate] = await ok("query", "checks:listByReview", { reviewId: second.review._id }, shard);
+      expect(gate?.checks).toMatchObject([{ name: "Tax rates", outcome: "error", reason: expect.stringContaining("src/billing/tax.ts") }]);
+      expect(gateRuns(github).at(-1)?.[0]).toBe(H2);
     } finally {
       delete HEAD_FILES[".prunae.yaml"];
     }

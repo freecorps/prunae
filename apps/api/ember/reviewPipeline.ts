@@ -862,8 +862,9 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   });
 
   const files = parseUnifiedDiff(diff);
+  const listFiles = async () => await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
   if (!incremental && !expected) {
-    expected = await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
+    expected = await listFiles();
     if (!expected) warnings.push("GitHub file manifest unavailable. Coverage is unknown.");
   }
   const leftOut = (entries: readonly PullRequestFile[] | null, present: readonly DiffFile[]) => {
@@ -880,7 +881,9 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
         httpMetadata: { contentType: "text/x-diff; charset=utf-8" },
         customMetadata: { reviewId, headSha: review.headSha, baseSha: review.baseSha },
       });
-      wholeDiff = { key, omitted: leftOut(whole.files, whole.files ? parseUnifiedDiff(whole.diff) : []) };
+      const pullFiles = whole.files ?? await listFiles();
+      if (!pullFiles) warnings.push("GitHub file manifest unavailable. The merge gate may miss files GitHub left out of the diff.");
+      wholeDiff = { key, omitted: leftOut(pullFiles, parseUnifiedDiff(whole.diff)) };
     } catch (error) {
       warnings.push(`full PR diff unavailable, merge gate not evaluated: ${describe(error)}`);
     }

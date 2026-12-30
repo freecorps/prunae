@@ -287,13 +287,17 @@ export async function evaluateNaturalLanguageChecks(input: EvaluateChecksInput):
       const reason = `${paths.length} changed file(s) could not be read in full: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}`;
       return { name: check.name, severity: check.severity, blocking: check.blocking, outcome: "error", reason };
     };
-    if (shown.length === 0 && checks.every((c) => missing(c).length > 0)) return { results: checks.map(notRead), prompt: "" };
-    const evaluation = await evaluateTogether(input, checks, shown.map((f) => f.text).join(""));
+    // Without any of its files to read, the model could only judge a check on somebody else's.
+    const blind = checks.filter((c) => missing(c).length > 0 && !shown.some((f) => checkCovers(c, f.path)));
+    const asked = checks.filter((c) => !blind.includes(c));
+    if (asked.length === 0) return { results: blind.map(notRead), prompt: "" };
+    const evaluation = await evaluateTogether(input, asked, shown.map((f) => f.text).join(""));
     // A failure stands on the code it cites; only a pass needs every file.
     const results = evaluation.results.map((result, i) => {
-      const check = checks[i] as NaturalLanguageCheck;
+      const check = asked[i] as NaturalLanguageCheck;
       return result.outcome === "pass" && missing(check).length > 0 ? notRead(check) : result;
     });
+    results.push(...blind.map(notRead));
     return { ...evaluation, results };
   }));
   const byName = new Map(evaluations.flatMap((e) => e.results).map((r) => [r.name, r]));

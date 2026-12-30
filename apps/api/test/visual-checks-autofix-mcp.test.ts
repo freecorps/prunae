@@ -860,6 +860,10 @@ describe("#28 checks on a diff larger than one prompt", () => {
     const none = await evaluate(section("a/1.ts", 5_000), TWO.split("  - name: B")[0]!);
     expect(none).toMatchObject({ prompts: [], outcomes: [["A", "error"]] });
     expect((await evaluate(section("b/1.ts", 10), TWO, { omitted: ["a/1.ts"] })).outcomes).toEqual([["A", "error"], ["B", "pass"]]);
+    // Nor is it asked about a check none of whose files it sees, even next to one it can answer.
+    const blind = await evaluate(section("b/1.ts", 10), TWO, { omitted: ["a/1.ts"], passed: false });
+    expect(blind.outcomes).toEqual([["A", "error"], ["B", "fail"]]);
+    expect(blind.prompts.map((p) => p.includes('name: "A"'))).toEqual([false]);
   });
 });
 
