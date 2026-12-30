@@ -70,7 +70,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { components, internalAction, internalMutation, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { runPremergeChecks, type PremergeSummary } from "./checks";
 import { laneCapacity } from "./endpoints";
-import { loadPrunaeConfig } from "./githubAccess";
+import { installationIdOf, loadPrunaeConfig } from "./githubAccess";
 import { cancelLaneItem, enqueueLaneAction, estimateCallCost, governedStream, laneItemState, resolveApiKey } from "./llm";
 import { ACTIVE_REVIEW_STATUSES, pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
@@ -154,7 +154,6 @@ import type { DraftFinding, PullRequestFacts } from "../src/review/types.ts";
 
 export const workflow = new WorkflowManager(components.workflows);
 
-const GLOBAL_SHARD = "global:main";
 /** The R2 bucket type, named through `putJson` so codegen does not need the Workers types. */
 type Bucket = Parameters<typeof putJson>[0];
 const SIDE_PASSES: readonly SidePassKind[] = ["system_pass", "security_pass"];
@@ -341,15 +340,6 @@ export function bucketOf(ctx: ActionCtx): Bucket {
 
 export function describe(error: unknown): string {
   return redactText(error instanceof Error ? `${error.name === "Error" ? "" : `${error.name}: `}${error.message}` : String(error));
-}
-
-async function installationIdOf(ctx: ActionCtx, fullName: string): Promise<number | null> {
-  try {
-    const route = await ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepoRoute, { fullName });
-    return route?.githubInstallationId ?? null;
-  } catch {
-    return null;
-  }
 }
 
 /** The repository's GitHub adapter: the runtime override, else the App installation client. */

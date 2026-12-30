@@ -43,6 +43,26 @@ Unauthenticated GitHub webhooks carry no user JWT (and Ember's global directory 
 indexed lookup from `installationId` or `owner/repo` to `org:<key>`, while keeping 100% of tenant data and review
 compute isolated inside each organization's shard.
 
+### Linking an installation to an organization
+An installation starts on its GitHub login's key. `installations:linkToActiveOrg` (GitHub's setup redirect) and
+`installations:syncFromGitHub` (Sync GitHub organizations) route it to the caller's active organization, after GitHub
+confirms with the caller's own access token what they may do with it (`src/github/installationAccess.ts`):
+
+| The installation is | The caller must |
+| --- | --- |
+| already linked to this organization | have it in `GET /user/installations` |
+| not linked yet | also own the GitHub account it is installed on, or administer every repository it covers |
+| linked to another organization | also own that GitHub account, and use Sync GitHub organizations (a setup link never moves it) |
+
+- No token, a GitHub error or an answer that does not confirm access refuses the link. The token is never logged or
+  stored by these functions.
+- An account with only email and password can use a linked organization, but someone signed in with GitHub has to link
+  the installation.
+- **Self-hosted:** `GITHUB_OAUTH_CLIENT_ID` must be the client ID of the GitHub App itself (GitHub refuses
+  `/user/installations` to a separate OAuth App). Grant the App the organization permission **Members: read** so GitHub
+  tells who owns an organization. Without it, a repository admin can still make the first link, but nobody can move an
+  organization's link. An owner can reinstall the App instead, which starts an unlinked installation.
+
 ### Why large blobs always live in R2
 SQLite Durable Objects have a 10 GB shard ceiling and row read/write cost proportional to payload size (and automatic
 `v.blob()` offloading is tracked in `freecorps/ember#244`). Prunae enforces a strict rule from day one:

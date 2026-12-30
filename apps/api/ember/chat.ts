@@ -36,6 +36,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { applyFindingFeedback, rememberRejection } from "./findings";
+import { installationIdOf } from "./githubAccess";
 import { activeEndpoint, exhaustedUntil } from "../src/llm/failover.ts";
 import { enqueueLaneAction, estimateCallCost, governedStream, LLM_PRIORITY, resolveApiKey } from "./llm";
 import { ensureInstalledRepository } from "./repos";
@@ -83,7 +84,6 @@ import {
   type ParsedVerdict,
 } from "../src/threads/evidence.ts";
 
-const GLOBAL_SHARD = "global:main";
 /** The R2 bucket type, named through `SnapshotCache` so codegen does not need the Workers types. */
 type Bucket = ConstructorParameters<typeof SnapshotCache>[0]["bucket"];
 
@@ -606,15 +606,6 @@ export const runSettled = internalMutation({
 
 function describe(error: unknown): string {
   return redactText(error instanceof Error ? error.message : String(error)).slice(0, 500);
-}
-
-async function installationIdOf(ctx: ActionCtx, fullName: string): Promise<number | null> {
-  try {
-    const route = await ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepoRoute, { fullName });
-    return route?.githubInstallationId ?? null;
-  } catch {
-    return null;
-  }
 }
 
 /** The repository's GitHub adapter, or `null` when none is configured (answers are then stored, not posted). */
