@@ -72,6 +72,8 @@ export interface SessionContextValue {
   signOut: () => Promise<void>;
   /** Syncs the signed-in user's GitHub organizations & installed repos into Better Auth orgs. */
   syncGitHubOrgs?: () => Promise<{ ok: boolean; syncedOrgs: number; syncedRepos: number; error?: string }>;
+  /** The user's GitHub access token, read when a call must prove GitHub access (never stored). Null without one. */
+  githubAccessToken?: () => Promise<string | null>;
   /** The same-origin Ember client, or null where none can run (tests, server render). */
   client: EmberClient | null;
 }

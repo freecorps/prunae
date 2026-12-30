@@ -47,6 +47,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, components, fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { enqueueLaneAction, estimateCallCost, governedStream, resolveApiKey, scheduleCompletion } from "./llm";
 import { auditLog, ruleStatus } from "./rules";
+import { installationIdOf } from "./githubAccess";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
 import { coordinatePrefixes, type LlmRequest } from "../src/llm/client.ts";
@@ -86,7 +87,6 @@ import { getJson, orgKeyOfShard, putJson } from "../src/review/trace.ts";
 
 export const workflow = new WorkflowManager(components.workflows);
 
-const GLOBAL_SHARD = "global:main";
 type Bucket = Parameters<typeof putJson>[0];
 
 /** Fixtures one run may replay (two arm items each). */
@@ -499,15 +499,6 @@ export const peerRecallRepo = internalQuery({
   args: { repoId: v.id("repositories") },
   handler: (ctx, { repoId }): Doc<"repositories"> | null => ctx.db.get(repoId),
 });
-
-async function installationIdOf(ctx: ActionCtx, fullName: string): Promise<number | null> {
-  try {
-    const route = await ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepoRoute, { fullName });
-    return route?.githubInstallationId ?? null;
-  } catch {
-    return null;
-  }
-}
 
 async function githubFor(ctx: ActionCtx, repo: Doc<"repositories">): Promise<ReviewGitHub | null> {
   const runtime = getReviewRuntime();
