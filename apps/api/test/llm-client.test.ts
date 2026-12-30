@@ -1015,6 +1015,29 @@ describe("DeepSeek failure shapes", () => {
     expect(JSON.parse(repairJson('{"evidence":"call("a", "b")","line":2}')!.text)).toEqual({ evidence: 'call("a", "b")', line: 2 });
   });
 
+  it("keeps findings apart when one ends in a trailing comma", () => {
+    const finding = (path: string, comma = "") => `{"path":"${path}","line":3,"title":"T","body":"Text of ${path}."${comma}}`;
+    for (const [first, second] of [[",", ""], ["", ","], [",", ","], [" , ", ""]]) {
+      const repaired = repairJson(`{"findings":[${finding("a.ts", first)},${finding("b.ts", second)}]}`);
+      expect(repaired?.truncated).toBe(false);
+      expect((JSON.parse(repaired!.text) as { findings: { path: string; body: string }[] }).findings.map((f) => [f.path, f.body])).toEqual([["a.ts", "Text of a.ts."], ["b.ts", "Text of b.ts."]]);
+    }
+    // The same characters inside quoted code are not an end.
+    expect(JSON.parse(repairJson('{"findings":[{"evidence":"f({k: "v",}) runs","line":1}]}')!.text)).toEqual({ findings: [{ evidence: 'f({k: "v",}) runs', line: 1 }] });
+  });
+
+  it("keeps fenced arguments whose text holds a code fence", () => {
+    const value = { findings: [{ path: "a.ts", line: 3, body: "ok" }, { path: "b.ts", line: 9, body: "Use:\n```ts\nfoo()\n```\nand run it." }] };
+    const json = JSON.stringify(value, null, 1);
+    for (const raw of [json, json.replace(/\\n/g, "\n")]) {
+      for (const close of ["\n```", "```\n", ""]) {
+        expect(JSON.parse(repairJson("```json\n" + raw + close)!.text)).toEqual(value);
+      }
+    }
+    // Cut off by the output cap, then closed by the fence.
+    expect(repairJson('```json\n{"findings":[{"path":"a.ts","line":3}],"count":1\n```')).toEqual({ text: '{"findings":[{"path":"a.ts","line":3}],"count":1}', truncated: true });
+  });
+
   it("makes one non-thinking repair call for prose, and treats an inconclusive conversion as a miss", async () => {
     const prose: Completion = { toolCalls: [], text: "No defects: the change only renames a variable.", reasoning: "long analysis", finishReason: "stop" };
     const converted = (args: unknown): Completion => ({
