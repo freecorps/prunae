@@ -6,7 +6,7 @@ import { setReviewRuntime } from "../src/review/runtime.ts";
 import { signGitHubPayload } from "../src/github/signature.ts";
 import { correctionLink } from "../src/quality/corrections.ts";
 import { sameArmConfig, setQualityRuntime } from "../src/quality/backtest.ts";
-import { PEER_RULE_DRAFT_SYSTEM_PROMPT } from "../src/quality/peerRecall.ts";
+import { PEER_RULE_DRAFT_SYSTEM_PROMPT, peerCommentsFromGitHub, summarizeCommentBody } from "../src/quality/peerRecall.ts";
 
 /** One logic pass with one lookup round per part: these scenarios script a single generation call per part. */
 const SINGLE_PASS = { concernPasses: ["logic"], lookupRounds: 1, intentPass: false, fixRegressionPass: false } as const;
@@ -329,6 +329,51 @@ describe("peer recall", () => {
     // Approving the proposal in Rules shows up in the report.
     await ok("mutation", "rules:approve", { ruleId: outcome.proposalsCreated[0] }, shard);
     expect((await ok("query", "quality:listPeerRecall", {}, shard)).proposals[0].status).toBe("approved");
+  });
+
+  it("never proposes a rejected rule again after the model widened its glob, on rows from before the scope was stored too", async () => {
+    const shard = newShard("scope");
+    const llm = fakeLlm((c) => text(c.model, JSON.stringify({ rule: "Flag money arithmetic that is not rounded to whole cents.", pathGlob: "src/**", rationale: "r" })));
+    setReviewRuntime({ generation: SINGLE_PASS, llmFetch: llm.fetch });
+    const { repoId } = await setupOrg(shard);
+    const evaluate = async (prNumber: number, path: string) => {
+      await seedReview(shard, repoId, prNumber, []);
+      await ok("mutation", "quality:recordPeerComments", { repoId, prNumber, comments: [
+        { source: "p[bot]", sourceKind: "bot", sourceCommentId: `gh:${prNumber}`, path, line: 5, summary: "The tax total is never rounded to cents, so totals drift.", severity: "medium", ledToCodeChange: true },
+      ] }, shard);
+      return ok("mutation", "quality:evaluatePeerRecall", { repoId, prNumber }, shard);
+    };
+    const [ruleId] = (await evaluate(1, "src/billing/invoice.ts")).proposalsCreated;
+    const [rewritten] = await waitFor(() => rows(shard, "learnedRules"), ([rule]) => rule.pathGlob === "src/**");
+    expect(rewritten.proposalScope).toBe("src/billing/**");
+    await ok("mutation", "rules:reject", { ruleId }, shard);
+    expect(await evaluate(2, "src/billing/tax.ts")).toMatchObject({ proposalsCreated: [], proposalsLinked: [ruleId] });
+
+    // A row from before the field: its first evidence tells the scope.
+    const old = await insert(shard, "learnedRules", {
+      repoId, pathGlob: "lib/**", rule: "Flag unbounded reads.", source: "peer-recall", active: false, status: "rejected", hitCount: 0, dismissCount: 0, createdAt: 1, updatedAt: 2,
+    });
+    await insert(shard, "peerRecallEntries", {
+      repoId, prNumber: 1, path: "lib/db/read.ts", line: 1, sourceBot: "p[bot]", sourceKind: "bot", sourceCommentId: "gh:old", summary: "Unbounded read.", ledToCodeChange: true,
+      ruleProposalId: old, createdAt: 1,
+    });
+    expect(await evaluate(3, "lib/db/write.ts")).toMatchObject({ proposalsCreated: [], proposalsLinked: [old] });
+    const elsewhere = await evaluate(4, "lib/ui/button.ts");
+    expect(elsewhere).toMatchObject({ proposalsLinked: [], proposalsCreated: [expect.any(String)] });
+    // Its rewrite must not reach the next test's model.
+    await waitFor(() => rows(shard, "learnedRules"), (all) => all.find((r: any) => r._id === elsewhere.proposalsCreated[0]).pathGlob === "src/**");
+  });
+
+  it("keeps the text of a comment that is one collapsed section", () => {
+    const collapsed = "<details>\n<summary>⚠️ <b>Edge Case:</b> Requeue drops the `Map<string, number>`</summary>\n\nThe caller is left waiting.\n\n<sub><!-- bot:footer-start -->Was this helpful? React with 👍 / 👎<!-- bot:footer-end --></sub>\n\n</details>";
+    const summary = "⚠️ Edge Case: Requeue drops the Map<string, number> The caller is left waiting.";
+    expect(summarizeCommentBody(collapsed)).toBe(summary);
+    expect(summarizeCommentBody(`**Line 158**\n\n${collapsed}`)).toBe(`Line 158 ${summary}`);
+    // With a comment of its own, a collapsed section is still only detail.
+    expect(summarizeCommentBody(`The total is never rounded.\n\n${collapsed}`)).toBe("The total is never rounded.");
+    const comment = { id: 1, body: collapsed, path: "src/a.ts", line: null, originalLine: 3, inReplyToId: null, author: { login: "gitar-bot[bot]", type: "Bot" } };
+    expect(peerCommentsFromGitHub([comment])).toMatchObject([{ source: "gitar-bot[bot]", summary, ledToCodeChange: true }]);
+    expect(peerCommentsFromGitHub([{ ...comment, body: "<details></details>" }])).toEqual([]);
   });
 
   it("runs the post-merge workflow: collects outdated peer comments from GitHub and evaluates them", async () => {

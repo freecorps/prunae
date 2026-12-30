@@ -20,6 +20,9 @@ import { parseRuleDraft, validatePathGlob, validateRuleText } from "../src/rules
 
 export const auditLog = new Audit(components.audit);
 
+/** Pages of 500 audit entries looked through for the rules' history. */
+const HISTORY_PAGES = 10;
+
 const vRuleSource = v.union(v.literal("manual"), v.literal("feedback"), v.literal("peer-recall"));
 export type RuleStatus = NonNullable<Doc<"learnedRules">["status"]>;
 
@@ -81,12 +84,19 @@ export const history = query({
   shard: { org: fromAuth("org") },
   args: { ruleId: v.optional(v.id("learnedRules")), limit: v.optional(v.number()) },
   handler: (ctx, { ruleId, limit }) => {
-    const page = auditLog.list(ctx, { paginationOpts: { numItems: 500, cursor: null } });
-    return page.page
-      .filter((entry) => entry.op === "log" && typeof entry.action === "string" && entry.action.startsWith("rule."))
-      .filter((entry) => ruleId === undefined || entry.docId === ruleId)
-      .slice(0, Math.max(1, Math.min(200, limit ?? 50)))
-      .map((entry) => ({ action: entry.action ?? "", ruleId: entry.docId, actor: entry.actor, at: entry.at, data: entry.data ?? null }));
+    const wanted = Math.max(1, Math.min(200, limit ?? 50));
+    // The log also holds everything else the organization does, so one page may have none of these.
+    const entries: { action: string; ruleId: string; actor: string | null; at: number; data: unknown }[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; pages < HISTORY_PAGES && entries.length < wanted; pages++) {
+      const page: Awaited<ReturnType<typeof auditLog.list>> = auditLog.list(ctx, { op: "log", ...(ruleId !== undefined ? { docId: ruleId } : {}), paginationOpts: { numItems: 500, cursor } });
+      for (const { action, docId, actor, at, data } of page.page) {
+        if (action?.startsWith("rule.")) entries.push({ action, ruleId: docId, actor, at, data: data ?? null });
+      }
+      if (page.isDone) break;
+      cursor = page.continueCursor;
+    }
+    return entries.slice(0, wanted);
   },
 });
 
