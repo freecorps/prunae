@@ -5,6 +5,7 @@ import { DoSqlDriver } from "@freecorps/ember-runtime";
 import { createEngine, defineSchema, defineTable, type Engine } from "@freecorps/ember-server";
 import { describe, expect, it } from "vitest";
 import * as overview from "../ember/overview.ts";
+import * as reviews from "../ember/reviews.ts";
 import * as rollups from "../ember/rollups.ts";
 import schema from "../ember/schema.ts";
 import triggers from "../ember/triggers.ts";
@@ -59,7 +60,7 @@ interface Shard {
 function open(state: DurableObjectState, clock: () => number, before = false): Shard {
   const engine = createEngine({
     schema: before ? oldSchema : schema,
-    functions: before ? { testSeed } : { overview, rollups, testSeed, usage },
+    functions: before ? { testSeed } : { overview, reviews, rollups, testSeed, usage },
     driver: new DoSqlDriver(state.storage),
     now: clock,
     ...(before ? {} : { triggers }),
@@ -144,7 +145,7 @@ describe("upgrading a shard with a large ledger", () => {
       const inFlight = old.run("testSeed:review", { repoId, startedAt: NOW - HOUR / 2, usd: 3, posted: 0, active: true });
 
       const shard = open(state, () => now);
-      expect(shard.engine.migrate().staged.map((s) => `${s.table}.${s.index}`).sort()).toEqual(["reviews.cost_by_day", "usageLedger.by_hour"]);
+      expect(shard.engine.migrate().staged.map((s) => `${s.table}.${s.index}`).sort()).toEqual(["reviews.by_repo_started", "reviews.cost_by_day", "usageLedger.by_hour"]);
 
       // Before anything runs: bounded answers that say they are incomplete.
       const summary = () => shard.read("usage:summaryByEndpoint");
@@ -193,6 +194,21 @@ describe("upgrading a shard with a large ledger", () => {
       expect(shard.read("testSeed:audit").value).toEqual(audit);
       expect(summary().value).toEqual(after.value);
     }), 60_000);
+
+  it("lists a repository's reviews while Ember builds their index", () =>
+    scratch("review-index", (state) => {
+      const old = open(state, () => NOW, true);
+      old.engine.migrate();
+      const repoId = old.run("testSeed:repository", { name: "app" });
+      for (let i = 0; i < 60; i++) old.run("testSeed:review", { repoId, startedAt: NOW - ((i * 7) % 60) * HOUR, usd: 0, posted: 0 });
+
+      const shard = open(state, () => NOW);
+      shard.engine.migrate();
+      const list = () => shard.read("reviews:listByRepo", { repoId }).value.map((r: { startedAt: number }) => r.startedAt);
+      expect(list()).toHaveLength(50);
+      while (!shard.engine.backfillStep(500).done);
+      expect(list()).toEqual(Array.from({ length: 50 }, (_, i) => NOW - i * HOUR));
+    }));
 
   it("finishes when Ember builds the aggregates after the rows are stamped", () =>
     scratch("late-build", (state) => {
