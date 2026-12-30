@@ -180,10 +180,13 @@ export interface FindingGroup {
   also: FindingRow[];
 }
 
-/** Findings by severity (most severe first), duplicates of one issue folded under their first location. */
+const strongestFirst = (a: FindingRow, b: FindingRow) =>
+  SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity) || b.confidence - a.confidence;
+
+/** Findings by severity (most severe first), duplicates of one issue folded under their strongest location. */
 export function groupFindings(findings: readonly FindingRow[]): { severity: Severity; groups: FindingGroup[] }[] {
   // Drafts the critique dropped never reach the PR; findings a person dismissed stay listed, muted.
-  const visible = findings.filter((f) => f.critiqueGrade !== "dismissed");
+  const visible = findings.filter((f) => f.critiqueGrade !== "dismissed").sort(strongestFirst);
   const byKey = new Map<string, FindingGroup>();
   const groups: FindingGroup[] = [];
   for (const finding of visible) {
@@ -203,6 +206,30 @@ export function groupFindings(findings: readonly FindingRow[]): { severity: Seve
       .filter((g) => g.primary.severity === severity)
       .sort((a, b) => a.primary.path.localeCompare(b.primary.path) || a.primary.line - b.primary.line),
   })).filter((section) => section.groups.length > 0);
+}
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Coverage: what a review may claim about the diff
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+/** Why the review left work out, or `null` when every stage finished with every part. */
+export function unfinishedReason({ review, parts }: Pick<ReviewDetail, "review" | "parts">): string | null {
+  if (review.status === "failed") return "The review failed before every stage finished.";
+  if (review.status === "canceled") return "The review was canceled before every stage finished.";
+  const failed = parts.filter((p) => p.status === "failed").length;
+  if (failed > 0) return `${failed} of ${parts.length} parts failed.`;
+  return review.verdict === "partial" ? "The review is partial: it did not cover the whole diff." : null;
+}
+
+/** What an empty findings list means for this review. */
+export function noFindingsLabel(detail: Pick<ReviewDetail, "review" | "parts">): string {
+  const { review } = detail;
+  if (isRunning(review.status)) return "Findings appear here once the critique grades the drafts.";
+  const covered = `${formatInt(review.filesReviewed)} of ${formatInt(review.filesChanged)} files reviewed`;
+  const unfinished = unfinishedReason(detail);
+  if (unfinished) return `No findings to show. ${unfinished} ${covered}.`;
+  if (review.filesReviewed < review.filesChanged) return `No findings in the ${covered}.`;
+  return "No findings: nothing in this diff was worth a comment.";
 }
 
 export interface DropExplanation {
