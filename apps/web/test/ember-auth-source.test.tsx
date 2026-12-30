@@ -76,6 +76,43 @@ describe("Ember identity of the dashboard", () => {
     expect(setAuth).toHaveBeenCalledTimes(3);
   });
 
+  it("drops a page's call that waited for a switch that failed", async () => {
+    const { server, session } = renderProvider({
+      "/organization/set-active": (init) => ({ status: organizationOf(init) === "org_acme" ? 500 : 200, body: {} }),
+    });
+    const work = vi.fn(async () => "done");
+    act(() => session().setActiveOrg("org_acme"));
+    await act(async () => {
+      await expect(session().runInOrg("org_acme", work)).rejects.toThrow("changed meanwhile");
+    });
+    expect(work).not.toHaveBeenCalled();
+    expect(activated(server)).toEqual(["org_acme", "org_freecorps"]);
+    expect(session().activeOrg?.id).toBe("org_freecorps");
+    await expect(session().runInOrg("org_freecorps", work)).resolves.toBe("done");
+  });
+
+  it("does not hand a page's call to the user who signed in while it ran", async () => {
+    const { server, session } = renderProvider({
+      "/sign-out": () => ({ body: {} }),
+      "/sign-in/email": () => ({ body: {} }),
+      "/get-session": () => ({ body: { user: { id: "u_2", email: "bob@freecorps.dev" }, session: {} } }),
+      "/organization/list": () => ({ body: [{ id: "org_acme", slug: "acme", name: "Acme" }] }),
+    });
+    let finish!: (value: string) => void;
+    const running = session().runInOrg("org_freecorps", () => new Promise<string>((resolve) => (finish = resolve)));
+    const ended = expect(running).rejects.toThrow("The session ended meanwhile.");
+    await waitFor(() => expect(finish).toBeDefined());
+    await act(async () => session().signOut());
+    await act(async () => {
+      await session().signIn.email({ email: "bob@freecorps.dev", password: "x" });
+    });
+    const before = server.calls.length;
+    finish("nothing synced");
+    await ended;
+    expect(session().user?.id).toBe("u_2");
+    expect(server.calls).toHaveLength(before);
+  });
+
   describe("a GitHub sync", () => {
     const ORGS = [
       { id: "org_freecorps", slug: "freecorps", name: "FreeCorps" },
@@ -142,6 +179,54 @@ describe("Ember identity of the dashboard", () => {
       await end();
       await waitFor(() => expect(session().activeOrg?.id).toBe("org_freecorps"));
       expect(await result).toMatchObject({ ok: true });
+    });
+
+    it("ends on an organization the user is still in when the server refuses the one it synced", async () => {
+      let lists = 0;
+      const { action, server, session } = renderProvider({
+        "/list-accounts": () => ({ body: [{ id: "acc", providerId: "github" }] }),
+        "/get-access-token": () => ({ body: { accessToken: "gh" } }),
+        // Removed from Acme between the two lists.
+        "/organization/list": () => ({ body: ++lists === 1 ? ORGS : ORGS.slice(0, 1) }),
+        "/organization/set-active": (init) => ({ status: organizationOf(init) === "org_acme" ? 403 : 200, body: {} }),
+      });
+      action.mockResolvedValueOnce({ orgs: [{ ...INSTALLED, login: "acme-robotics" }] });
+      await act(async () => {
+        expect(await session().syncGitHubOrgs!()).toMatchObject({ ok: true, syncedRepos: 0 });
+      });
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(activated(server)).toEqual(["org_acme", "org_freecorps"]);
+      expect(session().activeOrg?.id).toBe("org_freecorps");
+    });
+
+    it("says so when the pick was taken, but cannot be restored at the end", async () => {
+      let acme = 0;
+      const { server, session, result, end } = await syncing({
+        "/organization/set-active": (init) => ({
+          status: organizationOf(init) === "org_acme" && ++acme > 1 ? 500 : 200,
+          body: {},
+        }),
+      });
+      act(() => session().setActiveOrg("org_acme"));
+      await end();
+      expect(await result).toMatchObject({ ok: false, error: expect.stringContaining("could not switch back") });
+      expect(activated(server)).toEqual(["org_freecorps", "org_acme", "org_acme", "org_freecorps"]);
+      expect(session().activeOrg?.id).toBe("org_freecorps");
+    });
+
+    it("does not ask for the GitHub token of the next user", async () => {
+      const provider: ReturnType<typeof renderProvider> = renderProvider({
+        "/sign-out": () => ({ body: {} }),
+        "/list-accounts": () => {
+          void provider.session().signOut();
+          return { body: [{ id: "acc", providerId: "github" }] };
+        },
+      });
+      await act(async () => {
+        expect(await provider.session().syncGitHubOrgs!()).toMatchObject({ ok: false });
+      });
+      expect(provider.server.calls.map((c) => c.path)).not.toContain("/get-access-token");
+      expect(provider.action).not.toHaveBeenCalled();
     });
 
     it("creates organizations without making them active", async () => {
