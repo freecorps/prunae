@@ -285,6 +285,12 @@ describe("a shard name that a client invents", () => {
     for (let i = 0; i < 60; i++) await ask(`org:invented-${i}`, "socket", null, "192.0.2.2");
     await expect(ask("org:invented-60", "socket", null, "192.0.2.2")).rejects.toThrow("limited");
     expect(await ask("org:alpha", "socket", null, "192.0.2.3")).toBe(true);
+    // Many other addresses do not give a limited one its lookups back.
+    for (let i = 0; i < 10_000; i++) {
+      await ask("org:invented", "socket", null, `other-${i}`);
+      if (i % 5_000 === 0) await expect(ask("org:invented", "socket", null, "192.0.2.2")).rejects.toThrow("limited");
+    }
+    await expect(ask("org:invented", "socket", null, "192.0.2.2")).rejects.toThrow("limited");
   });
 });
 

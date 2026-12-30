@@ -2,16 +2,20 @@ import type { AdmitShard } from "@freecorps/ember-server";
 
 const LOOKUPS_PER_MINUTE = 60;
 const MINUTE_MS = 60_000;
-/** Lookups of the current minute by address, in this isolate. */
+const MAX_ADDRESSES = 10_000;
+/** Lookups of the current minute by address, in this isolate. The address that asked last is the last entry. */
 const lookups = { since: 0, by: new Map<string, number>() };
 
 function mayLookUp(ipKey: string): boolean {
   const now = Date.now();
-  if (now - lookups.since >= MINUTE_MS || lookups.by.size >= 10_000) {
+  if (now - lookups.since >= MINUTE_MS) {
     lookups.since = now;
     lookups.by.clear();
   }
   const count = (lookups.by.get(ipKey) ?? 0) + 1;
+  lookups.by.delete(ipKey);
+  // Full: only the address that has been quiet longest loses its count.
+  if (lookups.by.size >= MAX_ADDRESSES) lookups.by.delete(lookups.by.keys().next().value!);
   lookups.by.set(ipKey, count);
   return count <= LOOKUPS_PER_MINUTE;
 }
