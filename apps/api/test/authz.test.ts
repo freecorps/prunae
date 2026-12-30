@@ -2,6 +2,7 @@
 // (`shard: { org: fromAuth("org") }`), and the signed-in HTTP routes (/mcp, /traces) only ever reach `org:<claim>`.
 import { SELF, env, listDurableObjectIds } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
+import { admitShard } from "../src/auth/admitShard.ts";
 
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
@@ -247,18 +248,58 @@ describe("a shard name that a client invents", () => {
   const shards = (env as unknown as { SHARD: DurableObjectNamespace }).SHARD;
   const exists = async (shard: string) => (await listDurableObjectIds(shards)).some((id) => id.equals(shards.idFromName(shard)));
 
-  it("is refused over HTTP and over a socket, and makes no Durable Object", async () => {
+  it("is refused over HTTP and makes no Durable Object", async () => {
     expect(await exists(ALPHA)).toBe(true);
     for (const shard of ["org:invented", "global:invented"]) {
       for (const headers of [JSON_ONLY, NO_ORG, ALPHA_MEMBER]) {
         expect(await rpc("query", "repos:list", {}, headers, shard), shard).toMatchObject({ status: 403, body: { error: { code: "shard_refused" } } });
       }
-      const { webSocket } = await SELF.fetch(`${BASE}/ws?shard=${shard}`, { headers: { upgrade: "websocket" } });
-      const first = new Promise((resolve) => webSocket!.addEventListener("message", (event) => resolve(JSON.parse(event.data as string))));
-      webSocket!.accept();
-      expect(await first, shard).toMatchObject({ t: "err", code: "shard_refused" });
       expect(await exists(shard), shard).toBe(false);
     }
+  });
+
+  it("is refused to a socket unless the organization exists, and lookups are limited by address", async () => {
+    // The test Worker has no Auth object, so the function is asked by itself.
+    let looked = 0;
+    const ask = async (shard: string, via: "http" | "socket", org: string | null = null, ipKey = "192.0.2.1") => {
+      const [kind, key] = shard.split(":") as [string, string];
+      return admitShard(org === null ? null : { subject: "ana", claims: { org } }, {
+        shard, kind, key, via, ipKey, ip: ipKey, env: {},
+        organizationExists: async (id, options) => {
+          if ((await options?.limit?.()) !== true) throw new Error("limited");
+          looked++;
+          return id === "alpha";
+        },
+      });
+    };
+    expect(await ask("org:alpha", "socket")).toBe(true);
+    expect(await ask("org:invented", "socket")).toBe(false);
+    expect(await ask("global:main", "socket")).toBe(true);
+    expect(await ask("global:invented", "socket")).toBe(false);
+    expect(looked).toBe(2);
+    // A caller's own organization costs no lookup, and HTTP makes none for another.
+    expect(await ask("org:alpha", "http", "alpha")).toBe(true);
+    expect(await ask("org:alpha", "http", "beta")).toBe(false);
+    expect(looked).toBe(2);
+
+    for (let i = 0; i < 60; i++) await ask(`org:invented-${i}`, "socket", null, "192.0.2.2");
+    await expect(ask("org:invented-60", "socket", null, "192.0.2.2")).rejects.toThrow("limited");
+    expect(await ask("org:alpha", "socket", null, "192.0.2.3")).toBe(true);
+  });
+});
+
+describe("a GitHub installation is bound to the organization the page meant", () => {
+  it("refuses the call when the token names another one by then, and binds nothing", async () => {
+    const githubInstallationId = 77_001;
+    await insert("global:main", "installations", { githubInstallationId, accountLogin: "alpha", accountType: "Organization", orgShardKey: "alpha", suspended: false, updatedAt: 1 });
+    const owner = async () => (await rows("global:main", "installations")).find((r) => r.githubInstallationId === githubInstallationId)?.orgShardKey;
+    for (const fn of ["installations:linkToActiveOrg", "installations:syncFromGitHub"]) {
+      const res = await rpc("action", fn, { githubInstallationId, organizationId: "alpha" }, member("beta"), "global:main");
+      expect(res.body.error, fn).toMatchObject({ code: "Forbidden", message: expect.stringContaining("changed meanwhile") });
+      expect(await owner(), fn).toBe("alpha");
+    }
+    const same = await rpc("action", "installations:linkToActiveOrg", { githubInstallationId, organizationId: "alpha" }, ALPHA_MEMBER, "global:main");
+    expect(same.body, JSON.stringify(same.body)).toMatchObject({ ok: true, value: { orgShardKey: "alpha" } });
   });
 });
 

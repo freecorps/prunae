@@ -38,7 +38,7 @@ components freshly using Ember and FreeCorps conventions.
   - Tenant data (`repositories`, `llmEndpoints`, `reviews`, `reviewParts`, `findings`, `learnedRules`, `usageLedger`)
     never lives on `global:main`.
 - **Shards a client may reach:** `admitShard` (`apps/api/src/auth/admitShard.ts`) refuses every shard but the caller's
-  active organization and `global:main` before it is made. A new shard kind that clients reach has to be admitted there.
+  active organization and `global:main` before it is made (a socket, still anonymous there: any organization that exists). A new shard kind that clients reach has to be admitted there.
 - **Ember generated types:** `apps/api/ember/*.ts` must import builders, `components`, and context types from
   `./_generated/server` and typed function references from `./_generated/api`. Never cast string function names as
   `any`. `_generated/` is gitignored; run `bun run --filter '@freecorps/prunae-api' codegen` after changing function

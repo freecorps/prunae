@@ -23,7 +23,7 @@ import { readHashParam } from "@/lib/views";
 
 const LINK_INSTALLATION_REF = makeFunctionReference<
   "action",
-  { githubInstallationId: number },
+  { githubInstallationId: number; organizationId?: string },
   { orgShardKey: string; accountLogin: string; repositoriesSynced: number }
 >("installations:linkToActiveOrg");
 
@@ -105,7 +105,10 @@ function OverviewContent() {
     const installationId = readInstallationIdFromUrl();
     if (installationId !== null && client) {
       try {
-        const res = await client.action(LINK_INSTALLATION_REF, { githubInstallationId: installationId });
+        const res = await client.action(LINK_INSTALLATION_REF, {
+          githubInstallationId: installationId,
+          ...(activeOrg ? { organizationId: activeOrg.id } : {}),
+        });
         clearInstallationIdFromUrl();
         toast.success(`Connected @${res.accountLogin}`, {
           description:
@@ -121,7 +124,7 @@ function OverviewContent() {
       }
     }
     return installed.length > 0;
-  }, [client, preview, installed.length]);
+  }, [activeOrg, client, preview, installed.length]);
 
   // If GitHub redirected back here with `?installation_id=...`, bind it to the active org automatically.
   useEffect(() => {

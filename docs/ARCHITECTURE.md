@@ -30,11 +30,12 @@ GitHub Webhook ──► Worker HTTP (/webhooks/github)
 
 ### Which shards a client may reach
 A Durable Object is made by its first contact, so anyone who invents `org:<name>` could make one. `admitShard`
-(`apps/api/src/auth/admitShard.ts`) is asked in the Worker before the shard is reached: a client gets the organization of
-its token's `org` claim and `global:main`, and anything else is a 403 `shard_refused`. It adds to `fromAuth("org")` and
-replaces no check. Webhooks, jobs and `ctx.onShard` are not asked. The dashboard sends its token with the socket's upgrade
-(`tokenInUpgrade`), as a subprotocol: Workers Logs may keep that header, so whoever reads the logs can see a token for the
-minutes it is good.
+(`apps/api/src/auth/admitShard.ts`) is asked in the Worker before the shard is reached. Over HTTP a client gets the organization
+of its token's `org` claim and `global:main`; anything else is a 403 `shard_refused`. A socket says who it is only once it
+is open, so there the organization has to exist in Better Auth (a yes is kept for a day, and new lookups are limited by
+address); a refused one gets a `shard_refused` frame and closes. Ember's `tokenInUpgrade` would send the token with the
+upgrade instead, but in a header that Workers Logs does not redact. All this adds to `fromAuth("org")` and replaces no
+check. Webhooks, jobs and `ctx.onShard` are not asked.
 
 ### Why `global:main` is strictly a thin directory
 Unauthenticated GitHub webhooks carry no user JWT (and Ember's global directory feature is tracked in

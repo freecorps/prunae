@@ -92,7 +92,10 @@ describe("auth gate", () => {
   });
 
   it("renders the app shell, navigation and org switcher for a signed-in user", async () => {
-    renderApp({ initialSession: LIVE_SESSION });
+    renderApp({
+      fetch: fakeAuthServer({ "/organization/set-active": () => ({ body: {} }) }).fetch,
+      initialSession: LIVE_SESSION,
+    });
 
     const nav = await screen.findByRole("navigation", { name: "Main" });
     for (const label of ["Overview", "Reviews", "Repositories", "Rules", "Costs & Models", "Settings"]) {

@@ -180,17 +180,27 @@ export const bindInstallationOrg = internalMutation({
 });
 
 /**
+ * The caller's active organization (the token's `org` claim). `expected` is the one the page means: the claim may have
+ * moved on while the call waited for its token, and an installation must not be bound to the organization that came next.
+ */
+function activeOrgOf(claim: unknown, expected: string | undefined, doing: string): string {
+  const orgId = typeof claim === "string" ? claim.trim() : "";
+  if (!orgId) throw new EmberError("Forbidden", `Select or create an organization before ${doing}`);
+  if (expected !== undefined && expected !== orgId) {
+    throw new EmberError("Forbidden", "The active organization changed meanwhile. Try again");
+  }
+  return orgId;
+}
+
+/**
  * Links an installed GitHub App (`?installation_id=...` after GitHub's setup redirect) to the caller's active Better
  * Auth organization so webhooks and dashboard queries target the exact same `org:<claims.org>` shard.
  */
 export const linkToActiveOrg = action({
-  args: { githubInstallationId: v.number() },
-  handler: async (ctx, { githubInstallationId }) => {
+  args: { githubInstallationId: v.number(), organizationId: v.optional(v.string()) },
+  handler: async (ctx, { githubInstallationId, organizationId }) => {
     const identity = await ctx.auth.require();
-    const orgId = typeof identity.claims?.org === "string" ? identity.claims.org.trim() : "";
-    if (!orgId) {
-      throw new EmberError("Forbidden", "Select or create an organization before linking a GitHub App installation");
-    }
+    const orgId = activeOrgOf(identity.claims?.org, organizationId, "linking a GitHub App installation");
     const bound = await ctx
       .onShard("global:main")
       .runMutation(internal.installations.bindInstallationOrg, { githubInstallationId, orgShardKey: orgId });
@@ -309,13 +319,14 @@ export const listGitHubOrgs = action({
  * via `GET /user/installations` and binds it to the active org shard first.
  */
 export const syncFromGitHub = action({
-  args: { githubInstallationId: v.optional(v.number()), githubAccessToken: v.optional(v.string()) },
-  handler: async (ctx, { githubInstallationId, githubAccessToken }) => {
+  args: {
+    githubInstallationId: v.optional(v.number()),
+    githubAccessToken: v.optional(v.string()),
+    organizationId: v.optional(v.string()),
+  },
+  handler: async (ctx, { githubInstallationId, githubAccessToken, organizationId }) => {
     const identity = await ctx.auth.require();
-    const orgId = typeof identity.claims?.org === "string" ? identity.claims.org.trim() : "";
-    if (!orgId) {
-      throw new EmberError("Forbidden", "Select or create an organization before syncing GitHub repositories");
-    }
+    const orgId = activeOrgOf(identity.claims?.org, organizationId, "syncing GitHub repositories");
 
     const appId = typeof ctx.env.GITHUB_APP_ID === "string" ? ctx.env.GITHUB_APP_ID : undefined;
     const privateKey = typeof ctx.env.GITHUB_APP_PRIVATE_KEY === "string" ? ctx.env.GITHUB_APP_PRIVATE_KEY : undefined;
