@@ -20,7 +20,7 @@ import { endpointModel } from "../src/llm/presets.ts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, query, type ActionCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo, loadPrunaeConfig } from "./githubAccess";
-import { estimateCallCost, governedStream, resolveApiKey } from "./llm";
+import { estimateCallCost, governedStream, recordCutCall, resolveApiKey } from "./llm";
 import { emitCheckFailed } from "./outboundWebhooks";
 import { queryOsvAdvisories, type Advisory } from "../src/checks/osv.ts";
 import {
@@ -142,7 +142,11 @@ export function completer(ctx: ActionCtx, endpoint: Doc<"llmEndpoints">, reviewI
     ...(runtime.now ? { now: runtime.now } : {}),
   };
   return async (request) => {
-    const result = await governedStream(ctx, endpoint._id, options, request);
+    const started = Date.now();
+    const result = await governedStream(ctx, endpoint._id, options, request).catch(async (error: unknown) => {
+      await recordCutCall(ctx, endpoint, error, { stage, model: request.model, startedAt: started, reviewId });
+      throw error;
+    });
     const model = result.model ?? request.model;
     const cost = estimateCallCost(endpoint, model, result.usage);
     try {

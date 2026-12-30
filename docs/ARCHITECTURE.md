@@ -391,8 +391,8 @@ Because `workerd` does not run native C extensions or subprocesses, Prunae build
 
 ## 5. Usage Ledger & Dashboard Reads
 
-Every completed LLM call inserts one `usageLedger` row through `recordUsage` (`ember/usage.ts`), the only place that
-does. The ledger grows by thousands of rows a day and Ember allows 16,384 documents per query, so a dashboard
+Every completed LLM call, and every call cut off mid-stream (`recordCutCall` in `ember/llm.ts`), inserts one
+`usageLedger` row through `recordUsage` (`ember/usage.ts`), the only place that does. The ledger grows by thousands of rows a day and Ember allows 16,384 documents per query, so a dashboard
 subscription never scans it. `ember/rollups.ts` holds the read models:
 
 | Read model | Holds | Moves when |

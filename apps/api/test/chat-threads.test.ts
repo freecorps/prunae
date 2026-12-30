@@ -606,6 +606,17 @@ describe("@prunae PR chat", () => {
     expect(org.llm.calls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("records what an answer cut off mid-stream used, once per call", async () => {
+    const org = await setupOrg("Cutco", 7094, 70_094, "shop", () =>
+      new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(4_000) } }] })}\n\n`, { headers: { "content-type": "text/event-stream" } }));
+    const sent = await ok("mutation", "chat:sendMessage", { repoFullName: "Cutco/shop", prNumber: 9, text: "Where are totals computed?" }, org.shard);
+    const thread = await waitFor(() => ok("query", "chat:getThread", { threadId: sent.threadId }, org.shard), answered);
+    expect(thread.messages.at(-1).status).toBe("error");
+    const [{ fiveHour }] = await ok("query", "usage:summaryByEndpoint", { endpointId: org.endpointId }, org.shard);
+    expect(org.llm.calls.length).toBeGreaterThan(0);
+    expect(fiveHour).toMatchObject({ calls: org.llm.calls.length, outputTokens: 1_000 * org.llm.calls.length });
+  });
+
   it("answers dashboard messages in the same thread model (chat:sendMessage)", async () => {
     const org = await setupOrg("Dashco", 7002, 70_002, "shop", (call) =>
       call.kind === "chat1" ? textAnswer("Totals are computed in `src/cart/total.ts:3`.") : textAnswer("unexpected"),

@@ -820,6 +820,21 @@ describe("usage ledger", () => {
     expect(review.estimatedPlanCredits).toBeCloseTo(breakdown.totals.estimatedPlanCredits, 10);
   });
 
+  it("records every attempt the provider cut off mid-stream, once each", async () => {
+    const shard = "org:usage-cut";
+    const cut = () => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(4_000) } }] })}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    const provider = fakeProvider((_tag, nth) => nth === 1 ? cut() : sseCompletion("ok"));
+    const endpointId = await createEndpoint(shard, { name: "cut", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 2 });
+    await run("llm:schedule", {
+      endpointId, stage: "rule_extraction", request: request("cut"), pricing: { inputUsdPerMillion: 0, cachedInputUsdPerMillion: 0, outputUsdPerMillion: 10 },
+    }, shard);
+    await waitFor(() => poolStatus(shard), (s) => idle(s) && provider.calls.length === 2);
+    const [{ fiveHour }] = await ok("query", "usage:summaryByEndpoint", { endpointId }, shard);
+    // The estimate of the cut attempt (4,000 characters) and the report of the one that finished, at the caller's price.
+    expect(fiveHour).toMatchObject({ calls: 2, outputTokens: 1_000 + 200 });
+    expect(fiveHour.estimatedUsd).toBeCloseTo(0.012, 10);
+  });
+
   it("computes rolling 5h and plan-aligned 7d windows per endpoint", async () => {
     const shard = "org:usage-windows";
     // Plan started 9 days ago: the current weekly cycle began 2 days ago.

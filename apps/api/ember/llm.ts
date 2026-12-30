@@ -27,7 +27,7 @@ import { laneCapacity, maskSecretRef, MAX_CONCURRENCY_LIMIT } from "./endpoints"
 import { streamLlm, type LlmClientOptions, type LlmResult, type LlmRequest } from "../src/llm/client.ts";
 import { isLlmError, LlmError, type LlmErrorCategory } from "../src/llm/errors.ts";
 import { endpointForAttempt, exhaustedUntil } from "../src/llm/failover.ts";
-import { REFERENCE_PRICING, creditMultiplier, modelPricing, type LlmEndpointConfig } from "../src/llm/presets.ts";
+import { REFERENCE_PRICING, creditMultiplier, endpointModel, modelPricing, type LlmEndpointConfig } from "../src/llm/presets.ts";
 import { SlotLine } from "../src/llm/slotLine.ts";
 import type { LlmFinishReason, LlmToolCall, ReasoningLevel, TokenUsage } from "../src/llm/types.ts";
 import { getReviewRuntime } from "../src/review/runtime.ts";
@@ -482,6 +482,34 @@ export function estimateCallCost(
   return { estimatedUsd: estimate.usd * scale, estimatedPlanCredits: estimate.planCredits * scale };
 }
 
+/**
+ * Records a call that failed after its stream had started: the provider bills it although its usage report never came
+ * (`LlmError.usage` is an estimate). Every caller of `governedStream` that keeps its own ledger rows calls this once per
+ * failed attempt, before it retries or gives up. A ledger failure never replaces the call's own error.
+ */
+export async function recordCutCall(
+  ctx: Pick<ActionCtx, "runMutation">,
+  endpoint: Doc<"llmEndpoints">,
+  error: unknown,
+  call: { stage: string; model: string; startedAt: number; reviewId?: Id<"reviews">; rollupReview?: boolean },
+  pricing?: ModelPricing,
+): Promise<{ estimatedUsd: number; estimatedPlanCredits: number } | null> {
+  if (!isLlmError(error) || !error.usage) return null;
+  const { startedAt, ...row } = call;
+  const { inputTokens, cachedInputTokens, outputTokens, reasoningTokens } = error.usage;
+  const model = endpointModel(endpoint.provider, call.model);
+  const cost = estimateCallCost(endpoint, model, error.usage, pricing);
+  try {
+    await ctx.runMutation(internal.usage.record, {
+      ...row, model, endpointId: endpoint._id, inputTokens, cachedInputTokens, outputTokens, reasoningTokens, ...cost,
+      durationMs: Date.now() - startedAt - (error.queuedMs ?? 0),
+    });
+  } catch (failure) {
+    console.error(`prunae: usage record of a cut ${call.stage} call failed: ${failure instanceof Error ? failure.message : String(failure)}`);
+  }
+  return cost;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Scheduling
 // ---------------------------------------------------------------------------------------------------------------
@@ -707,7 +735,8 @@ function toLlmRequest(request: CompletionRequest): LlmRequest {
 }
 
 /**
- * One attempt of one LLM call (run by `llmPool`). Records usage for every completed call.
+ * One attempt of one LLM call (run by `llmPool`). Records usage for every completed call, and
+ * for every attempt cut off mid-stream.
  *
  * Failover: the attempt runs on the endpoint's first usable fallback while its plan quota is spent. A
  * `quota_exhausted` answer marks the endpoint used and, when its chain still has a usable endpoint, requeues the call
@@ -726,6 +755,7 @@ export const executeCompletion = internalAction({
     if (!endpoint) throw new Error("[quota_exhausted] No untried LLM endpoint available");
 
     let completed;
+    const started = Date.now();
     try {
       const apiKey = resolveApiKey(ctx.env, endpoint.secretRef);
       // Tests (and future service-binding transports) inject the transport through the review runtime.
@@ -737,6 +767,10 @@ export const executeCompletion = internalAction({
       );
     } catch (error) {
       if (!isLlmError(error)) throw error;
+      await recordCutCall(ctx, endpoint, error, {
+        stage: args.stage, model: args.request.model, startedAt: started,
+        ...(args.reviewId !== undefined ? { reviewId: args.reviewId } : {}),
+      }, args.pricing);
       if (error.category === "quota_exhausted") {
         await ctx.runMutation(internal.endpoints.markExhausted, { endpointId: endpoint._id, until: exhaustedUntil(clock(), error.retryAfterMs) });
         const tried = [...(args.tried ?? []), endpoint._id];

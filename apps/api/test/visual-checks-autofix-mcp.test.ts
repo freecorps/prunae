@@ -719,6 +719,22 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
     });
   });
 
+  it("records what a check call cut off mid-stream used, once", async () => {
+    const org = await setupOrg({
+      login: "CutGate", installationId: 8204, githubRepoId: 82_004, repo: "app",
+      files: { [BASE_SHA]: { ".prunae.yaml": GATE_CONFIG } }, heads: { 56: SHA_GOOD },
+      llm: () => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(4_000) } }] })}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    });
+    org.runtime({ osvFetch: fakeOsv().fetch });
+    const r2DiffKey = "tests/epic8/gate/cut-stream.diff";
+    await env.EMBER_FILES.put(r2DiffKey, manifestDiff("4.17.20", "4.17.21", "const answer = 42;"));
+    const reviewId = await seedReview(org, { prNumber: 56, headSha: SHA_GOOD, r2DiffKey });
+    await run("checks:runPremerge", { reviewId, verdict: "approve" }, org.shard);
+    const { stages } = await ok("query", "usage:byReview", { reviewId }, org.shard);
+    expect(stages).toEqual([expect.objectContaining({ stage: "premerge_checks", calls: org.llm.calls.length, outputTokens: 1_000 * org.llm.calls.length })]);
+    expect(stages[0].estimatedUsd).toBeGreaterThan(0);
+  });
+
   it("blocks a vulnerable dependency + a failed blocking check, passes the fixed PR, and reports prunae/checks", async () => {
     let consoleAllowed = false;
     const org = await setupOrg({

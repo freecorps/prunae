@@ -37,7 +37,7 @@ import {
 } from "./_generated/server";
 import { applyFindingFeedback, rememberRejection } from "./findings";
 import { activeEndpoint, exhaustedUntil } from "../src/llm/failover.ts";
-import { enqueueLaneAction, estimateCallCost, governedStream, LLM_PRIORITY, resolveApiKey } from "./llm";
+import { enqueueLaneAction, estimateCallCost, governedStream, LLM_PRIORITY, recordCutCall, resolveApiKey } from "./llm";
 import { ensureInstalledRepository } from "./repos";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
@@ -678,10 +678,14 @@ function completer(ctx: ActionCtx, configured: Doc<"llmEndpoints">, stage: strin
         ...(runtime.llmFetch ? { fetch: runtime.llmFetch } : {}),
         ...(runtime.now ? { now: runtime.now } : {}),
       };
+      const started = Date.now();
       try {
         result = await governedStream(ctx, endpoint._id, options, { ...request, deadlineMs: deadline - Date.now() }, true);
         break;
       } catch (error) {
+        await recordCutCall(ctx, endpoint, error, {
+          stage, model: request.model, startedAt: started, ...(reviewId !== undefined ? { reviewId, rollupReview: false } : {}),
+        });
         if (!isLlmError(error) || error.category !== "quota_exhausted") throw error;
         await ctx.runMutation(internal.endpoints.markExhausted, { endpointId: endpoint._id, until: exhaustedUntil(clock(), error.retryAfterMs) });
         const next = await ctx.runQuery(internal.endpoints.activeFor, { endpointId: configured._id, now: clock(), tried });

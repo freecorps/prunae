@@ -45,7 +45,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, components, fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { enqueueLaneAction, estimateCallCost, governedStream, resolveApiKey, scheduleCompletion } from "./llm";
+import { enqueueLaneAction, estimateCallCost, governedStream, recordCutCall, resolveApiKey, scheduleCompletion } from "./llm";
 import { auditLog, ruleStatus } from "./rules";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
@@ -983,7 +983,13 @@ export const runBacktestArm = internalAction({
       // A hedged request would start a second transport attempt outside the per-fixture counter.
       const bounded = { ...request };
       if (config.pipeline === "staged") delete bounded.hedgeAfterMs;
-      const result = await coordinate(options, bounded, (opts, req) => governedStream(ctx, endpoint._id, opts, req));
+      const callStarted = Date.now();
+      const result = await coordinate(options, bounded, (opts, req) => governedStream(ctx, endpoint._id, opts, req)).catch(async (error: unknown) => {
+        const cut = await recordCutCall(ctx, endpoint, error, { stage: "backtest", model: request.model, startedAt: callStarted });
+        usd += cut?.estimatedUsd ?? 0;
+        planCredits += cut?.estimatedPlanCredits ?? 0;
+        throw error;
+      });
       const model = result.model ?? request.model;
       const cost = estimateCallCost(endpoint, model, result.usage);
       usd += cost.estimatedUsd;

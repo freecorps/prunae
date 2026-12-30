@@ -548,6 +548,27 @@ describe("paired A/B backtests", () => {
     expect(report.findings[id].b).toBeUndefined();
   });
 
+  it("counts what a replay call cut off mid-stream used, once, in the ledger and the replay's spend", async () => {
+    const shard = newShard("cut");
+    const llm = fakeLlm((c) => c.model === MODEL_B
+      ? new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(4_000) } }] })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+      : submit(c.model, []));
+    setReviewRuntime({ generation: SINGLE_PASS, llmFetch: llm.fetch });
+    await setupOrg(shard);
+    await archive(shard, { repoFullName: "Acme/App", prNumber: 72, headSha: HEAD, diff: INVOICE_DIFF, files: [], groundTruth: [] });
+    const configA = { label: "A", model: MODEL_A, reasoning: "none", promptRevision: "current" };
+    const runId = await ok("mutation", "quality:startBacktest", { configA, configB: { ...configA, label: "B", model: MODEL_B }, fixtureKeys: [] }, shard);
+    const done = await waitFor(
+      async () => (await ok("query", "quality:listBacktests", {}, shard)).find((r: any) => r._id === runId),
+      (r: any) => r?.status === "completed" || r?.status === "failed",
+    );
+    const cut = (await rows(shard, "usageLedger")).filter((row) => row.outputTokens === 1_000);
+    expect(cut).toHaveLength(llm.calls.filter((c) => c.model === MODEL_B).length);
+    expect(cut.length).toBeGreaterThan(0);
+    const { scorecard } = await r2Json(done.r2ReportKey);
+    expect(scorecard.b.usd).toBeCloseTo(cut.reduce((n, row) => n + row.estimatedUsd, 0), 10);
+  });
+
   it("pairs the same model in single and staged modes, scoring only publishable findings after critique", async () => {
     const shard = newShard("staged");
     const llm = fakeLlm(c => c.tools.includes("submit_verdict")
