@@ -414,6 +414,20 @@ describe("refuteAbsence", () => {
     expect((await refuteAbsence([{ kind: "path", name: "apps/api/src/checks/runner" }], at, source()))?.evidence.path).toBe("apps/api/src/checks/runner.ts");
   });
 
+  it("reads a dependency only from manifests above the finding, and a workspace name from any", async () => {
+    const files: Record<string, string> = {
+      "package.json": '{"devDependencies":{"vitest":"4"}}',
+      "apps/web/package.json": '{"name":"@acme/web","dependencies":{"zod":"4"}}',
+      "apps/api/package.json": '{"dependencies":{"hono":"4"}}',
+    };
+    const tree: AbsenceSource = { tree: Object.keys(files), read: async (path) => files[path] ?? null };
+    const refute = async (name: string) => (await refuteAbsence([{ kind: "module", name }], "apps/api/src/a.ts", tree))?.evidence.path;
+    expect(await refute("zod")).toBeUndefined();
+    expect(await refute("hono")).toBe("apps/api/package.json");
+    expect(await refute("vitest")).toBe("package.json");
+    expect(await refute("@acme/web")).toBe("apps/web/package.json");
+  });
+
   it("never refutes without positive evidence", async () => {
     expect(await refuteAbsence([{ kind: "symbol", name: "loadConfig" }], at, source())).toBeNull();
     expect(await refuteAbsence([{ kind: "export", name: "evaluate", scope: "runner.ts" }], at, source())).toBeNull();

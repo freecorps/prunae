@@ -167,8 +167,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
 ];
 
-/** `scheme://user:password@host` keeps everything but the password. */
-const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^:\s/@'"`]+:)([^@\s'"`]{3,})(@)/gi;
+/** `scheme://user:password@host` (Redis: no user) keeps everything but the password. */
+const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^:\s/@'"`]*:)([^@\s'"`]{3,})(@)/gi;
 /** `password = "…"`, `apiKey: '…'`, `"client_secret": "…"`: a quoted literal assigned to a secret-named key. */
 const ASSIGNMENT = /\b((?:[A-Za-z0-9_]*?)(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret)[A-Za-z0-9_]*["']?\s*[:=]\s*)(["'`])([^\s"'`]{8,})\2/gi;
 
@@ -234,6 +234,15 @@ export function applyLineReplacement(original: string, startLine: number, endLin
   return next.join("\n") + (trailingNewline && next.length > 0 ? "\n" : "");
 }
 
+/** Ends a last line that has no newline: part of its text, so it differs from the same line with one, as in git. */
+const NO_NEWLINE = "\n\\ No newline at end of file";
+
+function diffLines(text: string): string[] {
+  const { lines, trailingNewline } = splitLines(text);
+  if (!trailingNewline && lines.length > 0) lines[lines.length - 1] += NO_NEWLINE;
+  return lines;
+}
+
 type Op = { kind: " " | "-" | "+"; text: string };
 
 /** Line edit script: common prefix/suffix trimmed, LCS over the (small) middle. */
@@ -287,21 +296,10 @@ function editScript(a: readonly string[], b: readonly string[]): Op[] {
  */
 export function buildUnifiedDiff(path: string, original: string, updated: string, options: { context?: number } = {}): string {
   const context = Math.max(0, options.context ?? 3);
-  const a = splitLines(original.replace(/\r\n/g, "\n"));
-  const b = splitLines(updated.replace(/\r\n/g, "\n"));
-  if (a.lines.join("\n") === b.lines.join("\n") && a.trailingNewline === b.trailingNewline) return "";
-  const ops = editScript(a.lines, b.lines);
+  const ops = editScript(diffLines(original.replace(/\r\n/g, "\n")), diffLines(updated.replace(/\r\n/g, "\n")));
   const changed = ops.map((op, k) => (op.kind !== " " ? k : -1)).filter((k) => k >= 0);
+  if (changed.length === 0) return "";
   const out = [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`];
-  if (changed.length === 0) {
-    // Only the final newline differs.
-    out.push(`@@ -${a.lines.length},1 +${b.lines.length},1 @@`);
-    out.push(`-${a.lines.at(-1) ?? ""}`);
-    if (!a.trailingNewline) out.push("\\ No newline at end of file");
-    out.push(`+${b.lines.at(-1) ?? ""}`);
-    if (!b.trailingNewline) out.push("\\ No newline at end of file");
-    return `${out.join("\n")}\n`;
-  }
   // Group changes whose context windows touch into hunks.
   const groups: [number, number][] = [];
   for (const k of changed) {
@@ -329,17 +327,7 @@ export function buildUnifiedDiff(path: string, original: string, updated: string
     const oldStart = oldCount === 0 ? (oldAt[start] as number) - 1 : (oldAt[start] as number);
     const newStart = newCount === 0 ? (newAt[start] as number) - 1 : (newAt[start] as number);
     out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
-    slice.forEach((op, k) => {
-      out.push(`${op.kind}${op.text}`);
-      const index = start + k;
-      const lastOld = op.kind !== "+" && (oldAt[index] as number) === a.lines.length;
-      const lastNew = op.kind !== "-" && (newAt[index] as number) === b.lines.length;
-      if ((lastOld && !a.trailingNewline && op.kind === "-") || (lastNew && !b.trailingNewline && op.kind === "+")) {
-        out.push("\\ No newline at end of file");
-      } else if (op.kind === " " && lastOld && lastNew && !a.trailingNewline && !b.trailingNewline) {
-        out.push("\\ No newline at end of file");
-      }
-    });
+    for (const op of slice) out.push(`${op.kind}${op.text}`);
   }
   return `${out.join("\n")}\n`;
 }
