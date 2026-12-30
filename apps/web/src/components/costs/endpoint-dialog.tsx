@@ -120,7 +120,12 @@ function validateDraft(draft: Draft, editing: boolean, now: number): { errors: E
     errors.maxConcurrency = `Use a whole number from 1 to ${MAX_CONCURRENCY}.`;
   }
   const headroom = Number(draft.headroomSlots);
-  if (!Number.isInteger(headroom) || headroom < 0 || (Number.isInteger(max) && headroom >= max)) {
+  if (
+    draft.headroomSlots.trim() === "" ||
+    !Number.isInteger(headroom) ||
+    headroom < 0 ||
+    (Number.isInteger(max) && headroom >= max)
+  ) {
     errors.headroomSlots = "Keep at least one slot for reviews (0 to cap − 1).";
   }
 

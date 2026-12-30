@@ -134,6 +134,14 @@ describe("costs & models: endpoint dialog", () => {
     expect(screen.getByRole("region", { name: "OpenDesign Cloud · Plus allowance" })).toBeTruthy();
   });
 
+  it("asks for the chat headroom instead of saving a blank one as zero", async () => {
+    const dialog = await openDialog();
+    fireEvent.change(field(dialog, "Chat headroom"), { target: { value: "" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add endpoint" }));
+    expect(field(dialog, "Chat headroom").getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByRole("dialog", { name: "Add endpoint" })).toBeTruthy();
+  });
+
   it("offers a fallback endpoint and sends it, or clears it, with the endpoint", async () => {
     const dialog = await openDialog();
     expect(within(dialog).getByRole("combobox", { name: "Fallback endpoint" }).textContent).toContain("None");
