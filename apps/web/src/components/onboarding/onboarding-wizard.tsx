@@ -64,6 +64,8 @@ export interface OnboardingResult {
 export interface OnboardingWizardProps {
   mode?: AuthMode;
   repositories?: readonly OnboardingRepo[];
+  /** The endpoint and model reviews already run on, when Setup is opened again. */
+  initialEndpoint?: Pick<LlmEndpointDraft, "provider" | "plan" | "model" | "baseUrl">;
   /** True when the active org already has the GitHub App installed (e.g. synced repos). */
   alreadyInstalled?: boolean;
   /** Checks whether the GitHub App is installed for the active org. */
@@ -117,6 +119,7 @@ function defaultTest(mode: AuthMode): (endpoint: LlmEndpointDraft) => Promise<Co
 export function OnboardingWizard({
   mode = "preview",
   repositories,
+  initialEndpoint,
   alreadyInstalled = false,
   verifyInstallation,
   testConnection,
@@ -139,15 +142,20 @@ export function OnboardingWizard({
     plan: "plus",
     model: providerById("opendesign").defaultModel,
     baseUrl: providerById("opendesign").baseUrl,
-    apiKey: mode === "live" ? providerById("opendesign").defaultSecretRef : "",
+    ...initialEndpoint,
+    apiKey: mode === "live" ? providerById(initialEndpoint?.provider ?? "opendesign").defaultSecretRef : "",
   }));
   const [connection, setConnection] = useState<{ status: ConnectionStatus; result?: ConnectionResult }>({
     status: "idle",
   });
   const repos = useMemo(() => repositories ?? (mode === "preview" ? PREVIEW_REPOS : []), [repositories, mode]);
-  const [enabled, setEnabled] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(repos.slice(0, 2).map((r) => [r.id, true])),
-  );
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  // Starts from the saved settings. The first two repositories are only a suggestion while none has auto-review.
+  const enabled = useMemo<Record<string, boolean>>(() => {
+    const saved = repos.filter((r) => r.autoReview);
+    const initial = saved.length > 0 ? saved : repos.slice(0, 2);
+    return { ...Object.fromEntries(initial.map((r) => [r.id, true])), ...toggled };
+  }, [repos, toggled]);
 
   const verify = verifyInstallation ?? defaultVerify(mode);
   const test = testConnection ?? defaultTest(mode);
@@ -265,9 +273,9 @@ export function OnboardingWizard({
       <ReposStep
         repos={repos}
         enabled={enabled}
-        onToggle={(id, value) => setEnabled((prev) => ({ ...prev, [id]: value }))}
+        onToggle={(id, value) => setToggled((prev) => ({ ...prev, [id]: value }))}
         onToggleAll={(ids, value) =>
-          setEnabled((prev) => ({ ...prev, ...Object.fromEntries(ids.map((repoId) => [repoId, value])) }))
+          setToggled((prev) => ({ ...prev, ...Object.fromEntries(ids.map((repoId) => [repoId, value])) }))
         }
       />
     );
@@ -888,8 +896,14 @@ function ReposStep({
                   <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer">
                     <span className="block truncate font-mono text-[12.5px]">{repo.fullName}</span>
                     <span className="block text-[12px] text-muted-foreground">
-                      {repo.language} · <span className="tabular-nums">{repo.openPulls}</span> open pull{" "}
-                      {repo.openPulls === 1 ? "request" : "requests"}
+                      {repo.language}
+                      {repo.openPulls !== undefined ? (
+                        <>
+                          {" "}
+                          · <span className="tabular-nums">{repo.openPulls}</span> open pull{" "}
+                          {repo.openPulls === 1 ? "request" : "requests"}
+                        </>
+                      ) : null}
                     </span>
                   </label>
                   <Switch

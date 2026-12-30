@@ -37,7 +37,7 @@ function pendingCatalog() {
 }
 
 function table() {
-  return <ModelRoles roles={[role]} endpoints={[endpoint]} onChange={() => {}} />;
+  return <ModelRoles roles={[role]} endpoints={[endpoint]} onChange={async () => ({ ok: true })} />;
 }
 
 it("keeps the pending catalog across role rerenders", async () => {

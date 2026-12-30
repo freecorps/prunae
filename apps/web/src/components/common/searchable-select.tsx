@@ -38,6 +38,7 @@ export interface SearchableSelectProps {
   icon?: ReactNode;
   /** An entry kept below the options whatever the search is. */
   action?: { content: ReactNode; onSelect: () => void };
+  disabled?: boolean;
   id?: string;
   size?: "sm" | "default";
   className?: string;
@@ -56,6 +57,7 @@ export function SearchableSelect({
   children,
   icon,
   action,
+  disabled = false,
   id,
   size = "default",
   className,
@@ -79,6 +81,7 @@ export function SearchableSelect({
         type="button"
         // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role, jsx-a11y/role-has-required-aria-props -- Radix sets aria-expanded and aria-controls
         role="combobox"
+        disabled={disabled}
         id={id}
         aria-label={ariaLabel}
         data-slot="select-trigger"

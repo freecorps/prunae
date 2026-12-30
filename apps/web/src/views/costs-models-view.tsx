@@ -56,9 +56,15 @@ export function CostsModelsView() {
       <div className="space-y-6">
         {allowanceEndpoints.length > 0 ? (
           allowanceEndpoints.map((endpoint) => (
-            <AllowancePanel key={endpoint.id} endpoint={endpoint} usage={data.usage[endpoint.id]} now={now} />
+            <AllowancePanel
+              key={endpoint.id}
+              endpoint={endpoint}
+              usage={data.usage[endpoint.id]}
+              usageStatus={data.usageStatus}
+              now={now}
+            />
           ))
-        ) : (
+        ) : data.loading ? null : (
           <div className="flex items-center gap-3 rounded-xl border border-dashed border-border px-4 py-3.5">
             <Gauge className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <div className="min-w-0">
@@ -69,13 +75,14 @@ export function CostsModelsView() {
             </div>
           </div>
         )}
-        <SpendBreakdown spend={data.spend} scope={data.spendScope} />
+        <SpendBreakdown spend={data.spend} scope={data.spendScope} status={data.spendStatus} />
       </div>
 
       <Section title="Endpoints" description="Where Prunae sends LLM calls, and how many may run at once.">
         <EndpointsTable
           endpoints={data.endpoints}
           usage={data.usage}
+          usageKnown={data.usageStatus === "ready"}
           loading={data.loading}
           emptyLabel={
             data.mode === "live" ? "No endpoints yet. Add one to start reviewing." : "No endpoints in this workspace."
@@ -95,7 +102,12 @@ export function CostsModelsView() {
             : "Judgement roles think; mechanical work never does. Saved for this workspace in this browser."
         }
       >
-        <ModelRoles roles={data.roles} endpoints={data.endpoints} onChange={data.setRole} />
+        <ModelRoles
+          roles={data.roles}
+          endpoints={data.endpoints}
+          onChange={data.setRole}
+          disabled={data.rolesStatus !== "ready"}
+        />
       </Section>
 
       <EndpointDialog

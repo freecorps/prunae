@@ -44,10 +44,16 @@ export function ReviewsDataProvider({ children }: { children: ReactNode }) {
  * Live: `useQuery` subscriptions, pushed over the Ember WebSocket (no polling)
  * ----------------------------------------------------------------------------------------------------------------- */
 
+/** What one repository's subscription answered so far. An error keeps the reviews that had arrived. */
+interface RepoReviews {
+  docs?: LiveReviewDoc[];
+  error?: string;
+}
+
 function LiveReviewsData({ shard, children }: { shard: string; children: ReactNode }) {
   const repoState = useQueryState(LIVE_REFS.reposList, {}, { shard });
   const repoDocs = repoState.status === "success" ? repoState.data : undefined;
-  const [reviewsByRepo, setReviewsByRepo] = useState<Record<string, LiveReviewDoc[]>>({});
+  const [reviewsByRepo, setReviewsByRepo] = useState<Record<string, RepoReviews>>({});
   const [watched, setWatched] = useState<string | null>(null);
   const detailState = useQueryState(LIVE_REFS.reviewsGet, watched ? { reviewId: watched } : "skip", { shard });
   const detailValue =
@@ -91,8 +97,11 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
   });
   const setRepoProfile = useMutation(LIVE_REFS.setRepoProfile, { shard });
 
-  const onRepoReviews = useCallback((repoId: string, docs: LiveReviewDoc[]) => {
-    setReviewsByRepo((prev) => (prev[repoId] === docs ? prev : { ...prev, [repoId]: docs }));
+  const onRepoReviews = useCallback((repoId: string, answer: RepoReviews) => {
+    setReviewsByRepo((prev) => ({
+      ...prev,
+      [repoId]: answer.docs ? answer : { ...prev[repoId], ...answer },
+    }));
   }, []);
 
   const repositories = useMemo(() => (repoDocs ?? []).map(toRepositoryRow), [repoDocs]);
@@ -101,10 +110,15 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
   const reviews = useMemo(
     () =>
       repositories
-        .flatMap((repo) => (reviewsByRepo[repo.id] ?? []).map((doc) => toReviewRow(doc, repo.fullName)))
+        .flatMap((repo) => (reviewsByRepo[repo.id]?.docs ?? []).map((doc) => toReviewRow(doc, repo.fullName)))
         .sort((a, b) => b.startedAt - a.startedAt),
     [repositories, reviewsByRepo],
   );
+  const reviewsLoading = repoState.status === "loading" || repositories.some((repo) => !reviewsByRepo[repo.id]);
+  const error =
+    repoState.status === "error"
+      ? repoState.error.message || "Could not load the repositories."
+      : (repositories.map((repo) => reviewsByRepo[repo.id]?.error).find((message) => message !== undefined) ?? null);
 
   const detail = useMemo<ReviewDetail | null | undefined>(() => {
     if (detailValue === undefined) return undefined;
@@ -116,6 +130,8 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
     () => ({
       mode: "live",
       loading: repoState.status === "loading",
+      reviewsLoading,
+      error,
       repositories,
       reviews,
       detailFor: (reviewId) => (reviewId === watched ? detail : undefined),
@@ -132,6 +148,8 @@ function LiveReviewsData({ shard, children }: { shard: string; children: ReactNo
     }),
     [
       repoState.status,
+      reviewsLoading,
+      error,
       repositories,
       reviews,
       watched,
@@ -165,13 +183,15 @@ function RepoReviewsSubscription({
 }: {
   repoId: string;
   shard: string;
-  onValue: (repoId: string, docs: LiveReviewDoc[]) => void;
+  onValue: (repoId: string, answer: RepoReviews) => void;
 }) {
   const state = useQueryState(LIVE_REFS.reviewsListByRepo, { repoId }, { shard });
   const docs = state.status === "success" ? state.data : undefined;
+  const error = state.status === "error" ? state.error.message || "Could not load the reviews." : undefined;
   useEffect(() => {
-    if (docs) onValue(repoId, docs);
-  }, [docs, onValue, repoId]);
+    if (docs) onValue(repoId, { docs });
+    else if (error !== undefined) onValue(repoId, { error });
+  }, [docs, error, onValue, repoId]);
   return null;
 }
 
@@ -181,6 +201,8 @@ function UnavailableReviewsData({ children }: { children: ReactNode }) {
     () => ({
       mode: "live",
       loading: false,
+      reviewsLoading: false,
+      error: null,
       repositories: [],
       reviews: [],
       detailFor: () => null,
@@ -219,6 +241,8 @@ function PreviewReviewsData({ children }: { children: ReactNode }) {
     () => ({
       mode: "preview",
       loading: false,
+      reviewsLoading: false,
+      error: null,
       repositories: state.repositories,
       reviews: [...state.reviews].sort((a, b) => b.startedAt - a.startedAt),
       detailFor: (reviewId) => state.details[reviewId] ?? null,

@@ -3,7 +3,7 @@ import { Settings2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/common/page-header";
-import { planById, providerById } from "@/components/onboarding/llm-presets";
+import { planById, providerById, PROVIDERS } from "@/components/onboarding/llm-presets";
 import { OnboardingWizard, type OnboardingResult } from "@/components/onboarding/onboarding-wizard";
 import type { OnboardingRepo } from "@/components/onboarding/preview-repos";
 import { KpiStrip } from "@/components/overview/kpi-strip";
@@ -15,7 +15,7 @@ import { isRunning } from "@/components/reviews/format";
 import { useNow } from "@/components/reviews/use-now";
 import { Button } from "@/components/ui/button";
 import { useSession } from "@/lib/session";
-import { allowanceGauges, defaultHeadroomSlots, useCostsData } from "@/lib/use-costs-data";
+import { allowanceGauges, defaultHeadroomSlots, providerPlans, useCostsData } from "@/lib/use-costs-data";
 import { useOverviewPulse } from "@/lib/use-overview-pulse";
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { useRulesData } from "@/lib/use-rules-data";
@@ -141,9 +141,22 @@ function OverviewContent() {
       id: repo.id,
       fullName: repo.fullName,
       language: repo.defaultBranch,
-      openPulls: reviewsData.reviews.filter((r) => r.repoId === repo.id).length,
+      autoReview: repo.autoReview,
     }));
-  }, [preview, installed, reviewsData.reviews]);
+  }, [preview, installed]);
+
+  /** What reviews run on now, when Setup offers its provider. */
+  const currentEndpoint = useMemo(() => {
+    const review = costsData.roles.find((role) => role.role === "review");
+    const row = costsData.endpoints.find((e) => e.id === review?.endpointId && e.enabled);
+    const provider = PROVIDERS.find((p) => p.id === row?.provider);
+    if (preview || !review || !row || !provider) return undefined;
+    const plans = providerPlans(provider.id);
+    const plan = (plans.find((p) => p.id === row.planId) ?? plans[0])?.id ?? "go";
+    return { id: row.id, provider: provider.id, plan, model: review.model, baseUrl: row.baseUrl };
+  }, [preview, costsData.endpoints, costsData.roles]);
+  /** The chosen default model still has to be saved: a try stopped after its endpoint was created. */
+  const modelUnsaved = useRef(false);
 
   const handleComplete = useCallback(
     async ({ endpoint, repositories }: OnboardingResult): Promise<boolean> => {
@@ -156,7 +169,7 @@ function OverviewContent() {
         return true;
       }
 
-      if (costsData.loading || costsData.endpointsUnavailable) {
+      if (costsData.loading || costsData.endpointsUnavailable || costsData.rolesStatus !== "ready") {
         toast.error("Could not verify existing LLM endpoints. Try again before saving.");
         return false;
       }
@@ -164,11 +177,24 @@ function OverviewContent() {
       const plan =
         endpoint.provider === "opendesign" || endpoint.provider === "routerplus" ? planById(endpoint.plan) : undefined;
       const maxConcurrency = plan?.concurrency ?? 8;
-      const alreadyExists = costsData.endpoints.some(
-        (existing) => existing.provider === endpoint.provider && existing.baseUrl === endpoint.baseUrl,
-      );
+      const matches = (existing: { provider: string; baseUrl: string }) =>
+        existing.provider === endpoint.provider && existing.baseUrl === endpoint.baseUrl;
+      const existing =
+        currentEndpoint && matches(currentEndpoint)
+          ? currentEndpoint
+          : costsData.endpoints.find((e) => e.enabled && matches(e));
+      const unchanged =
+        existing === currentEndpoint &&
+        currentEndpoint?.model === endpoint.model &&
+        (endpoint.provider !== "routerplus" || currentEndpoint.plan === endpoint.plan);
+      // Reviews on a provider Setup does not offer keep running there: the form could not start from their endpoint.
+      const assignModel =
+        endpoint.provider !== "routerplus" &&
+        (modelUnsaved.current ||
+          (!unchanged && (currentEndpoint !== undefined || !costsData.endpoints.some((e) => e.enabled))));
+      let endpointId = existing?.id;
 
-      if (!alreadyExists || endpoint.provider === "routerplus") {
+      if (!existing || (endpoint.provider === "routerplus" && !unchanged)) {
         const name = plan ? `${preset.label} · ${plan.label}` : preset.label;
         const result = await costsData.createEndpoint({
           name,
@@ -187,6 +213,16 @@ function OverviewContent() {
           toast.error("Could not save LLM endpoint", { description: result.error });
           return false;
         }
+        endpointId = result.endpointId;
+      }
+      if (assignModel && endpointId !== undefined) {
+        modelUnsaved.current = true;
+        const saved = await costsData.setDefaultModel({ id: endpointId, provider: endpoint.provider }, endpoint.model);
+        if (!saved.ok) {
+          toast.error("Could not save the default model", { description: saved.error });
+          return false;
+        }
+        modelUnsaved.current = false;
       }
 
       const selected = new Set(repositories);
@@ -205,7 +241,7 @@ function OverviewContent() {
       );
       return true;
     },
-    [costsData, installed, preview, reviewsData],
+    [costsData, currentEndpoint, installed, preview, reviewsData],
   );
 
   const steps: SetupStepState[] = [
@@ -215,13 +251,28 @@ function OverviewContent() {
   ];
   const setupDone = steps.every((s) => s.done);
   const hasData = reviewsData.reviews.length > 0;
-  const setupReady = !reviewsData.loading && !costsData.loading && !costsData.endpointsUnavailable;
+  const setupReady =
+    !reviewsData.reviewsLoading && !reviewsData.error && !costsData.loading && !costsData.endpointsUnavailable;
+  // The form starts from what is saved, so it opens once that arrived, and then stays.
+  const [formReady, setFormReady] = useState(false);
+  if (!formReady && !reviewsData.loading && !costsData.loading && costsData.rolesStatus !== "loading") {
+    setFormReady(true);
+  }
   const showChecklist = pinned || (setupReady && !setupDone && !hasData && preference === null);
 
   const remember = (value: Exclude<SetupPreference, null>) => {
     storeSetupPreference(orgKey, value);
     setPreference(value);
   };
+
+  if (showChecklist && !formReady) {
+    return (
+      <div className="pt-2 pb-8 sm:pt-6" aria-busy="true">
+        <h1 className="sr-only">Overview</h1>
+        <p className="text-center text-[13px] text-muted-foreground">Loading setup…</p>
+      </div>
+    );
+  }
 
   if (showChecklist) {
     return (
@@ -232,6 +283,16 @@ function OverviewContent() {
           mode={session?.mode ?? "preview"}
           alreadyInstalled={!preview && installed.length > 0}
           {...(onboardingRepos !== undefined ? { repositories: onboardingRepos } : {})}
+          {...(currentEndpoint
+            ? {
+                initialEndpoint: {
+                  provider: currentEndpoint.provider,
+                  plan: currentEndpoint.plan,
+                  model: currentEndpoint.model,
+                  baseUrl: currentEndpoint.baseUrl,
+                },
+              }
+            : {})}
           verifyInstallation={linkInstallation}
           onComplete={async (result) => {
             setPinned(true);
@@ -251,7 +312,15 @@ function OverviewContent() {
   const reviewEndpoint = costsData.roles.find((role) => role.role === "review")?.endpointId;
   const planned = costsData.endpoints.filter((e) => e.enabled && e.planId !== undefined);
   const planEndpoint = planned.find((e) => e.id === reviewEndpoint) ?? planned[0];
-  const planGauge = planEndpoint ? allowanceGauges(planEndpoint, costsData.usage[planEndpoint.id])[0] : undefined;
+  const planGauge =
+    planEndpoint && costsData.usageStatus === "ready"
+      ? allowanceGauges(planEndpoint, costsData.usage[planEndpoint.id])[0]
+      : undefined;
+  const reviewsUnknown = reviewsData.error
+    ? `Reviews could not be loaded: ${reviewsData.error}`
+    : reviewsData.reviewsLoading
+      ? "Loading reviews…"
+      : null;
   const pulse = pulseState.pulse;
   const pendingRules = rules.filter((r) => r.status === "pending").length;
 
@@ -288,11 +357,22 @@ function OverviewContent() {
       {pulseState.status === "error" && !preview ? (
         <p className="text-[12px] text-muted-foreground">Activity unavailable: {pulseState.error}</p>
       ) : null}
-      <KpiStrip pulse={pulse} allowance={planGauge} now={now} loading={pulseState.status === "loading"} />
+      <KpiStrip
+        pulse={pulse}
+        allowance={planGauge}
+        allowanceKnown={!costsData.loading && !costsData.endpointsUnavailable && (!planEndpoint || !!planGauge)}
+        now={now}
+        loading={pulseState.status === "loading"}
+      />
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <NeedsAttention reviews={attentionReviews(reviewsData.reviews, now)} pendingRules={pendingRules} now={now} />
+        <NeedsAttention
+          reviews={attentionReviews(reviewsData.reviews, now)}
+          pendingRules={pendingRules}
+          now={now}
+          unknown={reviewsUnknown}
+        />
         <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-1">
-          <LiveCard reviews={running} now={now} />
+          <LiveCard reviews={running} now={now} unknown={reviewsUnknown} />
           <SpendCard pulse={pulse} />
         </div>
       </div>
