@@ -30,8 +30,8 @@ export function hasDsmlMarkup(text: string): boolean {
   return MARKUP.test(text);
 }
 
-/** A trailing `<…` that could still grow into a DSML tag once more text arrives. */
-const PARTIAL_OPENER = /<\/?(?:[｜|]+\s*(?:D(?:S(?:M(?:L\s*[｜|]*)?)?)?)?)?$/i;
+/** A trailing `<…` that could still grow into a DSML tag or a native token once more text arrives. */
+const PARTIAL_OPENER = /<(?:\/?(?:[｜|]+\s*(?:D(?:S(?:M(?:L\s*[｜|]*)?)?)?)?)?|[｜|]\s*t(?:o(?:o(?:l(?:[▁_ ][a-z▁_ ]{0,20}[｜|]?)?)?)?)?)$/i;
 
 /**
  * How much of streamed `text` can be shown live: everything before the first DSML tag, minus a trailing fragment
@@ -69,8 +69,7 @@ export interface RecoveredToolCalls {
 export function recoverDsmlToolCalls(text: string): RecoveredToolCalls | null {
   if (!hasDsmlMarkup(text)) return null;
   const toolCalls: LlmToolCall[] = [];
-  for (const invoke of text.matchAll(INVOKE)) {
-    const [, name = "", body = ""] = invoke;
+  for (const [, name = "", body = ""] of callsOutsideCode(text, INVOKE)) {
     const args: Record<string, unknown> = {};
     for (const parameter of body.matchAll(PARAMETER)) {
       const [, key = "", isString, value = ""] = parameter;
@@ -79,12 +78,24 @@ export function recoverDsmlToolCalls(text: string): RecoveredToolCalls | null {
     toolCalls.push({ id: `dsml_${toolCalls.length}`, name: name.trim(), arguments: JSON.stringify(args) });
   }
   if (!toolCalls.length) return null;
-  return { toolCalls, text: stripDsmlCalls(text).trim() };
+  return { toolCalls, text: removeOutsideCode(text, [BLOCK, INVOKE, WRAPPER]).trim() };
 }
 
-/** `text` without its complete DSML calls; a wrapper whose closing tag never arrived must not leave markup behind. */
-export function stripDsmlCalls(text: string): string {
-  return text.replace(BLOCK, "").replace(INVOKE, "").replace(WRAPPER, "");
+/** Complete code spans: markup quoted there is content (a finding about a parser), not a call. */
+const CLOSED_CODE = "```[\\s\\S]*?```|`[^`\n]+`";
+
+/**
+ * Matches of `call` that do not start inside quoted code. Read left to right, so a fence among a call's own arguments
+ * belongs to the call.
+ */
+function callsOutsideCode(text: string, call: RegExp): RegExpExecArray[] {
+  return [...text.matchAll(new RegExp(`${call.source}|${CLOSED_CODE}`, "gi"))].filter((match) => !match[0].startsWith("`"));
+}
+
+/** `text` without the markup of `patterns`, except where code quotes it. */
+function removeOutsideCode(text: string, patterns: readonly RegExp[]): string {
+  const markup = patterns.map((pattern) => pattern.source).join("|");
+  return text.replace(new RegExp(`${markup}|${CLOSED_CODE}`, "gi"), (match) => (match.startsWith("`") ? match : ""));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -116,7 +127,7 @@ const NATIVE_ANY = new RegExp(NATIVE_MARKUP.source, "gi");
 export function recoverNativeToolCalls(text: string): RecoveredToolCalls | null {
   if (!NATIVE_MARKUP.test(text)) return null;
   const toolCalls: LlmToolCall[] = [];
-  for (const match of text.matchAll(NATIVE_CALL)) {
+  for (const match of callsOutsideCode(text, NATIVE_CALL)) {
     const pieces = (match[1] ?? "").split(NATIVE_SEP).map((p) => p.trim());
     if (pieces[0] === "function" || pieces[0] === "") pieces.shift();
     const [head = "", ...rest] = pieces;
@@ -129,7 +140,7 @@ export function recoverNativeToolCalls(text: string): RecoveredToolCalls | null 
     toolCalls.push({ id: `dsml_${toolCalls.length}`, name, arguments: args === "" ? "{}" : args });
   }
   if (!toolCalls.length) return null;
-  return { toolCalls, text: text.replace(NATIVE_BLOCK, "").replace(NATIVE_CALL, "").replace(NATIVE_ANY, "").trim() };
+  return { toolCalls, text: removeOutsideCode(text, [NATIVE_BLOCK, NATIVE_CALL, NATIVE_ANY]).trim() };
 }
 
 /** Tool calls written as text in any known provider layout (DSML first, then DeepSeek's native tokens). */
@@ -156,9 +167,14 @@ function stripOutsideCode(text: string, strip: (prose: string) => string): strin
   return out + strip(text.slice(last));
 }
 
-/** `text` without its complete tool calls in any known layout (no trimming, unclosed markup left in place). */
+/** Whether all the tool markup in `text` is quoted in complete code spans: the text is an answer as it stands. */
+export function onlyQuotedMarkup(text: string): boolean {
+  return !hasToolMarkup(text.replace(new RegExp(CLOSED_CODE, "g"), ""));
+}
+
+/** `text` without its complete tool calls in any known layout (no trimming, unclosed or quoted markup left in place). */
 export function removeTextToolCalls(text: string): string {
-  return stripDsmlCalls(text).replace(NATIVE_BLOCK, "").replace(NATIVE_CALL, "");
+  return removeOutsideCode(text, [BLOCK, INVOKE, WRAPPER, NATIVE_BLOCK, NATIVE_CALL]);
 }
 
 function stripProse(prose: string): string {

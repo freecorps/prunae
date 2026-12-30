@@ -3,7 +3,7 @@
  * streams into one `LlmCompletion`.
  */
 import { classifyStreamError, LlmError, parseError } from "./errors.ts";
-import { recoverTextToolCalls, removeTextToolCalls, streamableLength, stripToolMarkup } from "./textToolCalls.ts";
+import { onlyQuotedMarkup, recoverTextToolCalls, removeTextToolCalls, streamableLength, stripToolMarkup } from "./textToolCalls.ts";
 import type { LlmCompletion, LlmFinishReason, LlmStreamDelta, LlmToolCall, TokenUsage } from "./types.ts";
 
 export interface SseEvent {
@@ -314,12 +314,12 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
   }
 
   /**
-   * After recovery, streams the prose that followed the markup. The unsent tail starts at or before the first tag, so it
-   * holds every recovered block; live text then differs from the final text only by surrounding whitespace.
+   * Once the markup's fate is known, streams the text after it. What was streamed ends at or before the first tag, so
+   * it is also the start of the text without calls; live text then differs from the final text only by whitespace.
    */
   private streamRecoveredTail(): void {
     if (!this.holding) return;
-    const tail = removeTextToolCalls(this.text.slice(this.streamed)).trimEnd();
+    const tail = removeTextToolCalls(this.text).slice(this.streamed).trimEnd();
     if (tail.trim() !== "") this.onDelta?.({ type: "text", text: tail });
     this.streamed = this.text.length;
   }
@@ -338,6 +338,8 @@ export class OpenAiStreamAccumulator implements StreamAccumulator {
       // A thinking model sometimes writes its call inside the reasoning and ends the turn with no answer at all.
       const fromReasoning = recoverTextToolCalls(this.reasoning);
       if (fromReasoning) toolCalls = fromReasoning.toolCalls.map((call, i) => ({ ...call, id: `reasoning_${i}` }));
+    } else if (onlyQuotedMarkup(text)) {
+      this.streamRecoveredTail();
     }
     let finishReason = mapOpenAiFinish(this.rawFinish ?? "stop");
     // Several compatible providers report "stop" even when the turn ends in tool calls.

@@ -13,6 +13,7 @@ import {
   parseToolArguments,
   planConcurrency,
   recoverDsmlToolCalls,
+  recoverTextToolCalls,
   redactHeaders,
   refusalBackoffMs,
   resolveReasoningLevel,
@@ -816,6 +817,47 @@ describe("DSML tool-call recovery", () => {
     expect(recoverDsmlToolCalls("No tools here.")).toBeNull();
     expect(recoverDsmlToolCalls('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="search_files">')).toBeNull();
     expect(hasDsmlMarkup('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="search_files">')).toBe(true);
+  });
+
+  const live = async (chunks: string[]) => {
+    const { fetch } = recordingFetch(
+      () => sseStream([...chunks.map((content) => data({ choices: [{ index: 0, delta: { content } }] })), data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }), data("[DONE]")]).response,
+    );
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    return { result, text: deltas.map((d) => (d.type === "text" ? d.text : "")).join("") };
+  };
+
+  it("never shows a native token split across chunks, whatever the split", async () => {
+    const text = 'Checking.\n<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>read_file\n```json\n{"path":"a.ts"}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>\nDone.';
+    for (const size of [1, 2, 3, 5, 7, 11]) {
+      const run = await live(text.match(new RegExp(`[\\s\\S]{1,${size}}`, "g"))!);
+      expect(run.result.toolCalls).toEqual([{ id: "dsml_0", name: "read_file", arguments: '{"path":"a.ts"}' }]);
+      expect(run.result.text).toBe("Checking.\n\nDone.");
+      expect(run.text).toBe(run.result.text);
+    }
+    for (let end = 1; end <= "<｜tool▁calls▁begin｜>".length - 1; end++) {
+      expect(streamableLength("ok <｜tool▁calls▁begin｜>".slice(0, 3 + end))).toEqual({ length: 3, markup: false });
+    }
+    expect(streamableLength("a < b and <title>").length).toBe("a < b and <title>".length);
+  });
+
+  it.each([
+    ["a DSML call in a fence", '```\n<｜DSML｜function_calls>\n<｜DSML｜invoke name="read_file">\n<｜DSML｜parameter name="path" string="true">a.ts</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>\n```'],
+    ["a DSML call in a code span", '`<｜DSML｜invoke name="read_file"></｜DSML｜invoke>`'],
+    ["a native call in a code span", '`<｜tool▁call▁begin｜>read_file<｜tool▁sep｜>{}<｜tool▁call▁end｜>`'],
+  ])("leaves %s as text", async (_, quoted) => {
+    const text = `The parser reads this:\n${quoted}\nas a call.`;
+    expect(recoverTextToolCalls(text)).toBeNull();
+    const run = await live([text.slice(0, 30), text.slice(30)]);
+    expect(run.result.toolCalls).toEqual([]);
+    expect(run.result.text).toBe(text);
+    expect(run.text).toBe(text);
+    // A real call after it still counts, and the quote stays.
+    const both = await live([text, '\n<｜DSML｜invoke name="search_files">\n<｜DSML｜parameter name="q">```ts\nx\n```</｜DSML｜parameter>\n</｜DSML｜invoke>']);
+    expect(both.result.toolCalls).toEqual([{ id: "dsml_0", name: "search_files", arguments: JSON.stringify({ q: "```ts\nx\n```" }) }]);
+    expect(both.result.text).toBe(text);
+    expect(both.text).toBe(text);
   });
 
   it("never rewrites structured tool calls", async () => {
