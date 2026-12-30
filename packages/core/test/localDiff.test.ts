@@ -107,6 +107,11 @@ describe("checkLocalDiff", () => {
     const result = checkLocalDiff(typechange + SMALL);
     expect(result.ok && result.files.map(f => [f.newPath, f.status, f.additions, f.deletions])).toEqual([["l", "modified", 1, 2], ["src/a.ts", "modified", 1, 1]]);
     expect(applyFileDiff("x\ny\n", parseLocalDiff(typechange)[0]!)).toBe("k.ts\n");
+    // The other way around, and with an unchanged mode: the link's text is not what GitHub answers for its path.
+    const back = parseLocalDiff("diff --git a/a.ts b/a.ts\ndeleted file mode 120000\n--- a/a.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-k.ts\ndiff --git a/a.ts b/a.ts\nnew file mode 100644\n--- /dev/null\n+++ b/a.ts\n@@ -0,0 +1 @@\n+x\n");
+    expect(back).toMatchObject([{ status: "modified", baseIsSymlink: true }]);
+    const mode = (value: string) => parseUnifiedDiff(`diff --git a/a.ts b/a.ts\nindex 1111111..2222222 ${value}\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-k.ts\n+l.ts\n`)[0]!.baseIsSymlink;
+    expect([mode("120000"), mode("100644"), parseLocalDiff(typechange)[0]!.baseIsSymlink]).toEqual([true, undefined, undefined]);
     // Any other repetition is still refused, and so is a secret in either half.
     expect(code(typechange + typechange)).toBe("invalid_diff");
     expect(code(typechange.replace("-x", `-${TOKEN}`))).toBe("secrets_detected");

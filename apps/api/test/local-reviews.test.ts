@@ -183,6 +183,19 @@ describe("a review of local changes", () => {
     }
   });
 
+  it("is complete when the base is a symlink, for which GitHub answers with its target's text", async () => {
+    const relinked = [`diff --git a/${PATH} b/${PATH}`, "index 1111111..2222222 120000", `--- a/${PATH}`, `+++ b/${PATH}`, "@@ -1 +1 @@",
+      "-other.ts", "\\ No newline at end of file", "+another.ts", "\\ No newline at end of file", ""].join("\n");
+    const unlinked = [`diff --git a/${PATH} b/${PATH}`, "deleted file mode 120000", `--- a/${PATH}`, "+++ /dev/null", "@@ -1 +0,0 @@", "-other.ts",
+      "\\ No newline at end of file", `diff --git a/${PATH} b/${PATH}`, "new file mode 100644", "--- /dev/null", `+++ b/${PATH}`, "@@ -0,0 +1 @@", "+export {};", ""].join("\n");
+    for (const diff of [relinked, unlinked]) {
+      const t = await setup({ clean: true });
+      const { value } = await t.token();
+      const { body } = await t.settled(value, (await t.submit(value, diff)).body.id);
+      expect(body).toMatchObject({ coverage: "complete", result: { filesChanged: 1, filesReviewed: 1, limitations: [] } });
+    }
+  });
+
   it("is partial, never clean, without the base commit, on another base, or with an unproven claim", async () => {
     for (const options of [{ base: null, clean: true }, { base: "something else\n", clean: true }, { verdict: "undetermined" as const }, { runtime: { maxVerifiedDrafts: 0 } }]) {
       const t = await setup(options);
