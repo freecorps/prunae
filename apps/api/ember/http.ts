@@ -593,6 +593,16 @@ async function onReviewThread(ctx: ActionCtx, action: string, payload: Json): Pr
 // deployment_status (visual PR review on preview deployments)
 // ---------------------------------------------------------------------------------------------------------------
 
+/** A workflow run or job on GitHub (GitHub Actions reports its log as the deployment's target). */
+const GITHUB_RUN_URL = /^https:\/\/[^/]+\/[^/]+\/[^/]+\/(?:actions\/runs|runs|commit\/[^/]+\/checks)\/\d+/i;
+
+/** The deployed site: `environment_url`, else a `target_url` that is not the deployment's own log. */
+function deployedUrl(status: Json, deployment: Json): string | null {
+  const target = str(status, "target_url");
+  const site = target && target !== str(status, "log_url") ? target : null;
+  return [str(status, "environment_url"), site, str(obj(deployment.payload), "web_url")].find((url) => url && !GITHUB_RUN_URL.test(url)) ?? null;
+}
+
 const PRODUCTION_ENVIRONMENT = /^(?:prod|production|live|main)$/i;
 
 /**
@@ -613,7 +623,7 @@ async function onDeploymentStatus(ctx: ActionCtx, action: string, payload: Json)
   if (deployment.production_environment === true || (environment !== null && PRODUCTION_ENVIRONMENT.test(environment))) {
     return { kind: "ignored", reason: "production_deployment" };
   }
-  const previewUrl = str(status, "environment_url") || str(status, "target_url") || str(obj(deployment.payload), "web_url");
+  const previewUrl = deployedUrl(status, deployment);
   if (!previewUrl) return { kind: "ignored", reason: "no_preview_url" };
 
   const route = await resolveRoute(ctx, repo);

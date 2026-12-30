@@ -561,6 +561,30 @@ describe("#27 visual PR review (deployment_status + Browser Rendering)", () => {
     expect(again.body.dispatch).toMatchObject({ kind: "visual", status: "duplicate", visualCheckId: check._id });
   });
 
+  it("does not take a workflow run for a preview, and keeps a preview's base path", async () => {
+    const org = await setupOrg({ login: "Vispath", installationId: 8103, githubRepoId: 81_003, repo: "web", files: { [SHA1]: {} }, heads: { 33: SHA1 } });
+    const cloudflare = fakeCloudflare("https://previews.example.dev");
+    org.runtime({ browserRendering: { accountId: "acc", apiToken: CF_TOKEN }, cloudflareFetch: cloudflare.fetch });
+    const reviewId = await seedReview(org, { prNumber: 33, headSha: SHA1 });
+    const send = (urls: { environment_url?: string; target_url?: string; log_url?: string }) => {
+      const event = deploymentStatus(org, SHA1, "");
+      return deliver("deployment_status", { ...event, deployment_status: { ...event.deployment_status, target_url: "", ...urls } });
+    };
+    const job = "https://github.com/vispath/web/actions/runs/44175161127/job/134365472675";
+    for (const urls of [{ target_url: job, log_url: job }, { target_url: job }, { environment_url: job }, { target_url: "https://ci.example.com/9", log_url: "https://ci.example.com/9" }]) {
+      expect((await send(urls)).body.dispatch, JSON.stringify(urls)).toEqual({ kind: "ignored", reason: "no_preview_url" });
+    }
+    const preview = await send({ target_url: "https://previews.example.dev/pr-33/", log_url: job });
+    expect(preview.body.dispatch).toMatchObject({ kind: "visual", status: "scheduled", previewUrl: "https://previews.example.dev/pr-33/" });
+    await waitFor(() => ok("query", "visual:listByReview", { reviewId }, org.shard), (list: any[]) => list.length === 1 && list[0].status === "completed");
+    expect(new Set(cloudflare.snapshots.map((s) => s.body.url))).toEqual(new Set(["https://previews.example.dev/pr-33/"]));
+
+    expect(routeUrl("https://a.dev", "/pricing?x=1")).toBe("https://a.dev/pricing?x=1");
+    expect(routeUrl("https://a.dev/pr-7", "/pricing")).toBe("https://a.dev/pr-7/pricing");
+    expect(routeUrl("https://a.dev/pr-7/index.html", "/")).toBe("https://a.dev/pr-7/");
+    expect(new URL(routeUrl("https://a.dev/pr-7", "//evil.example/x")).origin).toBe("https://a.dev");
+  });
+
   it("records skipped_unconfigured without Cloudflare credentials, and ignores production / unsafe previews", async () => {
     const org = await setupOrg({
       login: "Visnoconf",
