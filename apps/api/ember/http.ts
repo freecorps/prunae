@@ -116,6 +116,8 @@ type PullRequestInfo = {
   baseSha: string;
   headSha: string;
   draft: boolean;
+  /** Closed or merged. */
+  closed: boolean;
 };
 
 function pullRequestInfo(value: unknown): PullRequestInfo | null {
@@ -131,6 +133,7 @@ function pullRequestInfo(value: unknown): PullRequestInfo | null {
     baseSha,
     headSha,
     draft: pr?.draft === true,
+    closed: str(pr, "state") === "closed",
   };
 }
 
@@ -435,7 +438,7 @@ async function fetchPullRequest(
   route: Route,
   repo: RepoContext,
   prNumber: number,
-): Promise<(PullRequestInfo & { closed: boolean }) | null> {
+): Promise<PullRequestInfo | null> {
   const [owner, name] = repo.fullName.split("/");
   if (!owner || !name) return null;
   try {
@@ -508,7 +511,7 @@ async function onComment(
     if (!target) {
       return { kind: "review", orgShardKey: route.orgShardKey, prNumber, status: "skipped", reason: "pr_metadata_unavailable" };
     }
-    if ("closed" in target && target.closed) {
+    if (target.closed) {
       return { kind: "review", orgShardKey: route.orgShardKey, prNumber, status: "skipped", reason: "pr_closed" };
     }
     return enqueueReview(ctx, route, repo, target, "mention", command.rest);

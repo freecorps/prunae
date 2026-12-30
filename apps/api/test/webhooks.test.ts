@@ -517,6 +517,11 @@ describe("comment dispatch", () => {
       reason: "pr_metadata_unavailable",
     });
 
+    // An inline thread can outlive its pull request.
+    const merged = reviewComment("@prunae review", { headSha: "w0000002" });
+    const closed = await deliver("pull_request_review_comment", { ...merged, pull_request: { ...merged.pull_request, state: "closed" } });
+    expect(closed.body.dispatch).toMatchObject({ kind: "review", status: "skipped", reason: "pr_closed" });
+
     const chat = await deliver("issue_comment", issueComment("@prunae why is `foo()` unsafe here?"));
     expect(chat.status).toBe(202);
     expect(chat.body.dispatch).toMatchObject({
