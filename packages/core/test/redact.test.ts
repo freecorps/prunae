@@ -55,6 +55,7 @@ describe("redactPem", () => {
     ["one unbroken run", `${mark("BEGIN")}${BODY.join("")}`],
     ["a comment block", PEM.map((l) => `# ${l}`).join("\n")],
     ["armor headers", [mark("BEGIN"), "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0A1B", "", ...BODY, LAST, mark("END")].join("\n")],
+    ["commented armor headers", ["-- key", mark("BEGIN"), "Proc-Type: 4,ENCRYPTED", "", ...BODY, LAST, mark("END")].map((line) => `// ${line}`).join("\n")],
     ["a PGP key", [mark("BEGIN", "PGP PRIVATE KEY BLOCK"), "Version: GnuPG v2", "", ...BODY, "=keybody", mark("END", "PGP PRIVATE KEY BLOCK")].join("\n")],
     ["a replaced key", [` ${PEM[0]}`, ...PEM.slice(1, -1).map((l) => `-${l}`), ...PEM.slice(1, -1).map((l) => `+${l}`), ` ${PEM.at(-1)}`].join("\n")],
   ])("hides a key: %s", (_, key) => {

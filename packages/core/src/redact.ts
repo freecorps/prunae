@@ -26,7 +26,7 @@ const RUN_END = /^(?:\\*\s*$|\s*["'`<])/;
 /** Key text in a string that code comes before: `key += "MIIE…";`. */
 const IN_CODE = /^([^"'`]{0,80}["'`])(=?[A-Za-z0-9+/]+={0,2})(?=["'`\\]|$)/;
 /** Nothing on the line but its gutter, quotes and punctuation. */
-const NO_TEXT = /^[\s\d|:+\-"'`,;\\()#*>]*$/;
+const NO_TEXT = /^[\s\d|:+\-"'`,;\\()#*>/]*$/;
 /** Armor headers, between the mark and the key. */
 const ARMOR_HEADER = /^(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID)\s*:/;
 /** Full PEM lines have 64 to 76 characters; words and paths rarely fill a line with this many. */
