@@ -23,7 +23,7 @@ import { readHashParam } from "@/lib/views";
 
 const LINK_INSTALLATION_REF = makeFunctionReference<
   "action",
-  { githubInstallationId: number },
+  { githubInstallationId: number; organizationId?: string },
   { orgShardKey: string; accountLogin: string; repositoriesSynced: number }
 >("installations:linkToActiveOrg");
 
@@ -82,7 +82,7 @@ export function OverviewView() {
 }
 
 function OverviewContent() {
-  const { activeOrg, session, client } = useSession();
+  const { activeOrg, session, client, runInOrg } = useSession();
   const reviewsData = useReviewsData();
   const costsData = useCostsData();
   const { rules } = useRulesData();
@@ -103,9 +103,12 @@ function OverviewContent() {
   const linkInstallation = useCallback(async (): Promise<boolean> => {
     if (preview) return true;
     const installationId = readInstallationIdFromUrl();
-    if (installationId !== null && client) {
+    if (installationId !== null && client && activeOrg) {
       try {
-        const res = await client.action(LINK_INSTALLATION_REF, { githubInstallationId: installationId });
+        const organizationId = activeOrg.id;
+        const res = await runInOrg(organizationId, () =>
+          client.action(LINK_INSTALLATION_REF, { githubInstallationId: installationId, organizationId }),
+        );
         clearInstallationIdFromUrl();
         toast.success(`Connected @${res.accountLogin}`, {
           description:
@@ -121,7 +124,7 @@ function OverviewContent() {
       }
     }
     return installed.length > 0;
-  }, [client, preview, installed.length]);
+  }, [activeOrg, client, preview, installed.length, runInOrg]);
 
   // If GitHub redirected back here with `?installation_id=...`, bind it to the active org automatically.
   useEffect(() => {

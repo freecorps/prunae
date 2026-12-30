@@ -54,6 +54,11 @@ export interface SessionContextValue {
   orgs: PrunaeOrg[];
   activeOrg: PrunaeOrg | null;
   setActiveOrg: (orgId: string) => void;
+  /**
+   * Runs a call that the server routes by the token's organization with `orgId` as that one. Switches wait for it, for a
+   * few seconds at most: pass the call its `organizationId` too.
+   */
+  runInOrg: <T>(orgId: string, work: () => Promise<T>) => Promise<T>;
   /** True when a local preview workspace may be opened (dev builds, or no backend attached). */
   previewAvailable: boolean;
   signIn: {

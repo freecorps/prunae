@@ -1,7 +1,8 @@
 // Tenant isolation, end to end in workerd: org-scoped RPCs route by the caller's `org` claim
 // (`shard: { org: fromAuth("org") }`), and the signed-in HTTP routes (/mcp, /traces) only ever reach `org:<claim>`.
-import { SELF, env } from "cloudflare:test";
+import { SELF, env, listDurableObjectIds } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
+import { admitShard } from "../src/auth/admitShard.ts";
 
 const BASE = "http://prunae.test";
 const ADMIN = { authorization: "Bearer admin-secret", "content-type": "application/json" };
@@ -133,8 +134,8 @@ describe("org-scoped RPCs route by the caller's org claim", () => {
     expect(forged.status).toBe(401);
     expect(forged.body.error.code).toBe("unauthenticated");
 
-    // No token at all: refused with Ember's `Unauthenticated` engine error (named shard or not), never served. The
-    // status is the runtime's for engine errors on /api calls (400); only a token that fails verification is a 401.
+    // No token at all: a named shard is refused in the Worker, before it is reached (`admitShard`). Without a name there
+    // is no shard to go to: Ember's `Unauthenticated` engine error, a 400. Only a token that fails verification is a 401.
     for (const [kind, fn, args] of [
       ["query", "repos:list", {}],
       ["query", "reviews:listRecent", {}],
@@ -144,9 +145,9 @@ describe("org-scoped RPCs route by the caller's org claim", () => {
     ] as const) {
       for (const shard of [ALPHA, undefined]) {
         const res = await rpc(kind, fn, args, JSON_ONLY, shard);
-        expect(res.status, `${fn} @ ${shard}`).toBe(400);
+        expect(res.status, `${fn} @ ${shard}`).toBe(shard ? 403 : 400);
         expect(res.body.ok, `${fn} @ ${shard}`).toBe(false);
-        expect(res.body.error.code, `${fn} @ ${shard}`).toBe("Unauthenticated");
+        expect(res.body.error.code, `${fn} @ ${shard}`).toBe(shard ? "shard_refused" : "Unauthenticated");
       }
     }
     expect((await rows(ALPHA, "repositories")).filter((r) => r.githubRepoId === 91_999)).toEqual([]);
@@ -155,7 +156,7 @@ describe("org-scoped RPCs route by the caller's org claim", () => {
   it("persists a tenant's review budget independently of the auto-review toggle", async () => {
     const patch = (data: Record<string, unknown>, shard = ALPHA) =>
       rpc("mutation", "repos:updateReviewSettings", { updates: [{ repoId: alpha.repoId, ...data }] }, ALPHA_MEMBER, shard);
-    expect((await patch({ repoId: beta.repoId, timeBudgetSeconds: 600 }, BETA)).body.error.code).toBe("WrongShard");
+    expect((await patch({ repoId: beta.repoId, timeBudgetSeconds: 600 }, BETA)).body.error.code).toBe("shard_refused");
     // Even when the shard is inferred from the signed-in member, a foreign ID cannot route a write.
     const foreign = await rpc("mutation", "repos:updateReviewSettings", { updates: [{ repoId: beta.repoId, timeBudgetSeconds: 600 }] }, ALPHA_MEMBER);
     expect(foreign.body.ok).toBe(false);
@@ -195,8 +196,8 @@ describe("org-scoped RPCs route by the caller's org claim", () => {
     ] as const) {
       for (const shard of [ALPHA, undefined]) {
         const res = await rpc(kind, fn, args, NO_ORG, shard);
-        expect(res.status, `${fn} @ ${shard}`).toBe(400);
-        expect(res.body.error.code, `${fn} @ ${shard}`).toBe("WrongShard");
+        expect(res.status, `${fn} @ ${shard}`).toBe(shard ? 403 : 400);
+        expect(res.body.error.code, `${fn} @ ${shard}`).toBe(shard ? "shard_refused" : "WrongShard");
       }
     }
     expect((await rows(ALPHA, "repositories")).filter((r) => r.githubRepoId === 91_998)).toEqual([]);
@@ -228,8 +229,8 @@ describe("org-scoped RPCs route by the caller's org claim", () => {
       ["action", "quality:archiveFixture", FIXTURE],
     ] as const) {
       const res = await rpc(kind, fn, args, ALPHA_MEMBER, BETA);
-      expect(res.status, fn).toBe(400);
-      expect(res.body.error.code, fn).toBe("WrongShard");
+      expect(res.status, fn).toBe(403);
+      expect(res.body.error.code, fn).toBe("shard_refused");
       expect(JSON.stringify(res.body), fn).not.toContain("beta change");
     }
     expect((await rows(BETA, "repositories")).map((r) => r.githubRepoId)).toEqual([92_001]);
@@ -238,8 +239,73 @@ describe("org-scoped RPCs route by the caller's org claim", () => {
 
     // The per-function URL form (`/api/query/<fn>?shard=`) is held to the same rule.
     const perFn = await SELF.fetch(`${BASE}/api/query/repos:list?shard=${encodeURIComponent(BETA)}`, { method: "POST", headers: ALPHA_MEMBER, body: "{}" });
-    expect(perFn.status).toBe(400);
-    expect(((await perFn.json()) as any).error.code).toBe("WrongShard");
+    expect(perFn.status).toBe(403);
+    expect(((await perFn.json()) as any).error.code).toBe("shard_refused");
+  });
+});
+
+describe("a shard name that a client invents", () => {
+  const shards = (env as unknown as { SHARD: DurableObjectNamespace }).SHARD;
+  const exists = async (shard: string) => (await listDurableObjectIds(shards)).some((id) => id.equals(shards.idFromName(shard)));
+
+  it("is refused over HTTP and makes no Durable Object", async () => {
+    expect(await exists(ALPHA)).toBe(true);
+    for (const shard of ["org:invented", "global:invented"]) {
+      for (const headers of [JSON_ONLY, NO_ORG, ALPHA_MEMBER]) {
+        expect(await rpc("query", "repos:list", {}, headers, shard), shard).toMatchObject({ status: 403, body: { error: { code: "shard_refused" } } });
+      }
+      expect(await exists(shard), shard).toBe(false);
+    }
+  });
+
+  it("is refused to a socket unless the organization exists, and lookups are limited by address", async () => {
+    // The test Worker has no Auth object, so the function is asked by itself.
+    let looked = 0;
+    const ask = async (shard: string, via: "http" | "socket", org: string | null = null, ipKey = "192.0.2.1") => {
+      const [kind, key] = shard.split(":") as [string, string];
+      return admitShard(org === null ? null : { subject: "ana", claims: { org } }, {
+        shard, kind, key, via, ipKey, ip: ipKey, env: {},
+        organizationExists: async (id, options) => {
+          if ((await options?.limit?.()) !== true) throw new Error("limited");
+          looked++;
+          return id === "alpha";
+        },
+      });
+    };
+    expect(await ask("org:alpha", "socket")).toBe(true);
+    expect(await ask("org:invented", "socket")).toBe(false);
+    expect(await ask("global:main", "socket")).toBe(true);
+    expect(await ask("global:invented", "socket")).toBe(false);
+    expect(looked).toBe(2);
+    // A caller's own organization costs no lookup, and HTTP makes none for another.
+    expect(await ask("org:alpha", "http", "alpha")).toBe(true);
+    expect(await ask("org:alpha", "http", "beta")).toBe(false);
+    expect(looked).toBe(2);
+
+    for (let i = 0; i < 60; i++) await ask(`org:invented-${i}`, "socket", null, "192.0.2.2");
+    await expect(ask("org:invented-60", "socket", null, "192.0.2.2")).rejects.toThrow("limited");
+    expect(await ask("org:alpha", "socket", null, "192.0.2.3")).toBe(true);
+    // Many other addresses do not give a limited one its lookups back.
+    for (let i = 0; i < 10_000; i++) {
+      await ask("org:invented", "socket", null, `other-${i}`);
+      if (i % 5_000 === 0) await expect(ask("org:invented", "socket", null, "192.0.2.2")).rejects.toThrow("limited");
+    }
+    await expect(ask("org:invented", "socket", null, "192.0.2.2")).rejects.toThrow("limited");
+  });
+});
+
+describe("a GitHub installation is bound to the organization the page meant", () => {
+  it("refuses the call when the token names another one by then, and binds nothing", async () => {
+    const githubInstallationId = 77_001;
+    await insert("global:main", "installations", { githubInstallationId, accountLogin: "alpha", accountType: "Organization", orgShardKey: "alpha", suspended: false, updatedAt: 1 });
+    const owner = async () => (await rows("global:main", "installations")).find((r) => r.githubInstallationId === githubInstallationId)?.orgShardKey;
+    for (const fn of ["installations:linkToActiveOrg", "installations:syncFromGitHub"]) {
+      const res = await rpc("action", fn, { githubInstallationId, organizationId: "alpha" }, member("beta"), "global:main");
+      expect(res.body.error, fn).toMatchObject({ code: "Forbidden", message: expect.stringContaining("changed meanwhile") });
+      expect(await owner(), fn).toBe("alpha");
+    }
+    const same = await rpc("action", "installations:linkToActiveOrg", { githubInstallationId, organizationId: "alpha" }, ALPHA_MEMBER, "global:main");
+    expect(same.body, JSON.stringify(same.body)).toMatchObject({ ok: true, value: { orgShardKey: "alpha" } });
   });
 });
 

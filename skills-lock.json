@@ -42,6 +42,48 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
+    "ember": {
+      "commit": "78e15efac1c897414b43094907dc4aa38dcd17af",
+      "computedHash": "92430cdd39de2c2c4221822b378c7e6717cb1b0b856aa609723dc5d121878788",
+      "skillPath": "skills/ember/SKILL.md",
+      "source": "freecorps/ember",
+      "sourceType": "github"
+    },
+    "ember-auth": {
+      "commit": "78e15efac1c897414b43094907dc4aa38dcd17af",
+      "computedHash": "529ce59b1aa1a3f9058065a3f80168a962b1cd012ee419433df726a2066818a8",
+      "skillPath": "skills/ember-auth/SKILL.md",
+      "source": "freecorps/ember",
+      "sourceType": "github"
+    },
+    "ember-components": {
+      "commit": "78e15efac1c897414b43094907dc4aa38dcd17af",
+      "computedHash": "a53eda38aff7cb741ec000e0505721d6ca1b8d311ea24d33fb8434046bfa61e8",
+      "skillPath": "skills/ember-components/SKILL.md",
+      "source": "freecorps/ember",
+      "sourceType": "github"
+    },
+    "ember-migrate-convex": {
+      "commit": "78e15efac1c897414b43094907dc4aa38dcd17af",
+      "computedHash": "5f798e72ada644ae7f3364e29daf83fafb37a13d45327791dcd18bfffd6c86c2",
+      "skillPath": "skills/ember-migrate-convex/SKILL.md",
+      "source": "freecorps/ember",
+      "sourceType": "github"
+    },
+    "ember-setup": {
+      "commit": "78e15efac1c897414b43094907dc4aa38dcd17af",
+      "computedHash": "828a5c65ac6472a203d95d486be8f7877b532e9f587d0c34e1ef8fb9672a3d26",
+      "skillPath": "skills/ember-setup/SKILL.md",
+      "source": "freecorps/ember",
+      "sourceType": "github"
+    },
+    "ember-testing": {
+      "commit": "78e15efac1c897414b43094907dc4aa38dcd17af",
+      "computedHash": "07fd88445873a7bbe8f6e6d9dc8d60b4dbd0f6305fd72556be7d44b4b012ce82",
+      "skillPath": "skills/ember-testing/SKILL.md",
+      "source": "freecorps/ember",
+      "sourceType": "github"
+    },
     "emil-design-eng": {
       "commit": "8660acef2380863cd8a6f40febd208e4f396d0d2",
       "computedHash": "04a0079d8c7ffa2223872da7ec4422608ceefa5e07b714355ed9b7000c028b3d",

@@ -23,7 +23,7 @@ import { RepoProfileSheet } from "@/components/profile/review-profile-forms";
 
 const SYNC_FROM_GITHUB_REF = makeFunctionReference<
   "action",
-  { githubInstallationId?: number; githubAccessToken?: string },
+  { githubInstallationId?: number; githubAccessToken?: string; organizationId?: string },
   { installations: number; repositoriesSynced: number }
 >("installations:syncFromGitHub");
 
@@ -95,7 +95,7 @@ function RepositoryList({
   onPeriodChange,
 }: ListProps & { costs: Costs | null; displayedPeriod?: Period }) {
   const { repositories, reviews, updateReviewSettings, loading, mode, orgProfile } = useReviewsData();
-  const { client, syncGitHubOrgs } = useSession();
+  const { client, syncGitHubOrgs, activeOrg, runInOrg } = useSession();
   const [syncing, setSyncing] = useState(false);
   const [profileRepoId, setProfileRepoId] = useState<string | null>(null);
   const profileRepo = repositories.find((r) => r.id === profileRepoId) ?? null;
@@ -105,8 +105,9 @@ function RepositoryList({
     if (syncing) return;
     setSyncing(true);
     try {
-      if (client) {
-        const direct = await client.action(SYNC_FROM_GITHUB_REF, {});
+      if (client && activeOrg && !activeOrg.id.startsWith("personal_")) {
+        const organizationId = activeOrg.id;
+        const direct = await runInOrg(organizationId, () => client.action(SYNC_FROM_GITHUB_REF, { organizationId }));
         if (direct.repositoriesSynced > 0) {
           toast.success(`Synced ${direct.repositoriesSynced} repositories from GitHub`);
           return;

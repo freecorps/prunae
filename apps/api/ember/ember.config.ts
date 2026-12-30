@@ -4,8 +4,10 @@ import { workpool } from "@freecorps/ember-workpool";
 import { agent } from "@freecorps/ember-agent";
 import { webhooks } from "@freecorps/ember-webhooks";
 import { audit } from "@freecorps/ember-audit";
+import { admitShard } from "../src/auth/admitShard.ts";
 
 export default defineApp({
+  admitShard,
   env: {
     GITHUB_APP_ID: v.optional(v.string()),
     GITHUB_APP_PRIVATE_KEY: v.optional(v.string()),

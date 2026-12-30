@@ -1,6 +1,7 @@
 import { EmberClient, makeFunctionReference } from "@freecorps/ember-client";
 import { EmberProvider } from "@freecorps/ember-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import {
   PREVIEW_SESSION,
   SessionContext,
@@ -15,6 +16,10 @@ import {
   type SignUpInput,
 } from "./session";
 
+/** How long a call that needs a certain organization may keep a switch waiting. The server checks which one it meant. */
+const WORK_TURN_MS = 5_000;
+/** No answer by then counts as a failure, so nothing waits for ever for its turn. */
+const AUTH_TIMEOUT_MS = 15_000;
 const ACTIVE_ORG_KEY = "prunae-active-org";
 const PREVIEW_KEY = "prunae-preview";
 
@@ -34,7 +39,7 @@ const LIST_GITHUB_ORGS_REF = makeFunctionReference<
 
 const SYNC_FROM_GITHUB_REF = makeFunctionReference<
   "action",
-  { githubInstallationId?: number; githubAccessToken?: string },
+  { githubInstallationId?: number; githubAccessToken?: string; organizationId?: string },
   { installations: number; repositoriesSynced: number }
 >("installations:syncFromGitHub");
 
@@ -45,6 +50,12 @@ const SYNC_FROM_GITHUB_REF = makeFunctionReference<
 type Fetch = typeof fetch;
 
 class BackendUnavailableError extends Error {}
+/** The user signed out, or somebody else signed in, while work of the session before was under way. */
+class SessionEndedError extends Error {
+  constructor() {
+    super("The session ended meanwhile.");
+  }
+}
 
 function storage(): Storage | null {
   try {
@@ -151,14 +162,17 @@ interface AuthApi {
   signUpEmail(input: SignUpInput): Promise<AuthResult>;
   signInSocial(provider: "github"): Promise<{ url: string } | { error: string }>;
   signOut(): Promise<void>;
-  setActiveOrganization(orgId: string): Promise<void>;
+  /** Whether the server took it. */
+  setActiveOrganization(orgId: string): Promise<boolean>;
   createOrganization(input: { name: string; slug: string; logo?: string }): Promise<PrunaeOrg | null>;
   updateOrganization(
     organizationId: string,
     data: { name?: string; slug?: string; logo?: string },
   ): Promise<PrunaeOrg | null>;
-  listOrganizations(): Promise<PrunaeOrg[]>;
-  githubAccessToken(): Promise<string | null>;
+  /** `null`: the server did not say. */
+  listOrganizations(): Promise<PrunaeOrg[] | null>;
+  /** `wanted` is asked between its two requests: the second must not go out for a session that ended. */
+  githubAccessToken(wanted: () => boolean): Promise<string | null>;
   token(): Promise<string | null>;
 }
 
@@ -169,6 +183,7 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
     try {
       return await fetchImpl(url(path), {
         method: init?.method ?? "GET",
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
         credentials: "include",
         headers:
           init?.body === undefined
@@ -282,14 +297,16 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
     },
     async setActiveOrganization(orgId) {
       try {
-        await request("/organization/set-active", { method: "POST", body: { organizationId: orgId } });
+        return (await request("/organization/set-active", { method: "POST", body: { organizationId: orgId } })).ok;
       } catch {
-        // Older servers without the organization plugin: the selection still applies client-side.
+        return false;
       }
     },
     async createOrganization(input) {
       try {
-        const res = await request("/organization/create", { method: "POST", body: input });
+        // A new organization would become the active one, out of turn.
+        const body = { ...input, keepCurrentActiveOrganization: true };
+        const res = await request("/organization/create", { method: "POST", body });
         if (!res.ok) return null;
         return toOrg(await readJson(res));
       } catch {
@@ -308,14 +325,14 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
     async listOrganizations() {
       try {
         const res = await request("/organization/list");
-        if (!res.ok) return [];
+        if (!res.ok) return null;
         const json = await readJson(res);
-        return Array.isArray(json) ? json.map(toOrg).filter((o): o is PrunaeOrg => o !== null) : [];
+        return Array.isArray(json) ? json.map(toOrg).filter((o): o is PrunaeOrg => o !== null) : null;
       } catch {
-        return [];
+        return null;
       }
     },
-    async githubAccessToken() {
+    async githubAccessToken(wanted) {
       try {
         // Better Auth 1.7 `/get-access-token` expects `{ accountId }` (from `/list-accounts`), not `{ providerId }`.
         const accountsRes = await request("/list-accounts");
@@ -326,7 +343,7 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
           Boolean(a && typeof a === "object" && (a as Record<string, unknown>).providerId === "github"),
         );
         const accountId = githubAccount ? asString(githubAccount.id) : undefined;
-        if (!accountId) return null;
+        if (!accountId || !wanted()) return null;
         const res = await request("/get-access-token", { method: "POST", body: { accountId } });
         if (!res.ok) return null;
         const json = await readJson(res);
@@ -439,27 +456,121 @@ export function PrunaeEmberProvider({
   }, [api, hasInitial]);
 
   // Ember identity follows the Better Auth session: short-lived JWTs from `/api/auth/token` (they carry the org claim).
+  const liveUserId = session?.mode === "live" ? session.user.id : null;
+  const authUserRef = useRef<string | null>(null);
+  /** Goes up when the session ends or is somebody else's. */
+  const sessionEraRef = useRef(0);
+  /** The organization the user picked on this page (a background sync leaves it), and the last one the server took. */
+  const pickedOrgRef = useRef<string | null>(null);
+  const serverOrgRef = useRef<string | null>(null);
+  /** The organization last put on the screen on this page, known at once (the state is a render behind). */
+  const shownOrgRef = useRef<string | null>(null);
   useEffect(() => {
     if (!client) return;
-    if (session?.mode === "live") client.setAuth(() => api.token());
-    else client.clearAuth();
-  }, [api, client, session?.mode, activeOrgId]);
+    const before = authUserRef.current;
+    authUserRef.current = liveUserId;
+    if (before !== liveUserId) {
+      sessionEraRef.current++;
+      pickedOrgRef.current = serverOrgRef.current = shownOrgRef.current = null;
+    }
+    if (liveUserId === null) client.clearAuth();
+    // Somebody else's session: nothing of the one before stays on the screen while the new token is on its way.
+    else client.setAuth(() => api.token(), { otherPerson: before !== null && before !== liveUserId });
+  }, [api, client, liveUserId]);
 
   const orgs = useMemo(() => session?.orgs ?? [], [session]);
   const activeOrg =
     orgs.find((o) => o.id === activeOrgId) ?? orgs.find((o) => o.id === session?.activeOrgId) ?? orgs[0] ?? null;
 
+  // The server keeps one active organization per session, and every token names it: changes of it go one at a time, so
+  // the last one asked for is the one that stays. What waits for its turn ends with the session that asked for it.
+  const orgTurnRef = useRef<Promise<unknown>>(Promise.resolve());
+  const inTurn = useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
+    const era = sessionEraRef.current;
+    const turn = orgTurnRef.current.then(() => {
+      if (era !== sessionEraRef.current) throw new SessionEndedError();
+      return work();
+    });
+    orgTurnRef.current = turn.catch(() => undefined);
+    return turn;
+  }, []);
+
+  /** Only in a turn. Whether the server took it. */
+  const activateOrg = useCallback(
+    async (orgId: string): Promise<boolean> => {
+      const era = sessionEraRef.current;
+      const taken = await api.setActiveOrganization(orgId);
+      if (era !== sessionEraRef.current) throw new SessionEndedError();
+      if (taken) serverOrgRef.current = orgId;
+      else if (serverOrgRef.current === orgId) serverOrgRef.current = null;
+      // The same user with another `org` claim: only what the claim routes starts over.
+      client?.setAuth(() => api.token(), { samePerson: true });
+      return taken;
+    },
+    [api, client],
+  );
+
+  /**
+   * Only in a turn. The organization the server has in the end: `orgId`, or else `back`. That one is asked for again,
+   * because a refusal clears the server's choice and a request without an answer may have changed it.
+   */
+  const switchOrg = useCallback(
+    async (orgId: string, back: string | null): Promise<string | null> => {
+      if (await activateOrg(orgId)) return orgId;
+      return back !== null && back !== orgId && (await activateOrg(back)) ? back : null;
+    },
+    [activateOrg],
+  );
+
+  const runInOrg = useCallback(
+    async <T,>(orgId: string, work: () => Promise<T>, onScreen = true): Promise<T> => {
+      const era = sessionEraRef.current;
+      const { running } = await inTurn(async () => {
+        // The switch to it may have failed, or another one been picked, while this waited.
+        if (onScreen && shownOrgRef.current !== null && shownOrgRef.current !== orgId) {
+          throw new Error("The organization on the screen changed meanwhile. Try again.");
+        }
+        if (!(await activateOrg(orgId))) throw new Error("Could not switch to the organization. Try again.");
+        const started = work();
+        const waited = new Promise((resolve) => setTimeout(resolve, WORK_TURN_MS));
+        await Promise.race([started.catch(() => undefined), waited]);
+        // (Wrapped: a turn that returned the promise itself would wait for it.)
+        return { running: started };
+      });
+      await running.catch(() => undefined);
+      // The caller goes on from here, and must not do so in the next user's session.
+      if (era !== sessionEraRef.current) throw new SessionEndedError();
+      return running;
+    },
+    [activateOrg, inTurn],
+  );
+
+  const showOrg = useCallback((orgId: string | null) => {
+    shownOrgRef.current = orgId;
+    setActiveOrgId(orgId);
+    writeStored(ACTIVE_ORG_KEY, orgId);
+  }, []);
+
+  const sessionOrgId = session?.activeOrgId ?? null;
   const setActiveOrg = useCallback(
     (orgId: string) => {
-      setActiveOrgId(orgId);
-      writeStored(ACTIVE_ORG_KEY, orgId);
-      if (session?.mode === "live" && !orgId.startsWith("personal_")) {
-        void api.setActiveOrganization(orgId).then(() => {
-          client?.setAuth(() => api.token());
-        });
-      }
+      pickedOrgRef.current = orgId;
+      showOrg(orgId);
+      if (session?.mode !== "live" || orgId.startsWith("personal_")) return;
+      const switched = inTurn(async () => {
+        // Picked over meanwhile: the later one's turn comes.
+        if (pickedOrgRef.current !== orgId) return;
+        const back = serverOrgRef.current ?? sessionOrgId;
+        const now = await switchOrg(orgId, back);
+        if (now === orgId || pickedOrgRef.current !== orgId) return;
+        pickedOrgRef.current = null;
+        showOrg(now ?? back);
+        toast.error("Could not switch organization", { description: "Check your connection and try again." });
+      });
+      // Rejects only when the session ended before its turn.
+      switched.catch(() => undefined);
     },
-    [api, client, session?.mode],
+    [inTurn, session?.mode, sessionOrgId, showOrg, switchOrg],
   );
 
   const completeLiveSignIn = useCallback(
@@ -485,8 +596,15 @@ export function PrunaeEmberProvider({
     if (session?.mode !== "live" || !client) {
       return { ok: false, syncedOrgs: 0, syncedRepos: 0, error: "Sign in with GitHub to sync organizations." };
     }
+    const era = sessionEraRef.current;
+    /** What was asked for this session is of no use to the next one, and must not go on with its cookie. */
+    const mine = async <T,>(answer: Promise<T>): Promise<T> => {
+      await answer.catch(() => undefined);
+      if (era !== sessionEraRef.current) throw new SessionEndedError();
+      return answer;
+    };
     try {
-      const ghToken = await api.githubAccessToken();
+      const ghToken = await mine(api.githubAccessToken(() => era === sessionEraRef.current));
       if (!ghToken) {
         return {
           ok: false,
@@ -496,8 +614,10 @@ export function PrunaeEmberProvider({
         };
       }
 
-      const { orgs: ghOrgs } = await client.action(LIST_GITHUB_ORGS_REF, { githubAccessToken: ghToken });
-      let currentOrgs = await api.listOrganizations();
+      const { orgs: ghOrgs } = await mine(client.action(LIST_GITHUB_ORGS_REF, { githubAccessToken: ghToken }));
+      const listed = await mine(api.listOrganizations());
+      if (!listed) throw new Error("Could not load your organizations. Try again.");
+      let currentOrgs = listed;
       let syncedOrgs = 0;
       let syncedRepos = 0;
       let preferredOrgId: string | null = null;
@@ -517,11 +637,13 @@ export function PrunaeEmberProvider({
               (currentOrgs.length === 1 && o.name.toLowerCase() === session.user.name.trim().toLowerCase()),
           );
           if (placeholder) {
-            const renamed = await api.updateOrganization(placeholder.id, {
-              name: ghOrg.name,
-              slug,
-              ...(ghOrg.avatarUrl ? { logo: ghOrg.avatarUrl } : {}),
-            });
+            const renamed = await mine(
+              api.updateOrganization(placeholder.id, {
+                name: ghOrg.name,
+                slug,
+                ...(ghOrg.avatarUrl ? { logo: ghOrg.avatarUrl } : {}),
+              }),
+            );
             if (renamed) {
               match = renamed;
               currentOrgs = currentOrgs.map((o) => (o.id === placeholder.id ? renamed : o));
@@ -532,11 +654,13 @@ export function PrunaeEmberProvider({
         }
 
         if (!match) {
-          const created = await api.createOrganization({
-            name: ghOrg.name,
-            slug,
-            ...(ghOrg.avatarUrl ? { logo: ghOrg.avatarUrl } : {}),
-          });
+          const created = await mine(
+            api.createOrganization({
+              name: ghOrg.name,
+              slug,
+              ...(ghOrg.avatarUrl ? { logo: ghOrg.avatarUrl } : {}),
+            }),
+          );
           if (created) {
             match = created;
             currentOrgs = [...currentOrgs, created];
@@ -544,34 +668,56 @@ export function PrunaeEmberProvider({
           }
         }
         if (match && ghOrg.installationId !== undefined) {
-          preferredOrgId ??= match.id;
-          await api.setActiveOrganization(match.id);
-          client.setAuth(() => api.token());
+          const organizationId = match.id;
+          const githubInstallationId = ghOrg.installationId;
+          preferredOrgId ??= organizationId;
           try {
-            const res = await client.action(SYNC_FROM_GITHUB_REF, {
-              githubInstallationId: ghOrg.installationId,
-              githubAccessToken: ghToken,
-            });
+            const res = await mine(
+              runInOrg(
+                organizationId,
+                () =>
+                  client.action(SYNC_FROM_GITHUB_REF, {
+                    githubInstallationId,
+                    githubAccessToken: ghToken,
+                    organizationId,
+                  }),
+                false, // It visits every organization, whichever is on the screen.
+              ),
+            );
             syncedRepos += res.repositoriesSynced;
-          } catch {
+          } catch (error) {
+            if (error instanceof SessionEndedError) throw error;
             // Installation may not yet be synced; continue with remaining orgs.
           }
         }
       }
 
-      const refreshed = await api.listOrganizations();
-      const targetOrgId =
-        preferredOrgId ??
-        (activeOrgId && refreshed.some((o) => o.id === activeOrgId) ? activeOrgId : (refreshed[0]?.id ?? null));
-      if (targetOrgId) {
-        await api.setActiveOrganization(targetOrgId);
-        setActiveOrgId(targetOrgId);
-        writeStored(ACTIVE_ORG_KEY, targetOrgId);
-        client.setAuth(() => api.token());
-      }
+      const refreshed = (await mine(api.listOrganizations())) ?? currentOrgs;
+      const settle = inTurn(async () => {
+        const picked = pickedOrgRef.current;
+        // Those the user is still a member of, the one to end on first.
+        const wanted = [picked, preferredOrgId, activeOrgId, serverOrgRef.current, sessionOrgId];
+        const ids = refreshed.map((o) => o.id);
+        const [target = null, back = null] = new Set([
+          ...wanted.filter((id) => id !== null && ids.includes(id)),
+          ...ids,
+        ]);
+        if (!target) return { target, now: null };
+        const now = await switchOrg(target, back);
+        // (One picked while the server was asked has its own turn next, and is on the screen already.)
+        if (now && pickedOrgRef.current === picked) {
+          if (now !== target) pickedOrgRef.current = null;
+          showOrg(now);
+        }
+        return { target, now };
+      });
+      const { target, now } = await mine(settle);
       setSession((prev) =>
-        prev ? { ...prev, orgs: refreshed.length > 0 ? refreshed : prev.orgs, activeOrgId: targetOrgId } : prev,
+        prev
+          ? { ...prev, orgs: refreshed.length > 0 ? refreshed : prev.orgs, activeOrgId: now ?? prev.activeOrgId }
+          : prev,
       );
+      if (now !== target) throw new Error("Synced, but could not switch back to your organization. Pick it again.");
       return { ok: true, syncedOrgs, syncedRepos };
     } catch (error) {
       return {
@@ -581,7 +727,7 @@ export function PrunaeEmberProvider({
         error: error instanceof Error ? error.message : "Could not sync GitHub organizations.",
       };
     }
-  }, [activeOrgId, api, client, session]);
+  }, [activeOrgId, api, client, inTurn, runInOrg, session, sessionOrgId, showOrg, switchOrg]);
 
   // Once per signed-in user session, discover GitHub orgs & installations automatically in the background.
   useEffect(() => {
@@ -600,6 +746,7 @@ export function PrunaeEmberProvider({
       orgs,
       activeOrg,
       setActiveOrg,
+      runInOrg,
       syncGitHubOrgs,
       previewAvailable: allowPreview ?? (import.meta.env.DEV || backend === "offline"),
       signIn: {
@@ -620,6 +767,7 @@ export function PrunaeEmberProvider({
         email: async (input) => completeLiveSignIn(await api.signUpEmail(input)),
       },
       signOut: async () => {
+        sessionEraRef.current++;
         if (session?.mode === "live") await api.signOut();
         writeStored(PREVIEW_KEY, null);
         setSession(null);
@@ -634,6 +782,7 @@ export function PrunaeEmberProvider({
       orgs,
       activeOrg,
       setActiveOrg,
+      runInOrg,
       syncGitHubOrgs,
       allowPreview,
       completeLiveSignIn,
