@@ -942,6 +942,21 @@ describe("#28 @prunae fix (GitHub API autofix)", () => {
     // Only one commit was ever created (the branch job).
     expect(org.github.of("POST", /\/git\/commits$/)).toHaveLength(1);
   });
+
+  it("records what a fix call cut off mid-stream used", async () => {
+    const org = await setupOrg({
+      login: "CutFix", installationId: 8302, githubRepoId: 83_002, repo: "lib",
+      files: { [HEAD]: { "src/math.ts": MATH_TS } }, heads: { [PR]: HEAD },
+      llm: () => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(4_000) } }] })}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const reviewId = await seedReview(org, { prNumber: PR, headSha: HEAD, findingsPosted: 1 });
+    await seedFinding(org, reviewId, PR, { path: "src/math.ts", line: 2, severity: "high", title: "Totals are not rounded to cents", githubCommentId: 8301 });
+    await deliver("pull_request_review_comment", threadReply(org, PR, HEAD, 9101, 8301, "@prunae fix", "src/math.ts"));
+    await waitFor(() => ok("query", "autofix:listByReview", { reviewId }, org.shard), (list: any[]) => list.length === 1 && settled(list[0].status));
+    const { stages } = await ok("query", "usage:byReview", { reviewId }, org.shard);
+    expect(org.llm.calls.length).toBeGreaterThan(0);
+    expect(stages).toEqual([expect.objectContaining({ stage: "autofix", calls: org.llm.calls.length, outputTokens: 1_000 * org.llm.calls.length })]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
