@@ -129,6 +129,10 @@ describe("CI evidence", () => {
     const found = { kind: "test", testFile: "apps/api/src/app.test.ts" };
     expect(diagnoseCi("FAIL src/app.test.ts > secret", api)).toEqual(found);
     expect(diagnoseCi(" FAIL  |api| src/app.test.ts > secret", api)).toEqual(found);
+    // Coloured logs print the project as a badge: only its padding is left once the colours are stripped.
+    expect(diagnoseCi("\x1b[41m FAIL \x1b[49m \x1b[43m api \x1b[49m src/app.test.ts\x1b[2m > \x1b[22msecret", api)).toEqual(found);
+    expect(diagnoseCi(" FAIL   api (chromium)  src/app.test.ts > secret", api)).toEqual(found);
+    expect(diagnoseCi(" FAIL  src/app.test.ts > reads  src/other.test.ts", api)).toEqual(found);
     expect(diagnoseCi("FAIL src/app.test.ts > secret", `${api}\n${web}`)).toEqual({ kind: "test" });
     expect(diagnoseCi("FAIL app.test.ts > secret", api)).toEqual({ kind: "test" });
   });

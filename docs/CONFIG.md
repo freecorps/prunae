@@ -226,7 +226,7 @@ A successful rerun supersedes the failure for that workflow. No CI events change
 
 Review details show a single private CI section for the current head. Each failing workflow links to
 its first failed job among the first 100 jobs of that attempt, or to the run if job details are missing.
-The analyzer reads up to 512 KiB of the log and scans the last 64 KiB of that sample. It discards the log
+The analyzer streams the log and scans its last 512 KiB, where failures are reported. It discards the log
 after redaction and extraction. Only structured evidence is saved on the org shard. No LLM calls, raw
 log storage, or public GitHub comments are involved.
 
