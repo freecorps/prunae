@@ -208,7 +208,7 @@ function recordComments(ctx: MutationCtx, repoId: Id<"repositories">, prNumber: 
 
 /** Peer recall measures what actually reached the PR. */
 function raisedByPrunae(f: Doc<"findings">): boolean {
-  return wasPublished(f) && f.feedback !== "dismiss" && !f.retracted;
+  return wasPublished(f) && f.feedback !== "dismiss" && !f.dismissedWith && !f.retracted;
 }
 
 export interface PeerRecallOutcome {

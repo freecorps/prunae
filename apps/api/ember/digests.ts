@@ -118,7 +118,7 @@ export function buildDigestData(ctx: QueryCtx, options: { now: number; days: num
       posted: posted.length,
       bySeverity,
       helpful: findings.filter((f) => f.feedback === "helpful").length,
-      dismissed: findings.filter((f) => f.feedback === "dismiss" || f.status === "dismissed").length,
+      dismissed: findings.filter((f) => f.feedback === "dismiss" || (f.status === "dismissed" && !f.dismissedWith)).length,
       top,
     },
     secrets: { caught: secrets.length, repositories: [...new Set(secrets.map((f) => repoName(f.repoId)))].sort() },

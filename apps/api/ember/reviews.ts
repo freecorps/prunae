@@ -31,14 +31,14 @@ export const ACTIVE_REVIEW_STATUSES: readonly ReviewStatus[] = [
 
 const TERMINAL_REVIEW_STATUSES: readonly ReviewStatus[] = ["completed", "failed", "canceled"];
 
-/** Like `listRecent`, carries a review's usage once it has ended; `get` has the running totals. */
+/** The repository's most recent reviews, newest `startedAt` first. Like `listRecent`, carries a review's usage once it has ended; `get` has the running totals. */
 export const listByRepo = query({
   shard: { org: fromAuth("org") },
   args: { repoId: v.id("repositories") },
   handler: (ctx, { repoId }) =>
     ctx.db
       .query("reviews")
-      .withIndex("by_repo_pr", (q) => q.eq("repoId", repoId))
+      .withIndex("by_repo_started", (q) => q.eq("repoId", repoId))
       .order("desc")
       .take(50),
 });

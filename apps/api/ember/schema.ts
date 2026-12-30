@@ -321,6 +321,7 @@ export default defineSchema({
       supersededBy: v.optional(v.id("reviews")),
     })
       .index("by_repo_pr", ["repoId", "prNumber"])
+      .index("by_repo_started", ["repoId", "startedAt"])
       .index("by_repo_sha", ["repoId", "headSha"])
       .index("by_merge", ["repoId", "mergeCommitSha"])
       .index("by_correction", ["correctionPending"])
@@ -387,6 +388,8 @@ export default defineSchema({
       feedback: v.optional(vFindingFeedback),
       feedbackReason: v.optional(v.string()),
       feedbackAt: v.optional(v.number()),
+      /** Dismissed with this finding: another location of the same issue (`groupKey`). It carries no vote of its own. */
+      dismissedWith: v.optional(v.id("findings")),
       /** Latest whole-fix verification of a reply in the finding's thread. */
       verification: v.optional(vFixVerdict),
       resolvedAt: v.optional(v.number()),
