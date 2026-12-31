@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { signGitHubPayload } from "../src/github/signature.ts";
 import { escapeXml, renderBadge } from "../src/badges/svg.ts";
-import { selectRelevantRules, scoreRules, type RetrievableRule } from "../src/context/rulesRetrieval.ts";
+import { selectRelevantRules, scoreRules, tokenizeForRetrieval, type RetrievableRule } from "../src/context/rulesRetrieval.ts";
 import { RULE_DRAFT_SYSTEM_PROMPT } from "../src/rules/draft.ts";
 import { setReviewRuntime } from "../src/review/runtime.ts";
 
@@ -358,6 +358,15 @@ describe("rules governance", () => {
   });
 });
 
+it("finds a rule's history behind more than a page of other audit entries", async () => {
+  const { shard } = await install("Histco", 8202, [{ id: 82_002, name: "web" }]);
+  const ruleId = await ok("mutation", "rules:create", { rule: "Always round money to cents.", source: "manual", active: true }, shard);
+  const other = await ok("mutation", "rules:create", { rule: "Another rule that is toggled.", source: "manual", active: true }, shard);
+  for (let i = 0; i < 500; i++) await ok("mutation", "rules:update", { ruleId: other, active: i % 2 === 1 }, shard);
+  expect((await ok("query", "rules:history", { ruleId }, shard)).map((h: any) => [h.action, h.ruleId])).toEqual([["rule.created", ruleId]]);
+  expect(await ok("query", "rules:history", { limit: 7 }, shard)).toHaveLength(7);
+});
+
 describe("findings:snippet", () => {
   const PATH = "src/payments/charge.ts";
   const FILE = [`diff --git a/${PATH} b/${PATH}`, `--- a/${PATH}`, `+++ b/${PATH}`];
@@ -398,6 +407,18 @@ describe("findings:snippet", () => {
 });
 
 describe("rule retrieval", () => {
+  it.each([
+    ["parsing", "parse"], ["parsed", "parse"], ["parses", "parse"], ["totals", "total"], ["retries", "retry"], ["caches", "caching"], ["strings", "string"],
+    ["sessão", "sessao"], ["SESSÃO", "sessa\u0303o"], ["validações", "validacoes"],
+  ])("%s and %s are one term", (a, b) => {
+    expect(tokenizeForRetrieval(a)).toEqual(tokenizeForRetrieval(b));
+    expect(tokenizeForRetrieval(a)).toHaveLength(1);
+  });
+
+  it("reads words of any script, splits identifiers and leaves stop words out", () => {
+    expect(tokenizeForRetrieval("Используйте parseInvoiceTotal, never uses this")).toEqual(["используите", "parseinvoicetotal", "pars", "invoic", "total"]);
+  });
+
   const rules: RetrievableRule[] = [
     { id: "sql", rule: "Use parameterized SQL queries; never interpolate user input into query strings.", pathGlob: "src/db/**", active: true, hitCount: 10 },
     { id: "react", rule: "React components must not call hooks conditionally.", pathGlob: "src/ui/**/*.tsx", active: true, hitCount: 5 },

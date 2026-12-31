@@ -45,7 +45,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, components, fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { enqueueLaneAction, estimateCallCost, governedStream, resolveApiKey, scheduleCompletion } from "./llm";
+import { enqueueLaneAction, estimateCallCost, governedStream, recordCutCall, resolveApiKey, scheduleCompletion } from "./llm";
 import { auditLog, ruleStatus } from "./rules";
 import { installationIdOf } from "./githubAccess";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
@@ -221,6 +221,15 @@ export interface PeerRecallOutcome {
   proposalsLinked: Id<"learnedRules">[];
 }
 
+/** What peer-recall proposals are grouped by: the miss's directory glob, or `*` for the repository root. */
+const scopeKey = (path: string) => proposalScope(path) ?? "*";
+
+/** The scope of a proposal from before `proposalScope` was stored: that of the first miss linked to it. */
+function firstEvidenceScope(ctx: MutationCtx, ruleId: Id<"learnedRules">): string | undefined {
+  const entry = ctx.db.query("peerRecallEntries").withIndex("by_rule", (q) => q.eq("ruleProposalId", ruleId)).first();
+  return entry ? scopeKey(entry.path) : undefined;
+}
+
 /** Scores one PR, links misses to positive rule proposals and stores the PR's scorecard. */
 function evaluatePullRequest(ctx: MutationCtx, repoId: Id<"repositories">, prNumber: number): PeerRecallOutcome {
   const repo = ctx.db.get(repoId);
@@ -277,7 +286,7 @@ function evaluatePullRequest(ctx: MutationCtx, repoId: Id<"repositories">, prNum
   for (const miss of score.misses) {
     const entry = entryById.get(miss.comment.id);
     if (!entry || entry.ruleProposalId !== undefined || !proposesRule(miss.severity)) continue;
-    const key = proposalScope(entry.path) ?? "*";
+    const key = scopeKey(entry.path);
     const list = groups.get(key) ?? [];
     list.push({
       path: entry.path,
@@ -297,7 +306,8 @@ function evaluatePullRequest(ctx: MutationCtx, repoId: Id<"repositories">, prNum
   const origin = `${repo.fullName}#${prNumber}`;
   for (const [key, misses] of groups) {
     const glob = key === "*" ? undefined : key;
-    const sameScope = peerRules.filter((r) => r.pathGlob === glob);
+    // The model rewrite or a person may have changed the rule's glob since: the scope it was proposed for still counts.
+    const sameScope = peerRules.filter((r) => r.pathGlob === glob || (r.proposalScope ?? firstEvidenceScope(ctx, r._id)) === key);
     const existing = sameScope.find((r) => ruleStatus(r) === "pending") ?? sameScope[0];
     let ruleId: Id<"learnedRules">;
     if (existing) {
@@ -311,6 +321,7 @@ function evaluatePullRequest(ctx: MutationCtx, repoId: Id<"repositories">, prNum
         rule: draft.rule,
         ...(draft.rationale !== undefined ? { rationale: draft.rationale } : {}),
         source: "peer-recall",
+        proposalScope: key,
         active: false,
         status: "pending",
         origin,
@@ -974,7 +985,13 @@ export const runBacktestArm = internalAction({
       // A hedged request would start a second transport attempt outside the per-fixture counter.
       const bounded = { ...request };
       if (config.pipeline === "staged") delete bounded.hedgeAfterMs;
-      const result = await coordinate(options, bounded, (opts, req) => governedStream(ctx, endpoint._id, opts, req));
+      const callStarted = Date.now();
+      const result = await coordinate(options, bounded, (opts, req) => governedStream(ctx, endpoint._id, opts, req)).catch(async (error: unknown) => {
+        const cut = await recordCutCall(ctx, endpoint, error, { stage: "backtest", model: request.model, startedAt: callStarted });
+        usd += cut?.estimatedUsd ?? 0;
+        planCredits += cut?.estimatedPlanCredits ?? 0;
+        throw error;
+      });
       const model = result.model ?? request.model;
       const cost = estimateCallCost(endpoint, model, result.usage);
       usd += cost.estimatedUsd;

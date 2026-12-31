@@ -1,5 +1,6 @@
 import { AUTOMATIC_CACHE_MIN_CHARS, coordinatePrefixes, type LlmResult } from "../src/llm/client.ts";
 import { describe, expect, it } from "vitest";
+import { estimateCallCost } from "../ember/llm.ts";
 import {
   buildLlmHttpRequest,
   classifyHttpError,
@@ -9,10 +10,12 @@ import {
   hasDsmlMarkup,
   honoredReasoningLevels,
   LlmError,
+  modelPricing,
   parseRetryAfterMs,
   parseToolArguments,
   planConcurrency,
   recoverDsmlToolCalls,
+  recoverTextToolCalls,
   redactHeaders,
   refusalBackoffMs,
   resolveReasoningLevel,
@@ -368,6 +371,11 @@ describe("reasoningMode", () => {
     const opus55 = none("claude-opus-5-5");
     expect(opus55.thinking).toBeUndefined();
     expect(opus55.output_config).toEqual({ effort: "low" });
+    // The 5.6 models answer 400 to `disabled`, and Sonnet 5.6 to `between_tools` too.
+    for (const model of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+      expect(none(model)).toMatchObject({ output_config: { effort: "low" } });
+      expect(none(model).thinking).toBeUndefined();
+    }
 
     const thinking = buildLlmHttpRequest(
       ANTHROPIC,
@@ -694,6 +702,28 @@ describe("error classification", () => {
 });
 
 describe("presets", () => {
+  // https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-30): input / cache read / output.
+  it.each([
+    ["claude-fable-5-2", 8, 0.2, 40], ["claude-mythos-5-2", 8, 0.2, 40], ["claude-fable-5-1", 10, 0.25, 50], ["claude-mythos-5-1", 10, 0.25, 50],
+    ["claude-fable-5", 10, 1, 50], ["claude-mythos-5", 10, 1, 50],
+    ["claude-opus-5-6", 4, 0.2, 20], ["claude-opus-5-5", 4, 0.2, 20], ["claude-opus-5", 5, 0.5, 25],
+    ["claude-opus-4-8", 5, 0.5, 25], ["claude-opus-4-7", 5, 0.5, 25], ["claude-opus-4-6", 5, 0.5, 25], ["claude-opus-4-5-20251101", 5, 0.5, 25],
+    ["claude-opus-4-1-20250805", 15, 1.5, 75], ["claude-opus-4-20250514", 15, 1.5, 75],
+    ["claude-sonnet-5-6", 2, 0.1, 10], ["claude-sonnet-5-5", 2, 0.1, 10], ["claude-sonnet-5", 2, 0.2, 10],
+    ["claude-sonnet-4-6", 3, 0.3, 15], ["claude-sonnet-4-5", 3, 0.3, 15],
+    ["claude-haiku-5-5", 0.1, 0.01, 0.5], ["claude-haiku-4-5", 1, 0.1, 5],
+  ])("prices %s as Anthropic does", (model, inputUsdPerMillion, cachedInputUsdPerMillion, outputUsdPerMillion) => {
+    expect(modelPricing("anthropic", model)).toEqual({ inputUsdPerMillion, cachedInputUsdPerMillion, outputUsdPerMillion });
+  });
+
+  it("prices a whole Haiku 5.5 call higher once its prompt passes 100,000 tokens, cache reads included", () => {
+    const usd = (inputTokens: number) => estimateCallCost(
+      { provider: "anthropic", costScale: 1 }, "claude-haiku-5-5", { inputTokens, cachedInputTokens: 90_000, outputTokens: 1_000, reasoningTokens: 0 },
+    ).estimatedUsd;
+    expect(usd(100_000)).toBeCloseTo((10_000 * 0.1 + 90_000 * 0.01 + 1_000 * 0.5) / 1e6, 12);
+    expect(usd(100_001)).toBeCloseTo((10_001 * 0.5 + 90_000 * 0.05 + 1_000 * 2.5) / 1e6, 12);
+  });
+
   it("exposes OpenDesign plan concurrency and model credit multipliers", () => {
     expect(planConcurrency({ provider: "opendesign", plan: "go" })).toBe(10);
     expect(planConcurrency({ provider: "opendesign", plan: "plus" })).toBe(20);
@@ -816,6 +846,47 @@ describe("DSML tool-call recovery", () => {
     expect(recoverDsmlToolCalls("No tools here.")).toBeNull();
     expect(recoverDsmlToolCalls('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="search_files">')).toBeNull();
     expect(hasDsmlMarkup('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="search_files">')).toBe(true);
+  });
+
+  const live = async (chunks: string[]) => {
+    const { fetch } = recordingFetch(
+      () => sseStream([...chunks.map((content) => data({ choices: [{ index: 0, delta: { content } }] })), data({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }), data("[DONE]")]).response,
+    );
+    const deltas: LlmStreamDelta[] = [];
+    const result = await streamLlm({ endpoint: OPENDESIGN, fetch }, baseRequest({ onDelta: (d) => deltas.push(d) }));
+    return { result, text: deltas.map((d) => (d.type === "text" ? d.text : "")).join("") };
+  };
+
+  it("never shows a native token split across chunks, whatever the split", async () => {
+    const text = 'Checking.\n<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>read_file\n```json\n{"path":"a.ts"}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>\nDone.';
+    for (const size of [1, 2, 3, 5, 7, 11]) {
+      const run = await live(text.match(new RegExp(`[\\s\\S]{1,${size}}`, "g"))!);
+      expect(run.result.toolCalls).toEqual([{ id: "dsml_0", name: "read_file", arguments: '{"path":"a.ts"}' }]);
+      expect(run.result.text).toBe("Checking.\n\nDone.");
+      expect(run.text).toBe(run.result.text);
+    }
+    for (let end = 1; end <= "<｜tool▁calls▁begin｜>".length - 1; end++) {
+      expect(streamableLength("ok <｜tool▁calls▁begin｜>".slice(0, 3 + end))).toEqual({ length: 3, markup: false });
+    }
+    expect(streamableLength("a < b and <title>").length).toBe("a < b and <title>".length);
+  });
+
+  it.each([
+    ["a DSML call in a fence", '```\n<｜DSML｜function_calls>\n<｜DSML｜invoke name="read_file">\n<｜DSML｜parameter name="path" string="true">a.ts</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>\n```'],
+    ["a DSML call in a code span", '`<｜DSML｜invoke name="read_file"></｜DSML｜invoke>`'],
+    ["a native call in a code span", '`<｜tool▁call▁begin｜>read_file<｜tool▁sep｜>{}<｜tool▁call▁end｜>`'],
+  ])("leaves %s as text", async (_, quoted) => {
+    const text = `The parser reads this:\n${quoted}\nas a call.`;
+    expect(recoverTextToolCalls(text)).toBeNull();
+    const run = await live([text.slice(0, 30), text.slice(30)]);
+    expect(run.result.toolCalls).toEqual([]);
+    expect(run.result.text).toBe(text);
+    expect(run.text).toBe(text);
+    // A real call after it still counts, and the quote stays.
+    const both = await live([text, '\n<｜DSML｜invoke name="search_files">\n<｜DSML｜parameter name="q">```ts\nx\n```</｜DSML｜parameter>\n</｜DSML｜invoke>']);
+    expect(both.result.toolCalls).toEqual([{ id: "dsml_0", name: "search_files", arguments: JSON.stringify({ q: "```ts\nx\n```" }) }]);
+    expect(both.result.text).toBe(text);
+    expect(both.text).toBe(text);
   });
 
   it("never rewrites structured tool calls", async () => {
@@ -1013,6 +1084,29 @@ describe("DeepSeek failure shapes", () => {
     // Quotes that look like structure inside code stay literal.
     expect(JSON.parse(repairJson('{"evidence":"const o = {k: "v"}","line":1}')!.text)).toEqual({ evidence: 'const o = {k: "v"}', line: 1 });
     expect(JSON.parse(repairJson('{"evidence":"call("a", "b")","line":2}')!.text)).toEqual({ evidence: 'call("a", "b")', line: 2 });
+  });
+
+  it("keeps findings apart when one ends in a trailing comma", () => {
+    const finding = (path: string, comma = "") => `{"path":"${path}","line":3,"title":"T","body":"Text of ${path}."${comma}}`;
+    for (const [first, second] of [[",", ""], ["", ","], [",", ","], [" , ", ""]]) {
+      const repaired = repairJson(`{"findings":[${finding("a.ts", first)},${finding("b.ts", second)}]}`);
+      expect(repaired?.truncated).toBe(false);
+      expect((JSON.parse(repaired!.text) as { findings: { path: string; body: string }[] }).findings.map((f) => [f.path, f.body])).toEqual([["a.ts", "Text of a.ts."], ["b.ts", "Text of b.ts."]]);
+    }
+    // The same characters inside quoted code are not an end.
+    expect(JSON.parse(repairJson('{"findings":[{"evidence":"f({k: "v",}) runs","line":1}]}')!.text)).toEqual({ findings: [{ evidence: 'f({k: "v",}) runs', line: 1 }] });
+  });
+
+  it("keeps fenced arguments whose text holds a code fence", () => {
+    const value = { findings: [{ path: "a.ts", line: 3, body: "ok" }, { path: "b.ts", line: 9, body: "Use:\n```ts\nfoo()\n```\nand run it." }] };
+    const json = JSON.stringify(value, null, 1);
+    for (const raw of [json, json.replace(/\\n/g, "\n")]) {
+      for (const close of ["\n```", "```\n", ""]) {
+        expect(JSON.parse(repairJson("```json\n" + raw + close)!.text)).toEqual(value);
+      }
+    }
+    // Cut off by the output cap, then closed by the fence.
+    expect(repairJson('```json\n{"findings":[{"path":"a.ts","line":3}],"count":1\n```')).toEqual({ text: '{"findings":[{"path":"a.ts","line":3}],"count":1}', truncated: true });
   });
 
   it("makes one non-thinking repair call for prose, and treats an inconclusive conversion as a miss", async () => {

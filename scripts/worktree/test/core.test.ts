@@ -1,12 +1,15 @@
+import { posix, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
   findWorktree,
+  isInside,
   MAX_SLOT,
   parseArgs,
   parseIncludeList,
   parseRegistry,
   parseWorktreeList,
+  pathKey,
   pickSlot,
   portsForSlot,
   worktreeDirName,
@@ -125,9 +128,31 @@ describe("parseWorktreeList", () => {
     expect(findWorktree(list, "nope", id)).toBeNull();
   });
 
+  it("finds a full path however Windows spells it", () => {
+    const list = parseWorktreeList("worktree C:/Users/Ana/wt/feat-x\nbranch refs/heads/feat/x\n");
+    const windows = (p: string) => pathKey(p, win32);
+    for (const path of ["C:\\Users\\Ana\\wt\\feat-x", "c:/users/ana/WT/feat-x/", "C:/Users/Ana/wt/feat-x"]) {
+      expect(findWorktree(list, path, windows)?.branch, path).toBe("feat/x");
+    }
+    expect(findWorktree(list, "C:\\Users\\Ana\\wt\\feat", windows)).toBeNull();
+    expect(pathKey("/wt/X", posix)).not.toBe(pathKey("/wt/x", posix));
+  });
+
   it("refuses an ambiguous name", () => {
     const list = parseWorktreeList("worktree /a/x\nbranch refs/heads/y\n\nworktree /b/y\nbranch refs/heads/z\n");
     expect(() => findWorktree(list, "y", (p) => p)).toThrow(/matches 2 worktrees/);
+  });
+});
+
+describe("isInside", () => {
+  it("tells a checkout's own folder from a link to another one", () => {
+    expect(isInside("C:\\wt\\a", "C:\\wt\\a\\apps\\api\\.ember", win32)).toBe(true);
+    expect(isInside("C:\\wt\\a", "c:\\WT\\A\\apps", win32)).toBe(true);
+    expect(isInside("/wt/a", "/wt/a/..state", posix)).toBe(true);
+    for (const other of ["C:\\wt\\b\\apps\\api\\.ember", "C:\\wt\\a2\\.ember", "C:\\wt", "D:\\wt\\a\\.ember"]) {
+      expect(isInside("C:\\wt\\a", other, win32), other).toBe(false);
+    }
+    expect(isInside("/wt/a", "/wt/a2/.ember", posix)).toBe(false);
   });
 });
 

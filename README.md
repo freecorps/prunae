@@ -87,7 +87,15 @@ per repository, and in the `review:` section of `.prunae.yaml`. See [docs/CONFIG
 
 `prunae/review` fails while a published finding remains open, including one carried from an earlier round. Resolving a finding's review thread on GitHub closes it; subscribe the GitHub App to **Pull request review thread** events so the check updates at once (otherwise the next round picks it up). A complete clean review succeeds. Incomplete reviews without findings and canceled runs stay neutral. Making this check required also blocks merges on low-severity findings. Repository policies use a separate `prunae/checks` gate. Approval also depends on the current revision and required checks.
 
-Use `@prunae review-rest` to retry missing files on the same revision. When the remaining scope cannot be established, Prunae requests the full diff. Use `@prunae review` for a fresh review.
+Use `@prunae review-rest` to retry missing files on the same revision. When the remaining scope cannot be established, Prunae requests the full diff. Findings that needed a human look stay listed, and the review stays partial, until a full review. Use `@prunae review` for a fresh review.
+
+### Comment commands
+
+Use `@prunae ignore` to mute automatic reviews of a pull request, or to dismiss a finding inside its thread, and `@prunae resume` to unmute it. Both need write access to the repository, also for the pull request's author; when GitHub cannot confirm it, nothing changes. Anyone can argue with a finding in its thread, but only a reply from someone with write access can dismiss it.
+
+`@prunae fix` suggests a patch for a finding, and `@prunae fix branch` (write access) commits it to a separate branch, keeping the file's line endings, byte order mark and mode. When the pull request moved since the finding was posted, Prunae first locates the original lines again and refuses if it cannot do so with certainty. If a fix cannot be posted or prepared, it says so where you asked.
+
+A renamed or transferred repository keeps its settings and history. Subscribe the GitHub App to **Repository** events so the new name applies at once; otherwise it applies with the repository's next event.
 
 ## Quality Lab
 

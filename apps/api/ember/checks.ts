@@ -2,9 +2,9 @@
  * Pre-merge checks and the Merge Gate (Epic 8, freecorps/prunae#28), run by the review workflow during publication.
  *
  * ```text
- * checks:runPremerge ─► diff (R2) → dependency changes (package.json / pyproject.toml / go.mod / Cargo.toml)
+ * checks:runPremerge ─► the PR's whole diff (R2), also on a follow-up round → dependency changes (package.json / pyproject.toml / go.mod / Cargo.toml)
  *                     → OSV querybatch + advisory details
- *                     → .prunae.yaml `checks:` that apply to the changed paths → one mechanical LLM call
+ *                     → .prunae.yaml `checks:` that apply to the changed paths → a mechanical LLM call
  *                     → decideMergeGate(advisories, checks, review verdict) = pass | warn | block
  *                     → GitHub check run `prunae/checks` (success | neutral | failure) → checkRuns row
  *                     → `check.failed` outbound webhook when blocked; full trace → R2
@@ -20,7 +20,7 @@ import { endpointModel } from "../src/llm/presets.ts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, query, type ActionCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo, loadPrunaeConfig } from "./githubAccess";
-import { estimateCallCost, governedStream, resolveApiKey } from "./llm";
+import { estimateCallCost, governedStream, recordCutCall, resolveApiKey } from "./llm";
 import { emitCheckFailed } from "./outboundWebhooks";
 import { queryOsvAdvisories, type Advisory } from "../src/checks/osv.ts";
 import {
@@ -34,7 +34,8 @@ import {
 } from "../src/checks/runner.ts";
 import type { CheckRunAnnotation } from "../src/github/types.ts";
 import { getReviewRuntime } from "../src/review/runtime.ts";
-import { orgKeyOfShard, putJson, redactText, traceBase } from "../src/review/trace.ts";
+import { getJson, orgKeyOfShard, prepareTraceKey, putJson, redactText, traceBase } from "../src/review/trace.ts";
+import type { PrepareRecord } from "./reviewPipeline";
 
 const vVerdict = v.union(v.literal("approve"), v.literal("comment"), v.literal("request_changes"), v.literal("partial"));
 const vSeverity = v.union(v.literal("critical"), v.literal("high"), v.literal("medium"), v.literal("low"), v.literal("info"));
@@ -142,7 +143,11 @@ export function completer(ctx: ActionCtx, endpoint: Doc<"llmEndpoints">, reviewI
     ...(runtime.now ? { now: runtime.now } : {}),
   };
   return async (request) => {
-    const result = await governedStream(ctx, endpoint._id, options, request);
+    const started = Date.now();
+    const result = await governedStream(ctx, endpoint._id, options, request).catch(async (error: unknown) => {
+      await recordCutCall(ctx, endpoint, error, { stage, model: request.model, startedAt: started, reviewId });
+      throw error;
+    });
     const model = result.model ?? request.model;
     const cost = estimateCallCost(endpoint, model, result.usage);
     try {
@@ -184,14 +189,24 @@ export async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">,
   const { review, repo, endpoint } = context;
   const bucket = bucketOf(ctx);
   if (!bucket || !review.r2DiffKey) return { status: "skipped", reason: "no_diff" };
-  const diffObject = await bucket.get(review.r2DiffKey);
-  if (!diffObject) return { status: "skipped", reason: "no_diff" };
+  // The gate answers for the pull request. A follow-up round's own diff holds only the last commits.
+  const prepared = await getJson<PrepareRecord>(bucket, prepareTraceKey(orgKeyOfShard(ctx.shard), reviewId)).catch(() => null);
+  const diffKey = review.diffMode === "incremental" ? prepared?.pullDiff?.key : review.r2DiffKey;
+  const omitted = prepared?.pullDiff?.omitted ?? [];
+  const diffObject = diffKey === undefined ? null : await bucket.get(diffKey);
+  if (!diffObject) {
+    if (review.diffMode !== "incremental") return { status: "skipped", reason: "no_diff" };
+    const error = "the pull request's full diff is unavailable";
+    const failedRun = await ctx.runMutation(internal.checks.start, { reviewId });
+    if (failedRun) await ctx.runMutation(internal.checks.record, { checkRunId: failedRun, status: "failed", reasons: [], dependencies: 0, advisories: [], checks: [], error });
+    return { status: "failed", error };
+  }
   const diff = await diffObject.text();
   const files = parseUnifiedDiff(diff);
   const dependencies = extractDependencyChanges(files);
   const github = await githubForRepo(ctx, repo);
   const config = await loadPrunaeConfig(bucket, github, repo, review.baseSha);
-  const applicable = applicableChecks(config.checks, files.map(diffFilePath));
+  const applicable = applicableChecks(config.checks, [...files.map(diffFilePath), ...omitted]);
   if (!config.error && !config.warnings.length && dependencies.length === 0 && applicable.length === 0) return { status: "skipped", reason: "nothing_to_check" };
 
   const checkRunId = await ctx.runMutation(internal.checks.start, { reviewId });
@@ -226,6 +241,7 @@ export async function runPremergeChecks(ctx: ActionCtx, reviewId: Id<"reviews">,
           title: review.prTitle,
           checks: applicable,
           diff,
+          omitted,
           model,
           complete: completer(ctx, endpoint, reviewId),
           deadlineMs: 120_000,

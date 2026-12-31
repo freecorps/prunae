@@ -1,6 +1,6 @@
 /** Reads the local changes. Only `git` runs, with fixed arguments and no shell; nothing in the repository is written. */
 import { spawn } from "node:child_process";
-import { diffFilePath, matchGlob, parseUnifiedDiff } from "@freecorps/prunae-core";
+import { diffFilePath, matchGlob, parseLocalDiff, type DiffFile } from "@freecorps/prunae-core";
 import { CliError } from "./errors.ts";
 
 // Windows looks for programs in the current folder first: never run a `git.exe` the repository carries. The lookup reads
@@ -14,12 +14,12 @@ interface GitResult {
   stdout: string;
 }
 
-function git(cwd: string, args: readonly string[], input?: string): Promise<GitResult> {
+function git(cwd: string, args: readonly string[]): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", args, {
       cwd,
       windowsHide: true,
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "ignore"],
       env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
     });
     const chunks: Buffer[] = [];
@@ -34,8 +34,6 @@ function git(cwd: string, args: readonly string[], input?: string): Promise<GitR
       if (size > MAX_OUTPUT_BYTES) reject(new CliError("too_large", "The changes are too large. Review fewer files at a time."));
       else resolve({ code: code ?? 1, stdout: Buffer.concat(chunks).toString("utf8") });
     });
-    child.stdin.on("error", () => undefined);
-    child.stdin.end(input ?? "");
   });
 }
 
@@ -110,23 +108,28 @@ export async function readChanges(root: string, options: { staged: boolean; base
     throw new CliError("unmerged", "Some files have merge conflicts. Resolve them first.");
   }
 
-  const [text, untracked, remotes] = await Promise.all([
+  const [text, untracked, ignoredList, remotes] = await Promise.all([
     read(root, [...DIFF, ...(options.staged ? ["--cached"] : []), baseSha, "--"], "Git could not compare the changes."),
     read(root, ["ls-files", "--others", "--exclude-standard", "-z"], "Git could not list the files."),
+    // A file can be tracked although .gitignore names it. The base's files count too: some were deleted since. Not
+    // `git check-ignore`: it refuses paths under what is now a symbolic link.
+    read(root, ["ls-files", "--cached", "--ignored", "--exclude-standard", `--with-tree=${baseSha}`, "-z"], "Git could not check which files are ignored."),
     git(root, ["for-each-ref", "--count=1", "--format=%(refname)", `--contains=${baseSha}`, "refs/remotes"]),
   ]);
   // Lines of code start with a space, + or -, so only a header starts a line with "diff --git ".
-  const chunks = text.split(/(?<=\n)(?=diff --git )/).filter(chunk => chunk !== "").map(chunk => {
-    const file = parseUnifiedDiff(chunk)[0];
+  const chunks: { chunk: string; file: DiffFile; path: string }[] = [];
+  for (const part of text.split(/(?<=\n)(?=diff --git )/).filter(part => part !== "")) {
+    // A change of type is a deletion and an addition of one path: one file, sent or left out as a whole.
+    const last = chunks.at(-1);
+    const joined = last?.file.status === "deleted" ? parseLocalDiff(last.chunk + part) : [];
+    const whole = joined.length === 1;
+    const file = whole ? joined[0] : parseLocalDiff(part)[0];
     if (!file) throw new CliError("git_failed", "Git's comparison could not be read.");
-    return { chunk, file, path: diffFilePath(file) };
-  });
-  // A file can be tracked although .gitignore names it.
+    if (whole) chunks.pop();
+    chunks.push({ chunk: whole ? last!.chunk + part : part, file, path: diffFilePath(file) });
+  }
   const paths = [...new Set(chunks.flatMap(({ file }) => [file.oldPath, file.newPath]))];
-  const checked = paths.length > 0 ? await git(root, ["check-ignore", "--no-index", "--stdin", "-z"], paths.join("\0") + "\0") : { code: 1, stdout: "" };
-  // 0: some are ignored; 1: none is.
-  if (checked.code > 1) throw new CliError("git_failed", "Git could not check which files are ignored.");
-  const ignored = new Set(checked.stdout.split("\0"));
+  const ignored = new Set(ignoredList.split("\0"));
 
   // Git paths use `/`. PowerShell completes paths with `\`, which no Windows file name can hold.
   const globs = options.exclude.map(given => ({ given, glob: process.platform === "win32" ? given.replaceAll("\\", "/") : given }));

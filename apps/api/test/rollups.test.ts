@@ -4,6 +4,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { DoSqlDriver } from "@freecorps/ember-runtime";
 import { createEngine, defineSchema, defineTable, type Engine } from "@freecorps/ember-server";
 import { describe, expect, it } from "vitest";
+import * as digests from "../ember/digests.ts";
 import * as overview from "../ember/overview.ts";
 import * as reviews from "../ember/reviews.ts";
 import * as rollups from "../ember/rollups.ts";
@@ -60,7 +61,7 @@ interface Shard {
 function open(state: DurableObjectState, clock: () => number, before = false): Shard {
   const engine = createEngine({
     schema: before ? oldSchema : schema,
-    functions: before ? { testSeed } : { overview, reviews, rollups, testSeed, usage },
+    functions: before ? { testSeed } : { digests, overview, reviews, rollups, testSeed, usage },
     driver: new DoSqlDriver(state.storage),
     now: clock,
     ...(before ? {} : { triggers }),
@@ -288,6 +289,87 @@ describe("windows", () => {
       expect(costs(30 * 24)).toEqual({ [app]: 31, [web]: 32 });
       expect(costs(30 * 24, NOW + 1)).toEqual({ [app]: 31, [web]: 96 });
     }));
+});
+
+describe("spend of the whole organization", () => {
+  const spendOf = (shard: Shard) => ({
+    pulse: shard.read("overview:pulse").value.current.spendUsd,
+    digest: shard.read("digests:generate").value.data.spend.estimatedUsd,
+  });
+
+  it("keeps the spend of a deleted endpoint, from the raw scan and from the rollup", () =>
+    scratch("deleted-endpoint", (state) => {
+      let now = NOW;
+      const shard = open(state, () => now);
+      shard.engine.migrate();
+      const kept = shard.run("testSeed:endpoint", { name: "kept" });
+      const deleted = shard.run("testSeed:endpoint", { name: "deleted" });
+      for (const endpointId of [kept, deleted]) shard.run("testSeed:oldLedger", { endpointId, from: NOW - DAY, stepMs: 60_000, count: 4 });
+      expect(shard.read("testSeed:audit").value.unstamped).toBe(8);
+      expect(spendOf(shard)).toEqual({ pulse: 2, digest: 2 });
+      shard.run("testSeed:removeEndpoint", { endpointId: deleted });
+      expect(spendOf(shard)).toEqual({ pulse: 2, digest: 2 });
+
+      shard.run("testSeed:restartBackfill");
+      shard.run("rollups:backfill");
+      while (shard.step()) now += 1;
+      expect(shard.read("testSeed:audit").value.unstamped).toBe(0);
+      expect(spendOf(shard)).toEqual({ pulse: 2, digest: 2 });
+    }));
+
+  it("totals a month of 17,000 calls in the digest and says which part of them the stages cover", () =>
+    scratch("busy-digest", (state) => {
+      let now = NOW;
+      const shard = open(state, () => now);
+      shard.engine.migrate();
+      const busy = shard.run("testSeed:endpoint", { name: "busy" });
+      const quiet = shard.run("testSeed:endpoint", { name: "quiet" });
+      const stepMs = Math.floor((30 * DAY) / 17_000);
+      for (let i = 0; i < 17; i++) {
+        shard.run("testSeed:oldLedger", { endpointId: i === 0 ? quiet : busy, from: NOW - 30 * DAY + i * 1000 * stepMs, stepMs, count: 1000 });
+      }
+      const digest = () => shard.read("digests:generate", { days: 31 });
+
+      // While the rollup is not ready: a bounded answer that says so.
+      const early = digest();
+      expect(early.documents).toBeLessThan(DOCUMENT_LIMIT);
+      expect(early.value.data.spend).toMatchObject({ partial: true, calls: 3_000 });
+      expect(early.value.markdown).toContain("older calls are missing");
+
+      shard.run("testSeed:restartBackfill");
+      shard.run("rollups:backfill");
+      while (shard.step()) now += 1;
+      const { value, documents } = digest();
+      // Well under what the other parts of the digest leave of the limit.
+      expect(documents).toBeLessThan(5_000);
+      expect(value.data.spend).toMatchObject({ calls: 17_000, estimatedUsd: 4_250, inputTokens: 170_000 });
+      expect(value.data.spend).not.toHaveProperty("partial");
+      const [stage] = value.data.spend.topStages;
+      expect(value.data.spend.topStagesCalls).toBe(stage.calls);
+      expect(stage.calls).toBeGreaterThan(2_900);
+      expect(value.markdown).toContain(`Top stages (latest ${stage.calls} calls)`);
+      expect(value.html).toContain(`Top stages (latest ${stage.calls} calls)`);
+      expect(value.data).not.toHaveProperty("truncated");
+
+      // A period it can read whole is exact to the millisecond.
+      const day = shard.read("digests:generate", { days: 1, now: NOW - 5 * DAY }).value.data.spend;
+      const at = Array.from({ length: 17_000 }, (_, i) => NOW - 30 * DAY + i * stepMs);
+      expect(day.calls).toBe(at.filter((t) => t >= NOW - 6 * DAY && t <= NOW - 5 * DAY).length);
+      expect(day).not.toHaveProperty("topStagesCalls");
+    }), 60_000);
+
+  it("bounds the reviews and findings of a digest and marks it truncated", () =>
+    scratch("many-findings", (state) => {
+      const shard = open(state, () => NOW);
+      shard.engine.migrate();
+      const repoId = shard.run("testSeed:repository", { name: "app" });
+      for (let i = 0; i < 9; i++) shard.run("testSeed:review", { repoId, startedAt: NOW - i * HOUR, usd: 0, posted: 2_000 });
+      const { value, documents } = shard.read("digests:generate");
+      expect(documents).toBeLessThan(DOCUMENT_LIMIT);
+      expect(value.data).toMatchObject({ truncated: true, reviews: { total: 9 }, findings: { posted: 5_000 } });
+      expect(value.markdown).toContain("more activity than one digest reads");
+      expect(value.html).toContain("more activity than one digest reads");
+    }), 30_000);
 });
 
 describe("what a recorded call re-runs", () => {

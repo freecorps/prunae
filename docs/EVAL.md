@@ -120,7 +120,7 @@ open-ended review calls and never call `submit_review`; verification keeps think
 export PRUNAE_EVAL_API_KEY=...              # never commit it
 export PRUNAE_EVAL_MODEL=deepseek-v4.1-flash-eco
 
-bun run eval run --limit 5                  # a cheap smoke run
+bun run eval run --limit 5                  # a cheap smoke run (at least 1)
 bun run eval run --label baseline           # all 76 fixtures
 bun run eval run --repeat 3 --label var     # variance: each repeat has its own cache namespace
 bun run eval run --only prunae,ember#418    # repo names or repo#pr

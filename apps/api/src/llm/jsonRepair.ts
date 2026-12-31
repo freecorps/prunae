@@ -48,7 +48,7 @@ function closesCleanly(text: string, i: number, depth: number): boolean {
 /**
  * Whether the `"` at `quote` ends the current string rather than being a literal quote the model forgot to escape.
  * Decided by what follows: a key's closing quote is followed by `:`; a value's by `,` + the next key (objects), by
- * `,` (arrays), or by a closing bracket that itself closes cleanly.
+ * `,` (arrays), or by a closing bracket (also after a trailing `,`) that itself closes cleanly.
  */
 function endsString(text: string, quote: number, frame: Frame | undefined, depth: number, isKey: boolean): boolean {
   const next = skipSpace(text, quote + 1);
@@ -59,6 +59,9 @@ function endsString(text: string, quote: number, frame: Frame | undefined, depth
   if (c === ",") {
     if (!frame) return false;
     if (frame.kind === "[") return true;
+    const after = skipSpace(text, next + 1);
+    // A trailing comma: the record ends here. Read as text, the string would run on into the next record.
+    if (text[after] === "}" || text[after] === "]") return closesCleanly(text, after, depth);
     const rest = text.slice(next + 1);
     return rest.trim() === "" || KEY_AHEAD.test(rest);
   }
@@ -97,8 +100,8 @@ function parses(text: string): boolean {
 export function repairJson(raw: string): RepairedJson | null {
   let source = raw.trim();
   if (parses(source)) return { text: source, truncated: false };
-  const fenced = /^```[a-zA-Z]*\s*\n?([\s\S]*?)\n?(?:```|$)/.exec(source);
-  if (fenced?.[1] !== undefined) source = fenced[1].trim();
+  // Only the outer fence: a string inside may hold fenced code of its own.
+  if (source.startsWith("```")) source = source.replace(/^```[a-zA-Z]*\s*/, "").replace(/\s*```$/, "");
   const start = source.search(/[{[]/);
   if (start === -1) return null;
   source = source.slice(start);

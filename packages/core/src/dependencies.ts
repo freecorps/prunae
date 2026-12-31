@@ -11,7 +11,8 @@
  * | `go.mod`         | `Go`        | `require` lines and `require ( … )` blocks (`replace` / `exclude` skipped)   |
  * | `Cargo.toml`     | `crates.io` | `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, target and workspace tables, `[dependencies.<name>]` |
  *
- * Hunks rarely start at their section header, so the section is tracked from the hunk's own lines; while it is still
+ * Hunks rarely start at their section header, so the section is tracked from the hunk's own lines (for `go.mod` also
+ * from the `@@ … @@ require (` header, where git names the block the hunk is in); while it is still
  * unknown, only lines that unambiguously read as a dependency pin are taken (a semver-looking value under a key that
  * is not a well-known manifest field). Only *added* lines count; a deleted line with the same package name in the
  * same file turns the change into an `updated` one with `previousVersion`.
@@ -72,8 +73,12 @@ export function normalizeVersion(ecosystem: DependencyEcosystem, spec: string): 
   if (s === "" || /^(?:\*|x|latest|next|any)$/i.test(s)) return null;
   if (/^(?:workspace:|file:|link:|portal:|git\+|git:|github:|https?:|npm:|catalog:)/i.test(s)) return null;
   if (ecosystem === "npm" && s.includes("||")) s = s.split("||")[0]?.trim() ?? "";
-  // The lower bound of a range (`>=1.2 <2`, `1.2 - 1.4`, `>=2.31,<3`).
-  s = s.split(/\s+-\s+|,|\s+(?=[<>=!~^])/)[0]?.trim() ?? "";
+  if (ecosystem === "PyPI") s = s.replace(/\s*#.*$/, "").replace(/^\((.*)\)$/, "$1").trim();
+  // The lower bound of a range (`>=1.2 <2`, `1.2 - 1.4`, `<3,>=2.31`), wherever it stands among the clauses.
+  const clauses = s.split(/\s+-\s+|,|\s+(?=[<>=!~^])/).map((clause) => clause.trim());
+  const bound = clauses.find((clause) => /^=/.test(clause)) ?? clauses.find((clause) => /^(?:>=|~=)/.test(clause)) ?? clauses.find((clause) => !/^(?:<(?!=)|!=)/.test(clause));
+  if (bound === undefined && ecosystem === "PyPI") return null; // only versions it must not be (`<3`, `!=1.5`)
+  s = bound ?? clauses[0] ?? "";
   s = s.replace(/^(?:===|==|~=|>=|<=|!=|\^|~>|~|>|<|=)\s*/, "");
   if (ecosystem === "Go" || ecosystem === "npm") s = s.replace(/^v(?=\d)/, "");
   const match = /^\d+(?:\.(?:\d+|[xX*]))*(?:[-+][0-9A-Za-z.+-]+)?/.exec(s);
@@ -146,8 +151,8 @@ const CARGO_FIELDS = new Set([
   "path",
   "default",
 ]);
-/** A quoted PEP 508 requirement: `"name[extras] >=1.2 ; marker"` (group 2: name, group 3: version spec). */
-const PEP508 = /^\s*(["'])([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*((?:===|==|~=|>=|<=|!=|>|<)\s*[0-9][^"';]*)?\s*(?:;(?:(?!\1).)*)?\1\s*,?\s*$/;
+/** A quoted PEP 508 requirement: `"name[extras] (>=1.2,<2) ; marker", # why` (group 2: name, group 3: version spec). */
+const PEP508 = /^\s*(["'])([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*\(?\s*((?:===|==|~=|>=|<=|!=|>|<)\s*[0-9][^"';()]*)?\)?\s*(?:;(?:(?!\1).)*)?\1\s*,?\s*(?:#.*)?$/;
 
 function unquote(key: string): string {
   return key.startsWith('"') && key.endsWith('"') ? key.slice(1, -1) : key;
@@ -307,12 +312,15 @@ function scanToml(
 
 const GO_MODULE = /^[A-Za-z0-9][A-Za-z0-9.\-_~]*(?:\.[A-Za-z0-9\-_~]+)+(?:\/[A-Za-z0-9.\-_~+]+)*$/;
 
-function scanGoMod(lines: readonly { kind: string; content: string; newLine: number | null }[]): Hit[] {
+const GO_BLOCK = /^(require|replace|exclude|retract|tool|godebug)\s*\($/;
+
+function scanGoMod(lines: readonly { kind: string; content: string; newLine: number | null }[], header: string): Hit[] {
   const hits: Hit[] = [];
-  let block: string | null = null;
+  // `null`: outside any block. `undefined`: the hunk starts somewhere its header does not tell.
+  let block: string | null | undefined = GO_BLOCK.exec(/^@@ [^@]*@@\s*(.*?)\s*$/.exec(header)?.[1] ?? "")?.[1];
   for (const line of lines) {
     const text = line.content.replace(/\/\/.*$/, "").trim();
-    const blockOpen = /^(require|replace|exclude|retract|tool|godebug)\s*\($/.exec(text);
+    const blockOpen = GO_BLOCK.exec(text);
     if (blockOpen) {
       block = blockOpen[1] ?? null;
       continue;
@@ -323,8 +331,10 @@ function scanGoMod(lines: readonly { kind: string; content: string; newLine: num
     }
     if (line.kind === "context" || text === "" || text.includes("=>")) continue;
     let rest: string | null = null;
-    if (block === "require") rest = text;
-    else if (block === null && text.startsWith("require ")) rest = text.slice("require ".length).trim();
+    // The block of the header may have ended above the hunk, so a one-line `require` is read in any state.
+    if (text.startsWith("require ")) rest = text.slice("require ".length).trim();
+    // With the block unknown, `module vX.Y.Z` reads as nothing but a requirement.
+    else if (block === "require" || block === undefined) rest = text;
     if (rest === null) continue;
     const [name, version] = rest.split(/\s+/);
     if (!name || !version || !GO_MODULE.test(name) || !/^v\d/.test(version)) continue;
@@ -347,7 +357,7 @@ export function extractDependencyChanges(files: readonly DiffFile[]): ChangedDep
     const hits: Hit[] = [];
     for (const hunk of file.hunks) {
       if (ecosystem === "npm") hits.push(...scanNpm(hunk.lines));
-      else if (ecosystem === "Go") hits.push(...scanGoMod(hunk.lines));
+      else if (ecosystem === "Go") hits.push(...scanGoMod(hunk.lines, hunk.header));
       else hits.push(...scanToml(ecosystem, hunk.lines));
     }
     const key = (name: string) => (ecosystem === "PyPI" ? name.toLowerCase().replace(/[-_.]+/g, "-") : name);

@@ -51,16 +51,31 @@ function clip(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-/** A comment body without quoted replies, suggestion blocks and HTML comments, as one line. */
+/** The shortest summary that says anything. */
+const MIN_SUMMARY_LENGTH = 8;
+const COLLAPSED = /<details>[\s\S]*?<\/details>/gi;
+/** GitHub's formatting tags. Other angle brackets, such as `Map<string, number>`, are the comment's own text. */
+const FORMATTING_TAG = /<\/?(?:a|b|blockquote|br|code|details|div|em|h[1-6]|hr|i|img|kbd|li|ol|p|picture|pre|source|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|ul)(?:\s[^<>]*)?\/?>/gi;
+
+/**
+ * A comment body without quoted replies, suggestion blocks, collapsed sections and HTML comments, as one line. Some bots
+ * put the whole comment in a collapsed section: with nothing else but a line label, its text is kept.
+ */
 export function summarizeCommentBody(body: string, max = 400): string {
-  const text = body
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/```suggestion[\s\S]*?```/g, " ")
-    .replace(/<details>[\s\S]*?<\/details>/gi, " ")
-    .split("\n")
-    .filter((line) => !line.trimStart().startsWith(">"))
-    .join(" ")
-    .replace(/[*_`#]+/g, "");
+  const visible = body.replace(/<!--[\s\S]*?-->/g, " ").replace(/```suggestion[\s\S]*?```/g, " ");
+  const plain = (text: string) =>
+    text
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith(">"))
+      .join(" ")
+      .replace(/[*_`#]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  let text = plain(visible.replace(COLLAPSED, " "));
+  if (text.replace(/^lines? \d+(?:\s*[-–]\s*\d+)?:?\s*/i, "").length < MIN_SUMMARY_LENGTH) {
+    // `<sub>` is the bot's footer ("Was this helpful?").
+    text = plain(visible.replace(/<sub>[\s\S]*?<\/sub>/gi, " ").replace(FORMATTING_TAG, " "));
+  }
   return clip(redactText(text), max);
 }
 
@@ -76,7 +91,7 @@ export function peerCommentsFromGitHub(comments: readonly GitHubPeerComment[]): 
     const line = c.line ?? c.originalLine;
     if (line === null || line <= 0) continue;
     const summary = summarizeCommentBody(c.body);
-    if (summary.length < 8) continue;
+    if (summary.length < MIN_SUMMARY_LENGTH) continue;
     const bot = c.author?.type === "Bot" || login.endsWith("[bot]");
     out.push({
       source: bot ? login : HUMAN_SOURCE,

@@ -137,7 +137,7 @@ const RULES: readonly SecretRule[] = [
   {
     id: "database_url",
     label: "database URL with an embedded password",
-    pattern: /\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/([^:\s/@'"`]+):([^@\s'"`]+)@([^\s/'"`?#]+)/g,
+    pattern: /\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/([^:\s/@'"`]*):([^@\s'"`]+)@([^\s/'"`?#]+)/g,
     visiblePrefix: (m) => `${m[1] ?? ""}://${m[2] ?? ""}:`,
     secretPart: (m) => m[3] ?? "",
     mask: (m) => `${m[1] ?? ""}://${m[2] ?? ""}:****@${m[4] ?? ""}`,
@@ -145,7 +145,8 @@ const RULES: readonly SecretRule[] = [
       const password = m[3] ?? "";
       const host = m[4] ?? "";
       if (password.length < 4) return true;
-      if (/[${}<>%[\]]/.test(password)) return true; // templated: ${DB_PASSWORD}, {{pass}}, <password>, %s
+      // Templated: ${DB_PASSWORD}, {{pass}}, <password>, %s. URL encoding (%40) is not.
+      if (/[${}<>[\]]|%(?![0-9A-Fa-f]{2})/.test(password)) return true;
       if (PLACEHOLDER_PASSWORDS.test(password)) return true;
       return LOCAL_HOSTS.test(host);
     },

@@ -1,5 +1,6 @@
 import { v } from "@freecorps/ember-server";
 import { repoLayerFromRow } from "@freecorps/prunae-core";
+import type { Doc } from "./_generated/dataModel";
 import { fromAuth, internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import { orgAutomation } from "./profiles";
 
@@ -90,6 +91,30 @@ export const upsert = mutation({
   },
 });
 
+/** Follows a rename or transfer on GitHub: the row (matched by its GitHub id) and its chat threads take the new name. */
+export function followRename(ctx: MutationCtx, repo: Doc<"repositories">, fullName: string): void {
+  const lower = fullName.toLowerCase();
+  if (repo.fullName === lower) return;
+  const [owner = fullName, name = fullName] = fullName.split("/");
+  ctx.db.patch(repo._id, { owner, name, fullName: lower, updatedAt: ctx.now });
+  for (const thread of ctx.db.query("chatThreads").withIndex("by_repo_pr", (q) => q.eq("repoId", repo._id)).collect()) {
+    ctx.db.patch(thread._id, { repoFullName: lower });
+  }
+}
+
+/** `followRename` for the webhook dispatcher. Never creates a repository nor changes its settings. */
+export const syncName = internalMutation({
+  args: { githubRepoId: v.number(), fullName: v.string() },
+  handler: (ctx, { githubRepoId, fullName }) => {
+    const repo = ctx.db
+      .query("repositories")
+      .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", githubRepoId))
+      .first();
+    if (repo) followRename(ctx, repo, fullName);
+    return null;
+  },
+});
+
 /**
  * Makes sure an installed repository has an enabled row on this org shard. Existing rows keep their settings
  * (`autoReview`, instructions, models, budget); only identity fields, `enabled` and a known default branch change.
@@ -105,6 +130,7 @@ export function ensureInstalledRepository(
     .first();
 
   if (existing) {
+    followRename(ctx, existing, repo.fullName);
     ctx.db.patch(existing._id, {
       owner,
       name,

@@ -6,6 +6,7 @@ import {
   maskSecret,
   mermaidLabel,
   parseUnifiedDiff,
+  redactAutofixSecrets,
   renderBlastRadiusWalkthrough,
   renderChangedFilesTable,
   renderMermaidFlowchart,
@@ -93,6 +94,18 @@ describe("scanDiffForSecrets", () => {
     expect(found.find((f) => f.ruleId === "database_url")?.masked).toBe("postgres://billing:****@db.prod.internal:5432");
     expect(found[1]?.body).toContain("`ghp_****...****`");
     expect(maskSecret("sk-proj-")).toBe("sk-proj-****...****");
+  });
+
+  it("catches connection strings with no user or a URL-encoded password, never templates", () => {
+    const url = (scheme: string, user: string, password: string) => `url = "${j(scheme, "://", user, ":", password, "@cache.prod.internal:6379/0")}"`;
+    const leaks = [url("redis", "", "Vq8rZ2kLm9Tx4Wn7"), url("rediss", "", "Vq8rZ2%21Lm9Tx"), url("postgres", "app", "Vq8r%40Z2kLm9Tx")];
+    const found = scanDiffForSecrets([fileWith("src/settings.ts", leaks)]);
+    expect(found.map((f) => [f.ruleId, f.line])).toEqual([["database_url", 1], ["database_url", 2], ["database_url", 3]]);
+    expect(found[0]!.masked).toBe("redis://:****@cache.prod.internal:6379/0".replace("/0", ""));
+    expect(JSON.stringify(found)).not.toContain("Vq8r");
+    for (const leak of leaks) expect(redactAutofixSecrets(leak).text).not.toContain("Vq8r");
+    const templates = ["%s", "%(password)s", "%PASSWORD%", "${X}", "${REDIS_PASSWORD}", "<password>", "{{ pass }}".replace(/ /g, ""), "{password}"];
+    expect(scanDiffForSecrets([fileWith("src/settings.ts", templates.flatMap((t) => [url("redis", "", t), url("postgres", "app", t)]))])).toEqual([]);
   });
 
   it("ignores placeholders, fakes and templated passwords", () => {

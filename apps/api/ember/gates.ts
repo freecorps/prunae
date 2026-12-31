@@ -371,7 +371,10 @@ export const refreshCheck = internalAction({
   },
 });
 
-/** Findings of the review's PR still open (`posted`), `null` when the review is gone. */
+/**
+ * Findings of the review's PR still open (`posted`), `null` when the review is gone. They count as they did for its
+ * verdict: all of its own, and the earlier ones that carry forward.
+ */
 export const openFindings = internalQuery({
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) => {
@@ -381,7 +384,7 @@ export const openFindings = internalQuery({
       .query("findings")
       .withIndex("by_repo_pr", (q) => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
       .collect()
-      .filter((f) => f.status === "posted").length;
+      .filter((f) => f.status === "posted" && (f.reviewId === reviewId || carriesForward({ ...f, id: f._id, threaded: f.githubCommentId !== undefined }))).length;
   },
 });
 

@@ -9,10 +9,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { signGitHubPayload } from "../src/github/signature.ts";
-import { CHECKS_SYSTEM_PROMPT } from "../src/checks/runner.ts";
+import { compareVersions, fixedVersionFor } from "../src/checks/osv.ts";
+import { CHECKS_SYSTEM_PROMPT, evaluateNaturalLanguageChecks, parsePrunaeConfig } from "../src/checks/runner.ts";
 import { MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
-import { DIAGNOSTICS_ELEMENT_ID, screenshotKey } from "../src/visual/browserRendering.ts";
+import { relocateLines } from "../src/autofix/service.ts";
+import { DIAGNOSTICS_ELEMENT_ID, routeUrl, screenshotKey } from "../src/visual/browserRendering.ts";
 
 const BASE = "http://prunae.test";
 const WEBHOOK_SECRET = "whsec_test_prunae";
@@ -112,11 +114,14 @@ interface FakeRepo {
   files: Record<string, Record<string, string>>;
   /** PR number → head SHA. */
   heads: Record<number, string>;
+  /** Git modes other than 100644, by path. */
+  modes?: Record<string, string>;
 }
 
 function fakeGitHub(spec: FakeRepo) {
   const calls: GitHubCall[] = [];
   let nextId = 60_000;
+  let treeOf = "";
   const fetch: FetchLike = async (input, init) => {
     const url = new URL(input);
     const method = init.method ?? "GET";
@@ -159,6 +164,21 @@ function fakeGitHub(spec: FakeRepo) {
       if (text === undefined) return json({ message: "Not Found" }, 404);
       return json({ type: "file", path: file, sha: `blob-${file}`, size: text.length, encoding: "base64", content: utf8Base64(text) });
     }
+    // The tree of the last commit read, one directory at a time.
+    const dir = /^\/git\/trees\/(?:7ree0+1|dir-(.+))$/.exec(decodeURIComponent(path));
+    if (dir && method === "GET") {
+      const prefix = dir[1] ? `${dir[1]}/` : "";
+      const paths = Object.keys(spec.files[treeOf] ?? {}).filter((p) => p.startsWith(prefix));
+      const names = [...new Set(paths.map((p) => p.slice(prefix.length).split("/")[0]!))];
+      return json({
+        sha: "x",
+        truncated: false,
+        tree: names.map((name) =>
+          paths.includes(prefix + name)
+            ? { path: name, mode: spec.modes?.[prefix + name] ?? "100644", type: "blob", sha: `blob-${name}` }
+            : { path: name, mode: "040000", type: "tree", sha: `dir-${prefix}${name}` }),
+      });
+    }
     const tree = /^\/git\/trees\/([0-9a-f]+)$/.exec(path);
     if (tree && method === "GET") {
       const files = spec.files[tree[1]!] ?? {};
@@ -198,6 +218,7 @@ function fakeGitHub(spec: FakeRepo) {
     if (path === "/git/blobs" && method === "POST") return json({ sha: "b10b000000000000000000000000000000000001", url: "https://api.github.com/blob" }, 201);
     const commit = /^\/git\/commits\/([0-9a-f]+)$/.exec(path);
     if (commit && method === "GET") {
+      treeOf = commit[1]!;
       return json({ sha: commit[1], tree: { sha: "7ree000000000000000000000000000000000001" }, parents: [{ sha: BASE_SHA }], message: "head", html_url: "https://github.com/c" });
     }
     if (path === "/git/trees" && method === "POST") return json({ sha: "7ree000000000000000000000000000000000002", url: "https://api.github.com/tree" }, 201);
@@ -288,6 +309,7 @@ interface OrgOptions {
   repo: string;
   files: Record<string, Record<string, string>>;
   heads: Record<number, string>;
+  modes?: Record<string, string>;
   llm?: (call: LlmCall) => Response;
   runtime?: Partial<ReviewRuntime>;
 }
@@ -306,7 +328,7 @@ async function setupOrg(options: OrgOptions) {
   expect(repoRow, "installed repository").toBeTruthy();
   const endpointId = await ok("mutation", "endpoints:create", { name: "epic8-llm", provider: "opendesign", baseUrl: LLM_HOST, secretRef: "", maxConcurrency: 8 }, shard);
   await run("reviews:configurePipeline", { repoId: repoRow._id, endpointId, reviewModel: MODEL }, shard);
-  const github = fakeGitHub({ owner: orgKey, repo: options.repo, files: options.files, heads: options.heads });
+  const github = fakeGitHub({ owner: orgKey, repo: options.repo, files: options.files, heads: options.heads, ...(options.modes ? { modes: options.modes } : {}) });
   const llm = fakeLlm(options.llm ?? (() => textAnswer("unexpected")));
   const org = {
     shard,
@@ -364,7 +386,7 @@ async function seedFinding(
   org: Org,
   reviewId: string,
   prNumber: number,
-  f: { path: string; line: number; severity: string; title: string; suggestion?: string; githubCommentId?: number; category?: string },
+  f: { path: string; line: number; severity: string; title: string; suggestion?: string; githubCommentId?: number; category?: string; status?: string; feedback?: string; publication?: string },
 ) {
   return insert(org.shard, "findings", {
     reviewId,
@@ -377,8 +399,10 @@ async function seedFinding(
     confidence: 0.9,
     title: f.title,
     body: `${f.title}.`,
-    status: "posted",
+    status: f.status ?? "posted",
     createdAt: Date.now() - 30_000,
+    ...(f.feedback !== undefined ? { feedback: f.feedback } : {}),
+    ...(f.publication !== undefined ? { publication: f.publication } : {}),
     ...(f.suggestion !== undefined ? { suggestion: f.suggestion } : {}),
     ...(f.githubCommentId !== undefined ? { githubCommentId: f.githubCommentId } : {}),
   });
@@ -561,6 +585,30 @@ describe("#27 visual PR review (deployment_status + Browser Rendering)", () => {
     expect(again.body.dispatch).toMatchObject({ kind: "visual", status: "duplicate", visualCheckId: check._id });
   });
 
+  it("does not take a workflow run for a preview, and keeps a preview's base path", async () => {
+    const org = await setupOrg({ login: "Vispath", installationId: 8103, githubRepoId: 81_003, repo: "web", files: { [SHA1]: {} }, heads: { 33: SHA1 } });
+    const cloudflare = fakeCloudflare("https://previews.example.dev");
+    org.runtime({ browserRendering: { accountId: "acc", apiToken: CF_TOKEN }, cloudflareFetch: cloudflare.fetch });
+    const reviewId = await seedReview(org, { prNumber: 33, headSha: SHA1 });
+    const send = (urls: { environment_url?: string; target_url?: string; log_url?: string }) => {
+      const event = deploymentStatus(org, SHA1, "");
+      return deliver("deployment_status", { ...event, deployment_status: { ...event.deployment_status, target_url: "", ...urls } });
+    };
+    const job = "https://github.com/vispath/web/actions/runs/44175161127/job/134365472675";
+    for (const urls of [{ target_url: job, log_url: job }, { target_url: job }, { environment_url: job }, { target_url: "https://ci.example.com/9", log_url: "https://ci.example.com/9" }]) {
+      expect((await send(urls)).body.dispatch, JSON.stringify(urls)).toEqual({ kind: "ignored", reason: "no_preview_url" });
+    }
+    const preview = await send({ target_url: "https://previews.example.dev/pr-33/", log_url: job });
+    expect(preview.body.dispatch).toMatchObject({ kind: "visual", status: "scheduled", previewUrl: "https://previews.example.dev/pr-33/" });
+    await waitFor(() => ok("query", "visual:listByReview", { reviewId }, org.shard), (list: any[]) => list.length === 1 && list[0].status === "completed");
+    expect(new Set(cloudflare.snapshots.map((s) => s.body.url))).toEqual(new Set(["https://previews.example.dev/pr-33/"]));
+
+    expect(routeUrl("https://a.dev", "/pricing?x=1")).toBe("https://a.dev/pricing?x=1");
+    expect(routeUrl("https://a.dev/pr-7", "/pricing")).toBe("https://a.dev/pr-7/pricing");
+    expect(routeUrl("https://a.dev/pr-7/index.html", "/")).toBe("https://a.dev/pr-7/");
+    expect(new URL(routeUrl("https://a.dev/pr-7", "//evil.example/x")).origin).toBe("https://a.dev");
+  });
+
   it("records skipped_unconfigured without Cloudflare credentials, and ignores production / unsafe previews", async () => {
     const org = await setupOrg({
       login: "Visnoconf",
@@ -717,6 +765,22 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
     });
   });
 
+  it("records what a check call cut off mid-stream used, once", async () => {
+    const org = await setupOrg({
+      login: "CutGate", installationId: 8204, githubRepoId: 82_004, repo: "app",
+      files: { [BASE_SHA]: { ".prunae.yaml": GATE_CONFIG } }, heads: { 56: SHA_GOOD },
+      llm: () => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(4_000) } }] })}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    });
+    org.runtime({ osvFetch: fakeOsv().fetch });
+    const r2DiffKey = "tests/epic8/gate/cut-stream.diff";
+    await env.EMBER_FILES.put(r2DiffKey, manifestDiff("4.17.20", "4.17.21", "const answer = 42;"));
+    const reviewId = await seedReview(org, { prNumber: 56, headSha: SHA_GOOD, r2DiffKey });
+    await run("checks:runPremerge", { reviewId, verdict: "approve" }, org.shard);
+    const { stages } = await ok("query", "usage:byReview", { reviewId }, org.shard);
+    expect(stages).toEqual([expect.objectContaining({ stage: "premerge_checks", calls: org.llm.calls.length, outputTokens: 1_000 * org.llm.calls.length })]);
+    expect(stages[0].estimatedUsd).toBeGreaterThan(0);
+  });
+
   it("blocks a vulnerable dependency + a failed blocking check, passes the fixed PR, and reports prunae/checks", async () => {
     let consoleAllowed = false;
     const org = await setupOrg({
@@ -821,6 +885,85 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
 const MATH_TS = ["export function total(a: number, b: number): number {", "  return a * b;", "}", ""].join("\n");
 const CI_YML = ["name: ci", "on: [push]", "jobs: {}", ""].join("\n");
 
+describe("#28 checks on a diff larger than one prompt", () => {
+  const section = (path: string, size: number) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${path}${"x".repeat(size)}\n`;
+  const evaluate = async (diff: string, config: string, options: { omitted?: string[]; passed?: boolean } = {}) => {
+    const { checks } = parsePrunaeConfig(config);
+    const prompts: string[] = [];
+    const { results } = await evaluateNaturalLanguageChecks({
+      title: "t", checks, diff, model: "m", maxDiffChars: 1_000, ...(options.omitted ? { omitted: options.omitted } : {}),
+      complete: async (request) => {
+        const prompt = String(request.messages[1]!.content);
+        prompts.push(prompt);
+        const asked = checks.filter((c) => prompt.includes(`name: "${c.name}"`));
+        return { text: "", toolCalls: [{ id: "1", name: "submit_check_results", arguments: JSON.stringify({ results: asked.map((c) => ({ name: c.name, passed: options.passed ?? true, reason: "seen" })) }) }], usage: {} } as any;
+      },
+    });
+    return { prompts, outcomes: results.map((r) => [r.name, r.outcome]), results };
+  };
+  const TWO = "checks:\n  - name: A\n    instructions: a\n    paths: [a/**]\n    blocking: true\n  - name: B\n    instructions: b\n    paths: [b/**]\n";
+
+  it("shows each check only the files it covers, in one call while they fit", async () => {
+    const small = await evaluate(section("a/1.ts", 10) + section("b/1.ts", 10) + section("c/1.ts", 5_000), TWO);
+    expect(small.prompts).toHaveLength(1);
+    expect(small.prompts[0]).not.toContain("c/1.ts");
+    const large = await evaluate(section("a/1.ts", 700) + section("b/1.ts", 700), TWO);
+    expect(large.outcomes).toEqual([["A", "pass"], ["B", "pass"]]);
+    expect(large.prompts.map((p) => [p.includes("a/1.ts"), p.includes("b/1.ts")]).sort()).toEqual([[false, true], [true, false]]);
+  });
+
+  it("never passes a check without reading all of its files", async () => {
+    const diff = section("b/1.ts", 10) + section("a/1.ts", 700) + section("a/2.ts", 700);
+    const cut = await evaluate(diff, TWO);
+    expect(cut.outcomes).toEqual([["A", "error"], ["B", "pass"]]);
+    expect(cut.results[0]!.reason).toBe("1 changed file(s) could not be read in full: a/2.ts");
+    // A violation in the files it did read stands.
+    expect((await evaluate(diff, TWO, { passed: false })).outcomes).toEqual([["A", "fail"], ["B", "fail"]]);
+    // One file over the limit, or a patch GitHub left out: nothing to ask the model.
+    const none = await evaluate(section("a/1.ts", 5_000), TWO.split("  - name: B")[0]!);
+    expect(none).toMatchObject({ prompts: [], outcomes: [["A", "error"]] });
+    expect((await evaluate(section("b/1.ts", 10), TWO, { omitted: ["a/1.ts"] })).outcomes).toEqual([["A", "error"], ["B", "pass"]]);
+    // Nor is it asked about a check none of whose files it sees, even next to one it can answer.
+    const blind = await evaluate(section("b/1.ts", 10), TWO, { omitted: ["a/1.ts"], passed: false });
+    expect(blind.outcomes).toEqual([["A", "error"], ["B", "fail"]]);
+    expect(blind.prompts.map((p) => p.includes('name: "A"'))).toEqual([false]);
+  });
+});
+
+describe("#28 fixed version of an advisory", () => {
+  const affected = (ecosystem: string, name: string, ...ranges: Record<string, string>[][]) =>
+    ({ affected: ranges.map((events) => ({ package: { name, ecosystem }, ranges: [{ type: "SEMVER", events }] })) });
+
+  it("comes from the range the installed version is in", () => {
+    // GHSA-f82v-jwr5-mffw, in the order OSV lists it.
+    const next = affected("npm", "next", [{ introduced: "13.0.0" }, { fixed: "13.5.9" }], [{ introduced: "14.0.0" }, { fixed: "14.2.25" }],
+      [{ introduced: "15.0.0" }, { fixed: "15.2.3" }], [{ introduced: "12.0.0" }, { fixed: "12.3.5" }]);
+    const fixed = (version: string) => fixedVersionFor(next, { ecosystem: "npm", name: "next", version });
+    expect(["12.0.0", "13.4.0", "14.0.0", "15.1.0", "15.2.3-canary.1"].map(fixed)).toEqual(["12.3.5", "13.5.9", "14.2.25", "15.2.3", "15.2.3"]);
+    // Listed as affected outside every range: the next fix, never an older version.
+    expect(fixed("11.1.4")).toBe("12.3.5");
+    expect(fixed("16.0.0")).toBeUndefined();
+  });
+
+  it("reads several ranges of one entry, ranges without a fix, and commit ranges", () => {
+    const two = affected("Go", "m", [{ introduced: "0" }, { fixed: "1.2.0" }, { introduced: "2.0.0" }, { fixed: "2.0.10" }]);
+    expect(fixedVersionFor(two, { ecosystem: "Go", name: "m", version: "2.0.9" })).toBe("2.0.10");
+    const open = affected("npm", "p", [{ introduced: "1.0.0" }, { last_affected: "1.9.0" }], [{ introduced: "3.0.0" }, { fixed: "3.1.0" }]);
+    expect(fixedVersionFor(open, { ecosystem: "npm", name: "p", version: "1.5.0" })).toBeUndefined();
+    const git = { affected: [{ package: { name: "p", ecosystem: "npm" }, ranges: [{ type: "GIT", events: [{ introduced: "0" }, { fixed: "deadbeef" }] }] }] };
+    expect(fixedVersionFor(git, { ecosystem: "npm", name: "p", version: "1.0.0" })).toBeUndefined();
+  });
+
+  it("orders pre-releases and Python versions", () => {
+    const sorted = (ecosystem: string, versions: string[]) => [...versions].reverse().sort((a, b) => compareVersions(ecosystem, a, b));
+    const semver = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.10"];
+    expect(sorted("npm", semver)).toEqual(semver);
+    const python = ["1.0.dev1", "1.0a1", "1.0b2", "1.0rc1", "1.0", "1.0.post1", "1.1", "1!0.1"];
+    expect(sorted("PyPI", python)).toEqual(python);
+    expect(compareVersions("PyPI", "1.0", "1.0.0")).toBe(0);
+  });
+});
+
 describe("#28 @prunae fix (GitHub API autofix)", () => {
   const HEAD = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1";
   const PR = 41;
@@ -923,6 +1066,135 @@ describe("#28 @prunae fix (GitHub API autofix)", () => {
     expect(suggestionJob.githubCommentId).toBeTypeOf("number");
     // Only one commit was ever created (the branch job).
     expect(org.github.of("POST", /\/git\/commits$/)).toHaveLength(1);
+  });
+
+  it("records what a fix call cut off mid-stream used", async () => {
+    const org = await setupOrg({
+      login: "CutFix", installationId: 8302, githubRepoId: 83_002, repo: "lib",
+      files: { [HEAD]: { "src/math.ts": MATH_TS } }, heads: { [PR]: HEAD },
+      llm: () => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(4_000) } }] })}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const reviewId = await seedReview(org, { prNumber: PR, headSha: HEAD, findingsPosted: 1 });
+    await seedFinding(org, reviewId, PR, { path: "src/math.ts", line: 2, severity: "high", title: "Totals are not rounded to cents", githubCommentId: 8301 });
+    await deliver("pull_request_review_comment", threadReply(org, PR, HEAD, 9101, 8301, "@prunae fix", "src/math.ts"));
+    await waitFor(() => ok("query", "autofix:listByReview", { reviewId }, org.shard), (list: any[]) => list.length === 1 && settled(list[0].status));
+    const { stages } = await ok("query", "usage:byReview", { reviewId }, org.shard);
+    expect(org.llm.calls.length).toBeGreaterThan(0);
+    expect(stages).toEqual([expect.objectContaining({ stage: "autofix", calls: org.llm.calls.length, outputTokens: 1_000 * org.llm.calls.length })]);
+  });
+
+  const NEXT = "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2";
+  let seq = 0;
+
+  /** One finding on `path`, posted on a review of `HEAD`, and one `@prunae fix` reply in its thread. */
+  async function fixOnce(options: {
+    files: OrgOptions["files"]; path: string; line: number; suggestion: string; command?: string; head?: string; inThread?: boolean;
+    modes?: Record<string, string>; intercept?: (method: string, path: string, next: () => Promise<Response>) => Promise<Response>;
+  }) {
+    seq += 1;
+    const org = await setupOrg({
+      login: `Fixone${seq}`, installationId: 18_400 + seq, githubRepoId: 184_000 + seq, repo: "lib",
+      files: options.files, heads: { [PR]: options.head ?? HEAD }, ...(options.modes ? { modes: options.modes } : {}),
+    });
+    const { intercept } = options;
+    if (intercept) {
+      const fetch: FetchLike = (url, init) => intercept(init.method ?? "GET", new URL(url).pathname, () => org.github.fetch(url, init) as Promise<Response>);
+      org.runtime({ github: () => new GitHubClient({ auth: { token: "ghs_epic8token0123456789abcdef" }, fetch, sleep: async () => undefined }) });
+    }
+    const reviewId = await seedReview(org, { prNumber: PR, headSha: HEAD, findingsPosted: 1 });
+    const root = 8_500 + seq;
+    await seedFinding(org, reviewId, PR, {
+      path: options.path, line: options.line, severity: "high", title: "Wrong value", suggestion: options.suggestion,
+      ...(options.inThread === false ? {} : { githubCommentId: root }),
+    });
+    const command = options.command ?? "@prunae fix branch";
+    await (options.inThread === false
+      ? deliver("issue_comment", issueComment(org, PR, 9_500 + seq, command))
+      : deliver("pull_request_review_comment", threadReply(org, PR, options.head ?? HEAD, 9_500 + seq, root, command, options.path)));
+    const [job] = await waitFor(() => ok("query", "autofix:listByReview", { reviewId }, org.shard), (list: any[]) => list.length === 1 && settled(list[0].status));
+    const posted = (pattern: RegExp) => org.github.of("POST", pattern).map((c) => c.body);
+    return { job, posted, replies: posted(new RegExp(`/pulls/${PR}/comments/${root}/replies$`)), comments: posted(/\/issues\/41\/comments$/) };
+  }
+
+  it("follows the finding's lines when the pull request moved, and refuses when they are gone", async () => {
+    const path = "src/math.ts";
+    const suggestion = "  return Math.round(a * b);";
+    const moved = `// Totals of an invoice.\n\n${MATH_TS}`;
+    const shifted = await fixOnce({ files: { [HEAD]: { [path]: MATH_TS }, [NEXT]: { [path]: moved } }, head: NEXT, path, line: 2, suggestion });
+    expect(shifted.job).toMatchObject({ status: "completed", headSha: NEXT });
+    expect(shifted.posted(/\/git\/blobs$/)[0].content).toBe(moved.replace("  return a * b;", suggestion));
+
+    const rewritten = MATH_TS.replace("return a * b;", "return b * a;");
+    const gone = await fixOnce({ files: { [HEAD]: { [path]: MATH_TS }, [NEXT]: { [path]: rewritten } }, head: NEXT, path, line: 2, suggestion });
+    expect(gone.job).toMatchObject({ status: "rejected", rejection: "stale_head" });
+    expect(gone.replies).toHaveLength(1);
+    expect(gone.replies[0].body).toContain("couldn't find its original lines");
+    expect(gone.posted(/\/git\//)).toHaveLength(0);
+  });
+
+  it("relocates lines only when their new place is certain", () => {
+    expect(relocateLines("a\nb\nc", "x\r\na\r\nb\r\nc", 2, 3)).toBe(3);
+    // Twice in the file: the context tells them apart.
+    expect(relocateLines("f {\n}\ng {\n}\n", "new\nf {\n}\ng {\n}\n", 4, 4)).toBe(5);
+    // The flagged copy was removed; the other one is not it.
+    expect(relocateLines("f {\n  x()\n}\ng {\n  x()\n}\n", "g {\n  x()\n}\n", 2, 2)).toBeNull();
+    // Duplicated since.
+    expect(relocateLines("a\nb\n", "a\nb\na\nb\n", 1, 1)).toBeNull();
+    expect(relocateLines("a", "b", 4, 4)).toBeNull();
+  });
+
+  it("commits a fix without touching line endings, the byte order mark or the file mode", async () => {
+    const path = "tools/build/run.cs";
+    const before = "\ufeffusing System;\r\nclass A {\r\n  int x = 1;\n}\r\n";
+    const fixed = await fixOnce({ files: { [HEAD]: { [path]: before } }, modes: { [path]: "100755" }, path, line: 2, suggestion: "class B {" });
+    expect(fixed.job).toMatchObject({ status: "completed", linesChanged: 2 });
+    expect(fixed.posted(/\/git\/blobs$/)[0].content).toBe(before.replace("class A", "class B"));
+    expect(fixed.posted(/\/git\/trees$/)[0].tree).toMatchObject([{ path, mode: "100755" }]);
+
+    const link = await fixOnce({ files: { [HEAD]: { [path]: before } }, modes: { [path]: "120000" }, path, line: 2, suggestion: "class B {" });
+    expect(link.job).toMatchObject({ status: "rejected", rejection: "file_unavailable" });
+    expect(link.posted(/\/git\//)).toHaveLength(0);
+  });
+
+  it("answers in the thread when GitHub refuses the inline comment, and once when a fix fails", async () => {
+    const change = { files: { [HEAD]: { "src/math.ts": MATH_TS } }, path: "src/math.ts", line: 2, suggestion: "  return 1; // ```", command: "@prunae fix" };
+    const refuse = async (method: string, path: string, next: () => Promise<Response>) =>
+      method === "POST" && path.endsWith(`/pulls/${PR}/comments`) ? json({ message: "Validation Failed", errors: [{ message: "line could not be resolved" }] }, 422) : next();
+    const refused = await fixOnce({ ...change, intercept: refuse });
+    expect(refused.job).toMatchObject({ status: "completed", mode: "suggestion" });
+    expect(refused.replies).toHaveLength(1);
+    expect(refused.replies[0].body).toContain("````diff\n");
+    expect(refused.replies[0].body).toContain("+  return 1; // ```");
+    // Without a thread the patch goes to the conversation.
+    const loose = await fixOnce({ ...change, intercept: refuse, inThread: false });
+    expect(loose.job.status).toBe("completed");
+    expect(loose.comments).toHaveLength(1);
+
+    const failed = await fixOnce({ ...change, intercept: async (method, path, next) => (path.includes("/contents/") ? json({ message: "boom" }, 500) : next()) });
+    expect(failed.job.status).toBe("failed");
+    expect(failed.replies.map((r) => r.body)).toEqual([expect.stringMatching(/^@dev ⚠️ I couldn't finish this fix/)]);
+    expect(failed.comments).toHaveLength(0);
+
+    const closed = await fixOnce({ ...change, intercept: async (_method, path, next) => {
+      const response = await next();
+      return path.endsWith(`/pulls/${PR}`) ? json({ ...((await response.json()) as object), state: "closed" }) : response;
+    } });
+    expect(closed.job).toMatchObject({ status: "rejected", rejection: "pr_closed" });
+    expect(closed.replies).toHaveLength(1);
+  });
+
+  it("compares a fork's branch with the fix branch", async () => {
+    const forked = await fixOnce({
+      files: { [HEAD]: { "src/math.ts": MATH_TS } }, path: "src/math.ts", line: 2, suggestion: "  return 1;",
+      intercept: async (_method, path, next) => {
+        const response = await next();
+        if (!path.endsWith(`/pulls/${PR}`)) return response;
+        const pr = (await response.json()) as any;
+        return json({ ...pr, head: { ...pr.head, ref: "patch-1", repo: { full_name: "contributor/lib" } } });
+      },
+    });
+    expect(forked.job.status).toBe("completed");
+    expect(forked.comments[0].body).toContain("/lib/compare/contributor:patch-1...prunae/fix-pr-41-");
   });
 });
 
@@ -1035,6 +1307,21 @@ describe("#28 outbound webhooks, weekly digest and MCP", () => {
     expect(published.deliveries).toBe(1);
     const post = await waitFor(async () => received.find((r) => r.url === "https://hooks.example.com/weekly"), (r) => r !== undefined);
     expect(JSON.parse(post!.body)).toMatchObject({ data: { orgName: "Digestco" }, markdown: expect.stringContaining("Digestco") });
+  });
+
+  it("counts developers' votes in the digest, not the drafts Prunae refuted itself", async () => {
+    const { org, reviewId } = await setupHookOrg("Votesco", 4);
+    const finding = (line: number, extra: Record<string, string>) =>
+      seedFinding(org, reviewId, 61, { path: "src/a.ts", line, severity: "critical", title: `finding ${line}`, ...extra });
+    for (let line = 1; line <= 8; line++) await finding(line, { status: "dismissed" });
+    await finding(20, { status: "dismissed", feedback: "dismiss", publication: "inline" });
+    await finding(21, { status: "resolved", feedback: "helpful" });
+    const { data } = await ok("query", "digests:generate", { days: 7 }, org.shard);
+    // 3 posted by the setup, and the two above that reached the pull request.
+    expect(data.findings).toMatchObject({ posted: 5, helpful: 1, dismissed: 1, bySeverity: { critical: 3, high: 1, low: 1 } });
+    expect(data.findings.top.map((f: any) => f.title)).not.toContain("finding 20");
+    const pulse = await ok("query", "overview:pulse", {}, org.shard);
+    expect([pulse.current.posted, pulse.current.accepted, pulse.current.rejected]).toEqual([5, 1, 1]);
   });
 
   it("serves MCP over POST /mcp: initialize, tools/list, tools/call — and 401 without a token", async () => {

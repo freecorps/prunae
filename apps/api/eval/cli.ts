@@ -178,7 +178,7 @@ async function main(): Promise<void> {
         endpoint,
         fixtures,
         ...(only ? { only } : {}),
-        ...(limit !== undefined ? { limit } : {}),
+        ...(limit !== undefined ? { limit: positive(limit, "--limit") } : {}),
         ...(repeat !== undefined ? { repeat: Math.max(1, repeat) } : {}),
         ...(concurrency !== undefined ? { concurrency: Math.max(1, concurrency) } : {}),
         ...(tolerance !== undefined ? { tolerance } : {}),

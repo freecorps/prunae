@@ -38,7 +38,8 @@ export function diagnoseCi(log: string, diff: string): CiEvidence {
     return { kind: "infrastructure" };
   }
   const files = parseUnifiedDiff(diff);
-  const test = /\bFAIL(?:ED)?\s+(?:\|[^|\r\n]{1,100}\|\s+)?([^\s]+\.(?:test|spec)\.[\w]+)/.exec(clean)?.[1];
+  // Vitest names the project before the file: "|cli|" in plain logs, a padded " cli " badge once colours are stripped.
+  const test = /\bFAIL(?:ED)?\s+(?:\|[^|\r\n]{1,100}\|\s+|[^\s|][^|\r\n]{0,99}?[ \t]{2,})??([^\s]+\.(?:test|spec)\.[\w]+)/.exec(clean)?.[1];
   const kind = test || /AssertionError/.test(clean) ? "test"
     : /error TS\d+|:\d+:\d+: error:/.test(clean) ? "compiler" : "job";
   const changed = new Map(files.map(file => [file.newPath, file]));
