@@ -64,7 +64,7 @@ export function parseLocalDiff(diff: string): DiffFile[] {
     };
     files[files.length - 1] = {
       ...file, oldPath: last.oldPath, status: "modified", isBinary: last.isBinary || file.isBinary,
-      additions: file.additions, deletions: last.deletions, hunks: before || after ? [hunk] : [],
+      ...(last.baseIsSymlink ? { baseIsSymlink: true } : {}), additions: file.additions, deletions: last.deletions, hunks: before || after ? [hunk] : [],
     };
   }
   return files;

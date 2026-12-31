@@ -43,6 +43,8 @@ export interface DiffFile {
   newPath: string;
   status: "added" | "modified" | "deleted" | "renamed";
   isBinary: boolean;
+  /** The base version is a symbolic link, so its text is the path it points to. */
+  baseIsSymlink?: true;
   additions: number;
   deletions: number;
   hunks: DiffHunk[];

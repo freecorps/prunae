@@ -59,7 +59,10 @@ export class LocalHead implements SnapshotReader {
   async #changedFile(file: DiffFile): Promise<SnapshotFile> {
     const path = file.newPath;
     if (file.isBinary) return { kind: "binary", path };
-    const before = file.status === "added" ? null : await this.base.getFile(this.baseSha, file.oldPath);
+    // GitHub answers a symbolic link with the text of the file it points to. The diff has all of the link's own text.
+    const link = file.baseIsSymlink ? file.hunks.flatMap(h => h.lines).filter(l => l.kind !== "add").map(l => l.content).join("\n") : null;
+    const before: SnapshotFile | null = link !== null ? { kind: "text", path: file.oldPath, text: link, size: link.length }
+      : file.status === "added" ? null : await this.base.getFile(this.baseSha, file.oldPath);
     if (before && before.kind !== "text" && before.kind !== "missing") return { kind: before.kind, path };
     const text = applyFileDiff(before?.kind === "text" ? before.text : null, file);
     if (text === null) {
