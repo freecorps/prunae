@@ -435,6 +435,11 @@ export default defineSchema({
       status: v.optional(vRuleStatus),
       /** Where a proposal came from, e.g. `acme/app#12`. */
       origin: v.optional(v.string()),
+      /**
+       * Scope a peer-recall proposal was made for (a directory glob, `*` for the root), kept when `pathGlob` is
+       * rewritten. Absent on rows from before it.
+       */
+      proposalScope: v.optional(v.string()),
       /** The finding whose feedback proposed this rule. */
       sourceFindingId: v.optional(v.id("findings")),
       hitCount: v.number(),

@@ -24,6 +24,12 @@ export const endpoint = internalMutation({
     }),
 });
 
+/** `endpoints:remove` for an endpoint nothing refers to. */
+export const removeEndpoint = internalMutation({
+  args: { endpointId: v.id("llmEndpoints") },
+  handler: (ctx, { endpointId }) => void ctx.db.delete(endpointId),
+});
+
 export const repository = internalMutation({
   args: { name: v.string() },
   handler: (ctx, { name }) =>

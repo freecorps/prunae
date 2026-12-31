@@ -68,31 +68,36 @@ const STOPWORDS = new Set(
   ),
 );
 
-/** Lowercase terms of a text: words and identifier parts (camelCase, snake_case, kebab-case, paths), stop words out. */
+/**
+ * Lowercase terms of a text: words and identifier parts (camelCase, snake_case, kebab-case, paths), stop words out.
+ * Letters of any script count, without their accents (`sessão` and `sessao` meet).
+ */
 export function tokenizeForRetrieval(text: string): string[] {
   const out: string[] = [];
-  for (const raw of text.match(/[A-Za-z][A-Za-z0-9]*/g) ?? []) {
+  const plain = text.normalize("NFKD").replace(/\p{M}+/gu, "");
+  for (const raw of plain.match(/\p{L}[\p{L}\p{N}]*/gu) ?? []) {
     const parts = raw
-      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+      .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2")
+      .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, "$1 $2")
       .split(" ");
     const pieces = parts.length > 1 ? [raw, ...parts] : parts;
     for (const piece of pieces) {
-      const term = stem(piece.toLowerCase());
-      if (term.length < 2 || STOPWORDS.has(term)) continue;
+      const word = piece.toLowerCase();
+      const term = stem(word);
+      if (term.length < 2 || STOPWORDS.has(word) || STOPWORDS.has(term)) continue;
       out.push(term);
     }
   }
   return out;
 }
 
-/** A tiny suffix stripper so `totals` / `total`, `retries` / `retry`, `parsing` / `parse` meet. */
+/** A tiny suffix stripper so `totals` / `total`, `retries` / `retry`, `parsing` / `parsed` / `parses` / `parse` meet. */
 function stem(term: string): string {
   if (term.length > 4 && term.endsWith("ies")) return `${term.slice(0, -3)}y`;
-  if (term.length > 5 && term.endsWith("ing")) return term.slice(0, -3);
-  if (term.length > 4 && term.endsWith("ed")) return term.slice(0, -2);
-  if (term.length > 3 && term.endsWith("s") && !term.endsWith("ss")) return term.slice(0, -1);
-  return term;
+  let base = term.length > 3 && term.endsWith("s") && !term.endsWith("ss") ? term.slice(0, -1) : term;
+  if (base.length > 5 && base.endsWith("ing")) base = base.slice(0, -3);
+  else if (base.length > 4 && base.endsWith("ed")) base = base.slice(0, -2);
+  return base.length > 3 && base.endsWith("e") ? base.slice(0, -1) : base;
 }
 
 function inScope(rule: RetrievableRule, repoId: string | undefined): boolean {

@@ -9,11 +9,19 @@ import { v } from "@freecorps/ember-server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, mutation, query, type QueryCtx } from "./_generated/server";
 import { hooks } from "./outboundWebhooks";
+import { periodUsage } from "./usage";
 import { median, renderDigestHtml, renderDigestMarkdown, type DigestData, type DigestFinding, type DigestSeverity } from "../src/digests/render.ts";
+import { findingOutcome, wasPublished } from "../src/overview/pulse.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SECRET_TITLE = /^Hard-coded .+ committed in the diff$/;
 const SEVERITY_RANK: Readonly<Record<DigestSeverity, number>> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
+
+/**
+ * Documents one digest reads of each kind, newest first: together always under Ember's 16,384, which a busy month
+ * passes. Cutting anything but the ledger, whose totals do not depend on it, marks the digest `truncated`.
+ */
+const MAX = { reviews: 3_000, findings: 5_000, calls: 3_000, checkRuns: 1_500, evaluations: 1_000, autofix: 500, visual: 500 } as const;
 
 function orgNameOf(explicit: string | undefined): string {
   return explicit && explicit.trim() !== "" ? explicit.trim().slice(0, 100) : "your organization";
@@ -33,10 +41,17 @@ export function buildDigestData(ctx: QueryCtx, options: { now: number; days: num
     return name;
   };
 
-  const reviews = ctx.db
+  let truncated = false;
+  const bounded = <T>(rows: T[], limit: number): T[] => {
+    if (rows.length >= limit) truncated = true;
+    return rows;
+  };
+
+  const newestReviews = ctx.db
     .query("reviews")
     .withIndex("by_started", (q) => q.gte("startedAt", periodStart).lte("startedAt", periodEnd))
-    .collect();
+    .order("desc");
+  const reviews = bounded(newestReviews.take(MAX.reviews), MAX.reviews);
   const verdicts = { approve: 0, comment: 0, request_changes: 0, partial: 0 };
   const durations: number[] = [];
   let filesReviewed = 0;
@@ -48,18 +63,17 @@ export function buildDigestData(ctx: QueryCtx, options: { now: number; days: num
 
   const findings: Doc<"findings">[] = [];
   for (const r of reviews) {
-    findings.push(
-      ...ctx.db
-        .query("findings")
-        .withIndex("by_review", (q) => q.eq("reviewId", r._id))
-        .collect(),
-    );
+    const left = MAX.findings - findings.length;
+    if (left <= 0) break;
+    findings.push(...bounded(ctx.db.query("findings").withIndex("by_review", (q) => q.eq("reviewId", r._id)).take(left), left));
   }
-  const posted = findings.filter((f) => f.status === "posted" || f.status === "resolved");
+  // The pulse's definitions: a draft the verifier refuted was never posted, and dismissing it was no developer's vote.
+  const posted = findings.filter(wasPublished);
+  const standing = posted.filter((f) => f.status !== "dismissed");
   const bySeverity: Record<DigestSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const f of posted) bySeverity[f.severity] += 1;
-  const secrets = posted.filter((f) => f.category === "security" && SECRET_TITLE.test(f.title));
-  const top: DigestFinding[] = posted
+  const secrets = standing.filter((f) => f.category === "security" && SECRET_TITLE.test(f.title));
+  const top: DigestFinding[] = standing
     .filter((f) => f.severity === "critical" || f.severity === "high")
     .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || b.confidence - a.confidence || b.createdAt - a.createdAt)
     .slice(0, 10)
@@ -68,42 +82,45 @@ export function buildDigestData(ctx: QueryCtx, options: { now: number; days: num
   const endpoints = new Map(ctx.db.query("llmEndpoints").collect().map((e) => [e._id, e]));
   const stages = new Map<string, { stage: string; estimatedUsd: number; calls: number }>();
   const spend = { calls: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, estimatedUsd: 0, openDesignCredits: 0, openDesignUsd: 0 };
-  for (const endpointId of [...endpoints.keys(), undefined]) {
-    const rows = ctx.db
-      .query("usageLedger")
-      .withIndex("by_endpoint_time", (q) => q.eq("endpointId", endpointId).gte("createdAt", periodStart).lte("createdAt", periodEnd))
-      .collect();
-    const openDesign = endpointId !== undefined && endpoints.get(endpointId)?.provider === "opendesign";
-    for (const row of rows) {
-      spend.calls += 1;
-      spend.inputTokens += row.inputTokens;
-      spend.outputTokens += row.outputTokens;
-      spend.reasoningTokens += row.reasoningTokens;
-      spend.estimatedUsd += row.estimatedUsd;
-      if (openDesign) {
-        spend.openDesignCredits += row.estimatedPlanCredits;
-        spend.openDesignUsd += row.estimatedUsd;
-      }
-      const stage = stages.get(row.stage) ?? { stage: row.stage, estimatedUsd: 0, calls: 0 };
-      stage.estimatedUsd += row.estimatedUsd;
-      stage.calls += 1;
-      stages.set(row.stage, stage);
+  const usage = periodUsage(ctx, periodStart, periodEnd, MAX.calls);
+  for (const [endpointId, totals] of usage.byEndpoint) {
+    spend.calls += totals.calls;
+    spend.inputTokens += totals.inputTokens;
+    spend.outputTokens += totals.outputTokens;
+    spend.reasoningTokens += totals.reasoningTokens;
+    spend.estimatedUsd += totals.estimatedUsd;
+    if (endpointId !== undefined && endpoints.get(endpointId)?.provider === "opendesign") {
+      spend.openDesignCredits += totals.estimatedPlanCredits;
+      spend.openDesignUsd += totals.estimatedUsd;
     }
+  }
+  for (const row of usage.calls) {
+    const stage = stages.get(row.stage) ?? { stage: row.stage, estimatedUsd: 0, calls: 0 };
+    stage.estimatedUsd += row.estimatedUsd;
+    stage.calls += 1;
+    stages.set(row.stage, stage);
   }
 
   const evaluations = ctx.db
     .query("peerRecallEvaluations")
     .withIndex("by_evaluated", (q) => q.gte("evaluatedAt", periodStart).lte("evaluatedAt", periodEnd))
-    .collect();
+    .order("desc")
+    .take(MAX.evaluations);
+  bounded(evaluations, MAX.evaluations);
 
-  const checkRuns = ctx.db.query("checkRuns").collect().filter((c) => inWindow(c.createdAt));
-  const autofix = ctx.db.query("autofixJobs").collect().filter((j) => inWindow(j.createdAt));
-  const visual = ctx.db.query("visualChecks").collect().filter((c) => inWindow(c.createdAt));
+  // Rows are dated when they are inserted.
+  const checkRuns = bounded(ctx.db.query("checkRuns").withIndex("by_creation_time", (q) => q.gte("_creationTime", periodStart)).order("desc").take(MAX.checkRuns), MAX.checkRuns)
+    .filter((c) => inWindow(c.createdAt));
+  const autofix = bounded(ctx.db.query("autofixJobs").withIndex("by_creation_time", (q) => q.gte("_creationTime", periodStart)).order("desc").take(MAX.autofix), MAX.autofix)
+    .filter((j) => inWindow(j.createdAt));
+  const visual = bounded(ctx.db.query("visualChecks").withIndex("by_creation_time", (q) => q.gte("_creationTime", periodStart)).order("desc").take(MAX.visual), MAX.visual)
+    .filter((c) => inWindow(c.createdAt));
 
   return {
     orgName: options.orgName,
     periodStart,
     periodEnd,
+    ...(truncated ? { truncated: true as const } : {}),
     reviews: {
       total: reviews.length,
       completed: reviews.filter((r) => r.status === "completed").length,
@@ -117,8 +134,8 @@ export function buildDigestData(ctx: QueryCtx, options: { now: number; days: num
     findings: {
       posted: posted.length,
       bySeverity,
-      helpful: findings.filter((f) => f.feedback === "helpful").length,
-      dismissed: findings.filter((f) => f.feedback === "dismiss" || f.status === "dismissed").length,
+      helpful: findings.filter((f) => findingOutcome(f) === "accepted").length,
+      dismissed: findings.filter((f) => findingOutcome(f) === "rejected").length,
       top,
     },
     secrets: { caught: secrets.length, repositories: [...new Set(secrets.map((f) => repoName(f.repoId)))].sort() },
@@ -127,6 +144,8 @@ export function buildDigestData(ctx: QueryCtx, options: { now: number; days: num
       estimatedUsd: Math.round(spend.estimatedUsd * 1e6) / 1e6,
       openDesignUsd: Math.round(spend.openDesignUsd * 1e6) / 1e6,
       topStages: [...stages.values()].sort((a, b) => b.estimatedUsd - a.estimatedUsd || b.calls - a.calls).slice(0, 5),
+      ...(usage.calls.length < spend.calls ? { topStagesCalls: usage.calls.length } : {}),
+      ...(usage.partial ? { partial: true as const } : {}),
     },
     peerRecall: {
       evaluations: evaluations.length,

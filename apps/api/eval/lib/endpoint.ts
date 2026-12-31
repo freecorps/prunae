@@ -86,7 +86,7 @@ export interface CallCost {
 
 /** The ledger's math (`estimateCallCost` without `costScale`): preset prices, else the reference rate card. */
 export function callCost(provider: ProviderId, model: string, usage: TokenUsage): CallCost {
-  const base = modelPricing(provider, model) ?? REFERENCE_PRICING;
+  const base = modelPricing(provider, model, usage.inputTokens) ?? REFERENCE_PRICING;
   const estimate = estimateUsage(usage, { ...base, planMultiplier: base.planMultiplier ?? creditMultiplier(provider, model) });
   return { usd: estimate.usd, planCredits: estimate.planCredits };
 }

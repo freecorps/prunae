@@ -386,7 +386,7 @@ async function seedFinding(
   org: Org,
   reviewId: string,
   prNumber: number,
-  f: { path: string; line: number; severity: string; title: string; suggestion?: string; githubCommentId?: number; category?: string },
+  f: { path: string; line: number; severity: string; title: string; suggestion?: string; githubCommentId?: number; category?: string; status?: string; feedback?: string; publication?: string },
 ) {
   return insert(org.shard, "findings", {
     reviewId,
@@ -399,8 +399,10 @@ async function seedFinding(
     confidence: 0.9,
     title: f.title,
     body: `${f.title}.`,
-    status: "posted",
+    status: f.status ?? "posted",
     createdAt: Date.now() - 30_000,
+    ...(f.feedback !== undefined ? { feedback: f.feedback } : {}),
+    ...(f.publication !== undefined ? { publication: f.publication } : {}),
     ...(f.suggestion !== undefined ? { suggestion: f.suggestion } : {}),
     ...(f.githubCommentId !== undefined ? { githubCommentId: f.githubCommentId } : {}),
   });
@@ -763,6 +765,22 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
     });
   });
 
+  it("records what a check call cut off mid-stream used, once", async () => {
+    const org = await setupOrg({
+      login: "CutGate", installationId: 8204, githubRepoId: 82_004, repo: "app",
+      files: { [BASE_SHA]: { ".prunae.yaml": GATE_CONFIG } }, heads: { 56: SHA_GOOD },
+      llm: () => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(4_000) } }] })}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    });
+    org.runtime({ osvFetch: fakeOsv().fetch });
+    const r2DiffKey = "tests/epic8/gate/cut-stream.diff";
+    await env.EMBER_FILES.put(r2DiffKey, manifestDiff("4.17.20", "4.17.21", "const answer = 42;"));
+    const reviewId = await seedReview(org, { prNumber: 56, headSha: SHA_GOOD, r2DiffKey });
+    await run("checks:runPremerge", { reviewId, verdict: "approve" }, org.shard);
+    const { stages } = await ok("query", "usage:byReview", { reviewId }, org.shard);
+    expect(stages).toEqual([expect.objectContaining({ stage: "premerge_checks", calls: org.llm.calls.length, outputTokens: 1_000 * org.llm.calls.length })]);
+    expect(stages[0].estimatedUsd).toBeGreaterThan(0);
+  });
+
   it("blocks a vulnerable dependency + a failed blocking check, passes the fixed PR, and reports prunae/checks", async () => {
     let consoleAllowed = false;
     const org = await setupOrg({
@@ -1050,6 +1068,21 @@ describe("#28 @prunae fix (GitHub API autofix)", () => {
     expect(org.github.of("POST", /\/git\/commits$/)).toHaveLength(1);
   });
 
+  it("records what a fix call cut off mid-stream used", async () => {
+    const org = await setupOrg({
+      login: "CutFix", installationId: 8302, githubRepoId: 83_002, repo: "lib",
+      files: { [HEAD]: { "src/math.ts": MATH_TS } }, heads: { [PR]: HEAD },
+      llm: () => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "x".repeat(4_000) } }] })}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const reviewId = await seedReview(org, { prNumber: PR, headSha: HEAD, findingsPosted: 1 });
+    await seedFinding(org, reviewId, PR, { path: "src/math.ts", line: 2, severity: "high", title: "Totals are not rounded to cents", githubCommentId: 8301 });
+    await deliver("pull_request_review_comment", threadReply(org, PR, HEAD, 9101, 8301, "@prunae fix", "src/math.ts"));
+    await waitFor(() => ok("query", "autofix:listByReview", { reviewId }, org.shard), (list: any[]) => list.length === 1 && settled(list[0].status));
+    const { stages } = await ok("query", "usage:byReview", { reviewId }, org.shard);
+    expect(org.llm.calls.length).toBeGreaterThan(0);
+    expect(stages).toEqual([expect.objectContaining({ stage: "autofix", calls: org.llm.calls.length, outputTokens: 1_000 * org.llm.calls.length })]);
+  });
+
   const NEXT = "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2";
   let seq = 0;
 
@@ -1274,6 +1307,21 @@ describe("#28 outbound webhooks, weekly digest and MCP", () => {
     expect(published.deliveries).toBe(1);
     const post = await waitFor(async () => received.find((r) => r.url === "https://hooks.example.com/weekly"), (r) => r !== undefined);
     expect(JSON.parse(post!.body)).toMatchObject({ data: { orgName: "Digestco" }, markdown: expect.stringContaining("Digestco") });
+  });
+
+  it("counts developers' votes in the digest, not the drafts Prunae refuted itself", async () => {
+    const { org, reviewId } = await setupHookOrg("Votesco", 4);
+    const finding = (line: number, extra: Record<string, string>) =>
+      seedFinding(org, reviewId, 61, { path: "src/a.ts", line, severity: "critical", title: `finding ${line}`, ...extra });
+    for (let line = 1; line <= 8; line++) await finding(line, { status: "dismissed" });
+    await finding(20, { status: "dismissed", feedback: "dismiss", publication: "inline" });
+    await finding(21, { status: "resolved", feedback: "helpful" });
+    const { data } = await ok("query", "digests:generate", { days: 7 }, org.shard);
+    // 3 posted by the setup, and the two above that reached the pull request.
+    expect(data.findings).toMatchObject({ posted: 5, helpful: 1, dismissed: 1, bySeverity: { critical: 3, high: 1, low: 1 } });
+    expect(data.findings.top.map((f: any) => f.title)).not.toContain("finding 20");
+    const pulse = await ok("query", "overview:pulse", {}, org.shard);
+    expect([pulse.current.posted, pulse.current.accepted, pulse.current.rejected]).toEqual([5, 1, 1]);
   });
 
   it("serves MCP over POST /mcp: initialize, tools/list, tools/call — and 401 without a token", async () => {
