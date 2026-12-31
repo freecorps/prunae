@@ -307,6 +307,32 @@ A faulty block that returns in different words is not recognized. Declarations s
 `export const save = mutation({...})` have no symbol for the extractor, so their memories are not followed to
 another file.
 
+## Package index (pilot)
+
+Groundwork for cross-repository intelligence: which packages a repository publishes, with the names each entry point
+exports, and which package names the files of a repository use. Pick repositories under Settings → Package index, for
+the packages they publish, the packages they use, or both. A repository nobody picked is not indexed, and
+`.prunae.yaml` cannot pick one. Any member of the organization can. The GitHub App needs read access to Contents and
+the Push event, which reviews and regression memory already use.
+
+Each run reads the head of the default branch in one download from GitHub. It starts when a repository is picked, when
+its default branch is pushed to and with **Read again**. While a run fails, the index before it stays. Limits: files over
+1 MiB are skipped and counted; repositories over 20,000 JavaScript, TypeScript and manifest files, or 1 GiB unpacked,
+are refused. `node_modules`, `vendor` and `third_party` folders and minified files are ignored.
+
+Only names, paths, line numbers and declared version ranges are stored, in R2, never code. No model is called and nothing
+is posted to GitHub. Settings shows counts only. The index is deleted when the repository is no longer picked, leaves the
+GitHub App or can no longer be read.
+
+What it does not see:
+
+- An entry point is marked partial when some of its names are unknown: it uses CommonJS or a wildcard path, re-exports
+  everything from another package, or its source was not found (`dist/x.js` is looked up as `src/x` and `x`).
+- `import("pkg")`, `require("pkg")` and `import "pkg"` count as a use of the package without names. Modules loaded by a
+  computed name are listed apart.
+- Private packages and packages without a name are not listed as published. Path aliases such as `@/x` are not packages.
+- Versions are the ranges in `package.json`, not what the lockfile resolved.
+
 ## Local reviews (pilot)
 
 A local review reads a diff before it is pushed. Enable local reviews in the organization or repository profile. It

@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/common/page-header";
 import { OrgReviewDefaults } from "@/components/profile/review-profile-forms";
 import { AutomationSettings } from "@/components/settings/automation-settings";
+import { CodeIndexSettings } from "@/components/settings/code-index-settings";
 import { LocalReviewTokens } from "@/components/settings/local-review-tokens";
 
 /* -------------------------------------------------------------------------------------------------------------------
@@ -87,6 +88,13 @@ function SettingsContent({ live, signOut }: { live: boolean; signOut: () => Prom
             description="To review changes before you push them. Local reviews must be on in the review profile. A token can only start local reviews and read yours, and expires in 90 days."
           >
             <LocalReviewTokens />
+          </Card>
+
+          <Card
+            title="Package index"
+            description="Which repositories publish packages and which use them, read from their default branch on every push. Groundwork for warning about changes that break other repositories: nothing is reported yet."
+          >
+            <CodeIndexSettings />
           </Card>
 
           <Card title="Automatic reviews" description="Apply to every repository of the organization.">

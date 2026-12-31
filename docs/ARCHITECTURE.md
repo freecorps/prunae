@@ -274,6 +274,11 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   `ember/regressionConsult.ts` compares the active ones with the full PR diff: a deterministic match (remembered lines
   removed, or faulty ones added back, and not merely moved within the file) picks at most three per part, and the finding verifier
   settles each. Results live in `regressionChecks`, only for the dashboard.
+- **The package index is opt-in and holds no code.** `ember/codeIndex.ts` reads the default branch of the repositories a
+  member picked as one source archive (`src/crossrepo/`), and `packages/core` `modules.ts` turns it into the names each
+  package offers and each file uses. The `codeIndexes` row has state and counts; the index is
+  `code-index/<org>/<id>/<run>.json` in R2. A numbered run settles the row only while it is the latest. A trigger on
+  `repositories` deletes the index when a repository is disabled, however that happens.
 - **Local reviews are separate too.** `ember/localReviews.ts` runs a diff sent to `/local-reviews/…` through the same
   prompts, gates and verifier (`src/review/local.ts`), in one item of the review lane. `LocalHead` rebuilds the changed
   files in memory over the base commit; only base files enter the snapshot cache. The `localReviews` row is metadata, and

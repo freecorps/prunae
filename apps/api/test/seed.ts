@@ -123,3 +123,6 @@ export const similarRules = internalAction({
   handler: async (ctx, { text }): Promise<string[]> =>
     (await ctx.vectorSearch("learnedRules", "semantic", { text, limit: 100, filter: { active: true } })).map((hit) => hit._id),
 });
+
+/** The only `codeIndexes` row of the shard. */
+export const codeIndex = internalQuery({ args: {}, handler: ctx => ctx.db.query("codeIndexes").first() ?? null });

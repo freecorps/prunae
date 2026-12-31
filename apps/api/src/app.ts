@@ -28,6 +28,7 @@ import * as rollups from "../ember/rollups.ts";
 import * as rules from "../ember/rules.ts";
 import * as usage from "../ember/usage.ts";
 import * as ci from "../ember/ci.ts";
+import * as codeIndex from "../ember/codeIndex.ts";
 import * as visual from "../ember/visual.ts";
 
 export const functions = {
@@ -56,6 +57,7 @@ export const functions = {
   rules,
   usage,
   ci,
+  codeIndex,
   visual,
 };
 export { schema, app, http, triggers };
