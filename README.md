@@ -87,7 +87,7 @@ per repository, and in the `review:` section of `.prunae.yaml`. See [docs/CONFIG
 
 `prunae/review` fails while a published finding remains open, including one carried from an earlier round. Resolving a finding's review thread on GitHub closes it; subscribe the GitHub App to **Pull request review thread** events so the check updates at once (otherwise the next round picks it up). A complete clean review succeeds. Incomplete reviews without findings and canceled runs stay neutral. Making this check required also blocks merges on low-severity findings. Repository policies use a separate `prunae/checks` gate. Approval also depends on the current revision and required checks.
 
-Use `@prunae review-rest` to retry missing files on the same revision. When the remaining scope cannot be established, Prunae requests the full diff. Use `@prunae review` for a fresh review.
+Use `@prunae review-rest` to retry missing files on the same revision. When the remaining scope cannot be established, Prunae requests the full diff. Findings that needed a human look stay listed, and the review stays partial, until a full review. Use `@prunae review` for a fresh review.
 
 ## Quality Lab
 

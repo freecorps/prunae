@@ -285,10 +285,15 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
 - **Thread state.** Resolving a Prunae review thread on GitHub (`pull_request_review_thread`, or seen when the gate
   step lists the PR's threads) marks its findings `resolved` (`resolvedVia: "github_thread"`), so later rounds stop
   carrying them and the check stops counting them. When nothing is left open, the latest review's check run turns
-  `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again.
+  `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again. A summary-only
+  note below `high` from an earlier round does not count as open, as in a verdict; one of the latest round does.
+- **Deleted files.** When a round's diff, or the PR's own, deletes a file, the findings open on it become `resolved` and
+  their threads are resolved on GitHub. A renamed file is not a deleted one: its findings stay open.
 
 **Approval.** A clean review approves the PR only when the revision is unchanged, every required check passed (or was
-skipped or neutral, as on GitHub) and no other reviewer requests changes; Prunae's own earlier request does not count, since the approval replaces it. When only
+skipped or neutral, as on GitHub) and no other reviewer requests changes; Prunae's own earlier request does not count, since the approval replaces it. A later round that only has
+`medium` or lower findings posts a comment, and GitHub keeps the earlier request for changes in force after a comment:
+the PR stays blocked until Prunae approves it or someone dismisses that review. When only
 running checks are missing, the review is posted as a comment and `gates:approveWhenReady` looks again for up to an
 hour. It stops when a check fails, a newer review starts or a finding is open again. GitHub counts a draft as not ready:
 its clean review keeps `approvalWithheld`, and `ready_for_review` looks again instead of reviewing the same head twice.
@@ -318,6 +323,24 @@ quota for example, is skipped over, and the comparison from the older head cover
 When the base branch moved in between, merging it puts its commits in that comparison. Hunks and files that the PR's
 own diff does not change are cut out (`src/review/incremental.ts`). If the new base does not continue the reviewed
 one, as after a retarget, the full PR diff is reviewed (`base_changed`).
+
+A follow-up round also stores the full PR diff at its head, for what must hold for the PR as a whole:
+
+- **Merge gate.** `prunae/checks` always covers the whole PR, also when the push had no file to review, so an advisory or
+  a failed check from an earlier push stays until it is fixed. Without the full diff the gate fails and nothing is approved.
+- **Inline comments.** GitHub rejects a whole review over one comment outside the PR's own diff, such as one on a line the
+  last commits put back as it is in the base. Only lines in both diffs get inline comments. The other findings go to the
+  summary.
+
+A push with only excluded files publishes a review when earlier findings are still open. Otherwise its check is neutral
+("No eligible files"), and the next round builds on the one before it.
+
+Webhooks can arrive out of order. `prepare` cancels the older in-flight reviews only once GitHub confirms that the push
+is the PR's head. If the PR has another head, already reviewed or under review, it reads the PR again after 2 and 5
+seconds, then discards the late push. When GitHub does not answer, the push counts as current.
+
+`@prunae review-rest` and the retry after a spent quota read only the files the partial round could not. What that round
+listed under "Needs a human look" is carried over, so the resumed round stays partial.
 
 A round also reviews the full PR diff when the round it builds on was incomplete and records why
 (`incrementalFallback: "prior_incomplete"` plus a detail). A round is incomplete when its verdict was `partial`,

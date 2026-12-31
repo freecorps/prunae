@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/github/auth.ts";
 import { GitHubClient } from "../src/github/client.ts";
 import { signGitHubPayload } from "../src/github/signature.ts";
-import { CHECKS_SYSTEM_PROMPT } from "../src/checks/runner.ts";
+import { compareVersions, fixedVersionFor } from "../src/checks/osv.ts";
+import { CHECKS_SYSTEM_PROMPT, evaluateNaturalLanguageChecks, parsePrunaeConfig } from "../src/checks/runner.ts";
 import { MCP_PROTOCOL_VERSION } from "../src/mcp/server.ts";
 import { setReviewRuntime, type ReviewRuntime } from "../src/review/runtime.ts";
 import { DIAGNOSTICS_ELEMENT_ID, screenshotKey } from "../src/visual/browserRendering.ts";
@@ -820,6 +821,85 @@ describe("#28 pre-merge checks: OSV + natural-language checks + Merge Gate", () 
 
 const MATH_TS = ["export function total(a: number, b: number): number {", "  return a * b;", "}", ""].join("\n");
 const CI_YML = ["name: ci", "on: [push]", "jobs: {}", ""].join("\n");
+
+describe("#28 checks on a diff larger than one prompt", () => {
+  const section = (path: string, size: number) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${path}${"x".repeat(size)}\n`;
+  const evaluate = async (diff: string, config: string, options: { omitted?: string[]; passed?: boolean } = {}) => {
+    const { checks } = parsePrunaeConfig(config);
+    const prompts: string[] = [];
+    const { results } = await evaluateNaturalLanguageChecks({
+      title: "t", checks, diff, model: "m", maxDiffChars: 1_000, ...(options.omitted ? { omitted: options.omitted } : {}),
+      complete: async (request) => {
+        const prompt = String(request.messages[1]!.content);
+        prompts.push(prompt);
+        const asked = checks.filter((c) => prompt.includes(`name: "${c.name}"`));
+        return { text: "", toolCalls: [{ id: "1", name: "submit_check_results", arguments: JSON.stringify({ results: asked.map((c) => ({ name: c.name, passed: options.passed ?? true, reason: "seen" })) }) }], usage: {} } as any;
+      },
+    });
+    return { prompts, outcomes: results.map((r) => [r.name, r.outcome]), results };
+  };
+  const TWO = "checks:\n  - name: A\n    instructions: a\n    paths: [a/**]\n    blocking: true\n  - name: B\n    instructions: b\n    paths: [b/**]\n";
+
+  it("shows each check only the files it covers, in one call while they fit", async () => {
+    const small = await evaluate(section("a/1.ts", 10) + section("b/1.ts", 10) + section("c/1.ts", 5_000), TWO);
+    expect(small.prompts).toHaveLength(1);
+    expect(small.prompts[0]).not.toContain("c/1.ts");
+    const large = await evaluate(section("a/1.ts", 700) + section("b/1.ts", 700), TWO);
+    expect(large.outcomes).toEqual([["A", "pass"], ["B", "pass"]]);
+    expect(large.prompts.map((p) => [p.includes("a/1.ts"), p.includes("b/1.ts")]).sort()).toEqual([[false, true], [true, false]]);
+  });
+
+  it("never passes a check without reading all of its files", async () => {
+    const diff = section("b/1.ts", 10) + section("a/1.ts", 700) + section("a/2.ts", 700);
+    const cut = await evaluate(diff, TWO);
+    expect(cut.outcomes).toEqual([["A", "error"], ["B", "pass"]]);
+    expect(cut.results[0]!.reason).toBe("1 changed file(s) could not be read in full: a/2.ts");
+    // A violation in the files it did read stands.
+    expect((await evaluate(diff, TWO, { passed: false })).outcomes).toEqual([["A", "fail"], ["B", "fail"]]);
+    // One file over the limit, or a patch GitHub left out: nothing to ask the model.
+    const none = await evaluate(section("a/1.ts", 5_000), TWO.split("  - name: B")[0]!);
+    expect(none).toMatchObject({ prompts: [], outcomes: [["A", "error"]] });
+    expect((await evaluate(section("b/1.ts", 10), TWO, { omitted: ["a/1.ts"] })).outcomes).toEqual([["A", "error"], ["B", "pass"]]);
+    // Nor is it asked about a check none of whose files it sees, even next to one it can answer.
+    const blind = await evaluate(section("b/1.ts", 10), TWO, { omitted: ["a/1.ts"], passed: false });
+    expect(blind.outcomes).toEqual([["A", "error"], ["B", "fail"]]);
+    expect(blind.prompts.map((p) => p.includes('name: "A"'))).toEqual([false]);
+  });
+});
+
+describe("#28 fixed version of an advisory", () => {
+  const affected = (ecosystem: string, name: string, ...ranges: Record<string, string>[][]) =>
+    ({ affected: ranges.map((events) => ({ package: { name, ecosystem }, ranges: [{ type: "SEMVER", events }] })) });
+
+  it("comes from the range the installed version is in", () => {
+    // GHSA-f82v-jwr5-mffw, in the order OSV lists it.
+    const next = affected("npm", "next", [{ introduced: "13.0.0" }, { fixed: "13.5.9" }], [{ introduced: "14.0.0" }, { fixed: "14.2.25" }],
+      [{ introduced: "15.0.0" }, { fixed: "15.2.3" }], [{ introduced: "12.0.0" }, { fixed: "12.3.5" }]);
+    const fixed = (version: string) => fixedVersionFor(next, { ecosystem: "npm", name: "next", version });
+    expect(["12.0.0", "13.4.0", "14.0.0", "15.1.0", "15.2.3-canary.1"].map(fixed)).toEqual(["12.3.5", "13.5.9", "14.2.25", "15.2.3", "15.2.3"]);
+    // Listed as affected outside every range: the next fix, never an older version.
+    expect(fixed("11.1.4")).toBe("12.3.5");
+    expect(fixed("16.0.0")).toBeUndefined();
+  });
+
+  it("reads several ranges of one entry, ranges without a fix, and commit ranges", () => {
+    const two = affected("Go", "m", [{ introduced: "0" }, { fixed: "1.2.0" }, { introduced: "2.0.0" }, { fixed: "2.0.10" }]);
+    expect(fixedVersionFor(two, { ecosystem: "Go", name: "m", version: "2.0.9" })).toBe("2.0.10");
+    const open = affected("npm", "p", [{ introduced: "1.0.0" }, { last_affected: "1.9.0" }], [{ introduced: "3.0.0" }, { fixed: "3.1.0" }]);
+    expect(fixedVersionFor(open, { ecosystem: "npm", name: "p", version: "1.5.0" })).toBeUndefined();
+    const git = { affected: [{ package: { name: "p", ecosystem: "npm" }, ranges: [{ type: "GIT", events: [{ introduced: "0" }, { fixed: "deadbeef" }] }] }] };
+    expect(fixedVersionFor(git, { ecosystem: "npm", name: "p", version: "1.0.0" })).toBeUndefined();
+  });
+
+  it("orders pre-releases and Python versions", () => {
+    const sorted = (ecosystem: string, versions: string[]) => [...versions].reverse().sort((a, b) => compareVersions(ecosystem, a, b));
+    const semver = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.10"];
+    expect(sorted("npm", semver)).toEqual(semver);
+    const python = ["1.0.dev1", "1.0a1", "1.0b2", "1.0rc1", "1.0", "1.0.post1", "1.1", "1!0.1"];
+    expect(sorted("PyPI", python)).toEqual(python);
+    expect(compareVersions("PyPI", "1.0", "1.0.0")).toBe(0);
+  });
+});
 
 describe("#28 @prunae fix (GitHub API autofix)", () => {
   const HEAD = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1";
