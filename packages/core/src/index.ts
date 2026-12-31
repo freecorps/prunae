@@ -10,6 +10,7 @@ export * from "./chunker.ts";
 export * from "./symbols.ts";
 export * from "./grouping.ts";
 export * from "./verdict.ts";
+export * from "./redact.ts";
 export * from "./secrets.ts";
 export * from "./localDiff.ts";
 export * from "./localReview.ts";

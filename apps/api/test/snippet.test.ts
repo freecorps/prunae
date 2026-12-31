@@ -63,7 +63,7 @@ describe("findingSnippet", () => {
 
   it("keeps the code after a line that only mentions a key mark", () => {
     const code = ["const begins = /-----BEGIN [A-Z ]+-----/.test(line);", "const ends = isEnd(line);", "return begins;"];
-    expect(findingSnippet(added(code), 2)!.code).toBe("const begins = /[REDACTED]\nconst ends = isEnd(line);\nreturn begins;");
+    expect(findingSnippet(added(code), 2)!.code).toBe(code.join("\n"));
   });
 
   it("still masks other credentials", () => {

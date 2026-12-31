@@ -141,6 +141,27 @@ describe("extractDependencyChanges", () => {
     ]);
   });
 
+  it("reads go.mod pins of a hunk that starts inside a block", () => {
+    const pins = (header: string, body: string[]) =>
+      extractDependencyChanges(parseUnifiedDiff(diffOf("go.mod", header, body))).map((d) => `${d.name}@${d.version}<${d.previousVersion ?? ""}`);
+    const bump = [" \tgithub.com/a/a v1.0.0", "-\tgolang.org/x/net v0.10.0", "+\tgolang.org/x/net v0.17.0 // indirect", " \tgithub.com/a/b v1.0.0"];
+    expect(pins("@@ -10,3 +10,3 @@ require (", bump)).toEqual(["golang.org/x/net@0.17.0<0.10.0"]);
+    expect(pins("@@ -10,3 +10,3 @@", bump)).toEqual(["golang.org/x/net@0.17.0<0.10.0"]);
+    // Blocks and directives that list versions without requiring them.
+    expect(pins("@@ -10,3 +10,3 @@ exclude (", bump)).toEqual([]);
+    expect(pins("@@ -10,3 +10,3 @@ replace (", ["+\tgithub.com/a/a v1.0.0 => github.com/b/a v1.0.1"])).toEqual([]);
+    expect(pins("@@ -30,4 +30,8 @@ require (", [" \tgithub.com/a/a v1.0.0", " )", "+require github.com/a/one v1.2.3", "+exclude github.com/a/two v1.0.0", "+retract v1.0.1", "+replace github.com/a/a => github.com/b/a v1.0.1", "+go 1.24", "+\tgithub.com/a/loose v1.0.0"])).toEqual(["github.com/a/one@1.2.3<"]);
+    expect(pins("@@ -40,1 +40,2 @@ require (", ["+require github.com/a/after v1.2.3"])).toEqual(["github.com/a/after@1.2.3<"]);
+  });
+
+  it("reads PEP 508 ranges in any order, with parentheses and comments", () => {
+    const body = [" [project]", " dependencies = [", '-  "urllib3<3,>=1.26.0",', '+  "urllib3<3,>=1.26.5",', '+  "requests (>=2.32.3,<3.0.0)",', '+  "jinja2>=3.1", # templates', '+  "django!=4.0,>=3.2"  # not 4.0', '+  "httpx[http2] (==0.27.0) ; python_version >= \'3.9\'",', '+  "capped<2",', " ]"];
+    const deps = extractDependencyChanges(parseUnifiedDiff(diffOf("pyproject.toml", "@@ -1,4 +1,8 @@", body)));
+    expect(deps.map((d) => [d.name, d.version, d.previousVersion])).toEqual([
+      ["urllib3", "1.26.5", "1.26.0"], ["requests", "2.32.3", undefined], ["jinja2", "3.1", undefined], ["django", "3.2", undefined], ["httpx", "0.27.0", undefined],
+    ]);
+  });
+
   it("ignores non-manifests, vendored manifests and deleted files", () => {
     expect(manifestEcosystem("node_modules/x/package.json")).toBeNull();
     expect(manifestEcosystem("src/package.ts")).toBeNull();
@@ -156,6 +177,13 @@ describe("extractDependencyChanges", () => {
     expect(normalizeVersion("npm", "latest")).toBeNull();
     expect(normalizeVersion("npm", "git+https://github.com/a/b")).toBeNull();
     expect(normalizeVersion("PyPI", "~=2.31,<3")).toBe("2.31");
+    expect(normalizeVersion("PyPI", "<3,>=1.26.0")).toBe("1.26.0");
+    expect(normalizeVersion("PyPI", "!=4.0,>=3.2")).toBe("3.2");
+    expect(normalizeVersion("PyPI", ">=1.0,==1.4.2")).toBe("1.4.2");
+    expect(normalizeVersion("PyPI", "(>=2.32.3,<3.0.0)")).toBe("2.32.3");
+    expect(normalizeVersion("PyPI", "<=2.0")).toBe("2.0");
+    expect(normalizeVersion("PyPI", "<3,!=1.5")).toBeNull();
+    expect(normalizeVersion("crates.io", "<2, >=1.4")).toBe("1.4");
     expect(normalizeVersion("Go", "v1.4.0-rc.1")).toBe("1.4.0-rc.1");
   });
 });
@@ -288,6 +316,17 @@ describe("patches and suggestions", () => {
     expect(diff.match(/^@@ /gm)).toHaveLength(2);
     expect(diff).toContain("@@ -1,4 +1,4 @@");
     expect(diff).toContain("@@ -26,5 +26,5 @@");
+  });
+
+  it("marks a missing final newline on the side that lacks it", () => {
+    const hunk = (a: string, b: string) => buildUnifiedDiff("f.txt", a, b).split("\n").slice(3).join("\n");
+    const mark = "\\ No newline at end of file\n";
+    expect(hunk("a\nb", "a\nb\nc")).toBe(`@@ -1,2 +1,3 @@\n a\n-b\n${mark}+b\n+c\n${mark}`);
+    expect(hunk("a\nb", "x\na\nb\n")).toBe(`@@ -1,2 +1,3 @@\n+x\n a\n-b\n${mark}+b\n`);
+    expect(hunk("a\nb", "x\nb")).toBe(`@@ -1,2 +1,2 @@\n-a\n+x\n b\n${mark}`);
+    expect(hunk("a\nb", "a\nb\n")).toBe(`@@ -1,2 +1,2 @@\n a\n-b\n${mark}+b\n`);
+    expect(hunk("", "a")).toBe(`@@ -0,0 +1,1 @@\n+a\n${mark}`);
+    expect(buildUnifiedDiff("f.txt", "a\nb", "a\nb")).toBe("");
   });
 
   it("rejects ranges outside the file", () => {

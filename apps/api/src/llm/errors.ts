@@ -10,6 +10,7 @@
  * waiting a few seconds never helps, so it fails at once and the caller may move to a fallback endpoint.
  */
 
+import { redactBearer } from "@freecorps/prunae-core";
 import type { TokenUsage } from "./types.ts";
 
 export type LlmErrorCategory =
@@ -104,10 +105,9 @@ const MAX_MESSAGE_CHARS = 500;
 
 /** Strips anything that looks like a credential before a provider body ends up in an error message or trace. */
 export function redactSecrets(text: string): string {
-  return text
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+  return redactBearer(text, "[redacted]")
     .replace(/\b(sk|rk|pk)-[A-Za-z0-9_-]{8,}/g, "$1-[redacted]")
-    .replace(/("(?:api[_-]?key|authorization|x-api-key|token)"\s*:\s*")[^"]*(")/gi, "$1[redacted]$2");
+    .replace(/("(?:api[_-]?key|authorization|x-api-key|token)"[ \t]*:[ \t]*")[^"\r\n]*(")/gi, "$1[redacted]$2");
 }
 
 interface ErrorDetail {

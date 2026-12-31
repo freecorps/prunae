@@ -208,8 +208,8 @@ completion through `src/llm/structured.ts`. Providers that ignore `tool_choice`,
 the output cap on reasoning can't turn a failed answer into "nothing to report":
 - **Accepted answers**, most trusted first: a proper tool call; DSML or DeepSeek-native tool markup in the text;
   a JSON object in the text (fenced or bare, with prose around it); and markup inside the reasoning when the answer
-  is empty. Almost-JSON arguments are fixed deterministically (`src/llm/jsonRepair.ts`). That covers unescaped
-  quotes or raw newlines in strings and prose after the object. A tail cut off by the cap loses its incomplete
+  is empty. Markup quoted in a code block or code span is text, never a call. Almost-JSON arguments are fixed deterministically (`src/llm/jsonRepair.ts`). That covers unescaped
+  quotes or raw newlines in strings, trailing commas, an outer code fence and prose after the object. A tail cut off by the cap loses its incomplete
   last record, and the part then counts as degraded.
 - **One repair call.** Answer text that holds no usable call gets one cheap non-thinking call. It converts that
   text into the tool call, using the degraded model and a named `tool_choice`. It may answer `inconclusive`.
@@ -254,7 +254,8 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
 - **Quote** (`gates.quote`). `submit_review` requires a verbatim `quote` of the head-side code. Matching tolerates
   indentation, whitespace runs, CRLF, copied diff markers and line-number gutters, a line cut short with `…`, and a
   `…` line standing for skipped lines. Found: `line`/`endLine` move to the occurrence nearest the model's line
-  (`reanchored`). Found nowhere: `quote_not_found`. No quote (older drafts): kept, `unanchored`. The verifier is told the
+  (`reanchored`). Found nowhere: `quote_not_found`. No quote (older drafts), or one too short to identify code (part of a
+  line under eight characters): kept, `unanchored`. The verifier is told the
   location is unverified, and an unanchored draft is posted only when it is confirmed with a deciding line on an
   added line of the diff; otherwise it is held back like an undetermined draft (`why: unanchored`).
 - **Change.** A quoted range with no added line or deletion point within three lines is `unchanged_code`, except for

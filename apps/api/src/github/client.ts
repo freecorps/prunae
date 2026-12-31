@@ -12,6 +12,7 @@
  * - Error messages are redacted and never contain tokens.
  */
 
+import { looksLikeCredential, redactBearer, redactPem } from "@freecorps/prunae-core";
 import {
   GITHUB_API_BASE_URL,
   GITHUB_API_VERSION,
@@ -141,11 +142,10 @@ export function isTransientGitHubError(error: unknown): boolean {
 
 /** Removes anything resembling a credential from text that may end up in an error message or log. */
 export function redactSecrets(text: string): string {
-  return text
+  return redactBearer(redactPem(text).text, "[REDACTED]")
     .replace(/\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]+/g, "[REDACTED]")
     .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/g, "[REDACTED]")
-    .replace(/\b(Bearer|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]")
-    .replace(/-----BEGIN[\s\S]*?(?:-----END[^-]*-----|$)/g, "[REDACTED]");
+    .replace(/\b(token[ \t]+)([A-Za-z0-9._~+/=-]{8,})/gi, (match, name: string, value: string) => (looksLikeCredential(value) ? `${name}[REDACTED]` : match));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

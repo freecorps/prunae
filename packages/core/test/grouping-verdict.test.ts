@@ -74,6 +74,36 @@ describe("dedupeFindings", () => {
   });
 });
 
+describe("findings that only look alike", () => {
+  const titles = ["空の配列で例外が発生する", "トークンが検証されない", "Гонка при записи в кэш", "Утечка соединения", "`load()`", "`save()`", "404"];
+
+  it("keeps titles of any script, and titles that are only code, apart", () => {
+    const all = titles.map((title) => finding({ title }));
+    expect(dedupeFindings(all).findings).toHaveLength(titles.length);
+    expect(groupFindings(all)).toHaveLength(titles.length);
+    expect(groupFindings([finding({ title: titles[2]! }), finding({ title: `${titles[2]} line 9`, path: "src/b.ts" })])).toHaveLength(1);
+    expect(normalizeTitle("Condição não é tratada na linha 12")).toBe("condição não é tratada na linha");
+  });
+
+  it("never merges two secrets of one round, and still merges one secret found twice", () => {
+    const secret = (line: number, key = `secret:src/a.ts:${line}`) => finding({ title: "Hard-coded GitHub token committed in the diff", category: "security", line, groupKey: key });
+    expect(dedupeFindings([secret(10), secret(11), secret(12)]).findings).toHaveLength(3);
+    expect(dedupeFindings([secret(10), secret(11)], { compareText: true }).findings).toHaveLength(2);
+    expect(dedupeFindings([secret(10), secret(10)]).findings).toHaveLength(1);
+    // A model's own finding about the leaked token is not another secret.
+    expect(dedupeFindings([secret(10), finding({ title: "Hard-coded GitHub token committed", category: "security", line: 11 })]).findings).toHaveLength(1);
+    // Across rounds the key moves with the line.
+    expect(isDuplicateFinding(secret(10), secret(11))).toBe(true);
+  });
+
+  it("keeps top-level folders named a and b apart", () => {
+    const [inA, inB] = [finding({ path: "a/x.ts" }), finding({ path: "b/x.ts" })];
+    expect(dedupeFindings([inA, inB]).findings).toHaveLength(2);
+    expect(alsoAtLocations(groupFindings([inA, inB])[0]!)).toHaveLength(1);
+    expect(dedupeFindings([finding({ path: "./src/a.ts" }), finding({ path: "src/a.ts" })]).findings).toHaveLength(1);
+  });
+});
+
 describe("dedupeFindings with compareText", () => {
   // As posted on pilot PR #109: two defects on one line, each reported twice in other words.
   const proven = (overrides: Parameters<typeof finding>[0]) => finding({ critiqueGrade: "proven", ...overrides });
