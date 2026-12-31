@@ -593,6 +593,8 @@ export interface CostsDataValue {
   rolesStatus: DataStatus;
   createEndpoint: (input: EndpointInput) => Promise<CreateEndpointOutcome>;
   updateEndpoint: (endpointId: string, input: EndpointInput) => Promise<MutationOutcome>;
+  /** Moves the endpoint to another plan of its provider. The concurrency cap and the chat headroom follow the plan. */
+  setEndpointPlan: (endpointId: string, planId: PlanId, name?: string) => Promise<MutationOutcome>;
   setEndpointEnabled: (endpointId: string, enabled: boolean) => Promise<MutationOutcome>;
   removeEndpoint: (endpointId: string) => Promise<MutationOutcome>;
   /** Clears a spent-quota mark (the plan was topped up or reset early). */
