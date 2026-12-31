@@ -912,6 +912,25 @@ describe("installation auth", () => {
 });
 
 describe("GitHub authorization", () => {
+  it("dismisses only its own requests for changes, and only at the reviewed head", async () => {
+    const pr = { state: "OPEN", headRefOid: "head" };
+    // Two pages: an older request past the first page must not stay in force.
+    const pages: Record<string, unknown> = {
+      first: { pageInfo: { hasNextPage: true, endCursor: "next" }, nodes: [{ databaseId: 5, viewerDidAuthor: true }, { databaseId: 6, viewerDidAuthor: false }] },
+      next: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ databaseId: 7, viewerDidAuthor: true }] },
+    };
+    const { client, calls } = harness((call) => json(call.method === "PUT" ? {}
+      : { data: { repository: { pullRequest: { ...pr, reviews: pages[(call.body as any).variables.after ?? "first"] } } } }));
+    const sent = () => calls.filter((c) => c.method === "PUT").map((c) => ({ path: new URL(c.url).pathname, body: c.body }));
+    expect(await client.withdrawChangeRequests("org", "app", 1, "older", "why")).toBe(0);
+    pr.state = "MERGED";
+    expect(await client.withdrawChangeRequests("org", "app", 1, "head", "why")).toBe(0);
+    expect(sent()).toEqual([]);
+    pr.state = "OPEN";
+    expect(await client.withdrawChangeRequests("org", "app", 1, "head", "why")).toBe(2);
+    expect(sent()).toEqual([5, 7].map((id) => ({ path: `/repos/org/app/pulls/1/reviews/${id}/dismissals`, body: { message: "why", event: "DISMISS" } })));
+  });
+
   it("requires write access for branch jobs", async () => {
     for (const permission of ["read", "triage", "write", "admin", "unknown"]) {
       const { client } = harness(() => json({ permission }));

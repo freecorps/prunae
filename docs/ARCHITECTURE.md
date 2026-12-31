@@ -296,9 +296,10 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   their threads are resolved on GitHub. A renamed file is not a deleted one: its findings stay open.
 
 **Approval.** A clean review approves the PR only when the revision is unchanged, every required check passed (or was
-skipped or neutral, as on GitHub) and no other reviewer requests changes; Prunae's own earlier request does not count, since the approval replaces it. A later round that only has
-`medium` or lower findings posts a comment, and GitHub keeps the earlier request for changes in force after a comment:
-the PR stays blocked until Prunae approves it or someone dismisses that review. When only
+skipped or neutral, as on GitHub) and no other reviewer requests changes; Prunae's own earlier request does not count, since the approval replaces it. GitHub keeps
+that request in force after a comment. When a later complete round leaves only `low` or `info` findings open, Prunae
+posts its comment and dismisses its own requests for changes, which approves nothing. With a `medium` finding or an
+incomplete round the PR stays blocked until Prunae approves it or someone dismisses that review. When only
 running checks are missing, the review is posted as a comment and `gates:approveWhenReady` looks again for up to an
 hour. It stops when a check fails, a newer review starts or a finding is open again. GitHub counts a draft as not ready:
 its clean review keeps `approvalWithheld`, and `ready_for_review` looks again instead of reviewing the same head twice.

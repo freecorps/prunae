@@ -1408,6 +1408,37 @@ export class GitHubClient {
   }
 
   /**
+   * Dismisses this app's own requests for changes on an open PR still at `head`; other reviewers' are never touched.
+   * All of them, not just the latest, so an older one cannot stay in force. Returns how many it dismissed.
+   */
+  async withdrawChangeRequests(owner: string, repo: string, pullNumber: number, head: string, message: string): Promise<number> {
+    const own: number[] = [];
+    for (let after: string | null = null; ;) {
+      const data = await this.graphql(`query ChangeRequests($owner:String!, $repo:String!, $number:Int!, $after:String) {
+        repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
+          headRefOid state reviews(first:100, after:$after, states:[CHANGES_REQUESTED]) {
+            pageInfo { hasNextPage endCursor } nodes { databaseId viewerDidAuthor }
+          }
+        } }
+      }`, { owner, repo, number: pullNumber, after });
+      const pr = asObject(asObject(data.repository, "repository").pullRequest, "pullRequest");
+      if (pr.state !== "OPEN" || pr.headRefOid !== head) return 0;
+      const reviews = asObject(pr.reviews, "reviews");
+      for (const node of asArray(reviews.nodes, "reviews")) {
+        const review = asObject(node, "review");
+        if (review.viewerDidAuthor === true) own.push(num(review, "databaseId"));
+      }
+      const page = asObject(reviews.pageInfo, "page");
+      if (page.hasNextPage !== true) break;
+      after = str(page, "endCursor");
+    }
+    for (const id of own) {
+      await this.#send("PUT", `${repoPath(owner, repo)}/pulls/${seg(pullNumber)}/reviews/${seg(id)}/dismissals`, { message, event: "DISMISS" });
+    }
+    return own.length;
+  }
+
+  /**
    * The inline comments of one submitted review, oldest first (GitHub's order: the order they were submitted in).
    * `POST .../reviews` does not return comment ids, so the publisher reads them back from here.
    */

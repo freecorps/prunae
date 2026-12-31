@@ -1043,6 +1043,25 @@ describe("critique and publication building blocks", () => {
     expect(plan.updates.find((u) => u.findingId === "b")).toMatchObject({ status: "dismissed" });
   });
 
+  it("withdraws the request for changes only when a complete review leaves nothing above low", () => {
+    const finding = (severity: "high" | "medium" | "low" | "info", id: string = severity) =>
+      ({ id, path: "src/billing/invoice.ts", line: 5, severity, category: "correctness", confidence: 0.9, title: `Defect ${id}`, body: `Body ${id}` });
+    const plan = (input: Partial<Parameters<typeof planPublication>[0]>) => planPublication({
+      findings: [], files: parseUnifiedDiff(INVOICE_DIFF), filesChanged: 1, filesReviewed: 1, filesSkipped: 0, filesExcluded: 0, skippedFiles: [], ...input,
+    }).withdrawRequest;
+    expect(plan({ findings: [finding("low")] })).toBe(true);
+    expect(plan({ findings: [finding("info")] })).toBe(true);
+    expect(plan({ findings: [finding("medium")] })).toBe(false);
+    expect(plan({ findings: [finding("high")] })).toBe(false);
+    // Open findings of earlier rounds count as well.
+    expect(plan({ priorOpen: [{ ...finding("low"), threaded: true }] })).toBe(true);
+    expect(plan({ findings: [finding("low")], priorOpen: [{ ...finding("medium"), line: 1, threaded: true }] })).toBe(false);
+    // An incomplete review withdraws nothing; a clean one approves instead.
+    expect(plan({ findings: [finding("low")], incomplete: true })).toBe(false);
+    expect(plan({ findings: [finding("low")], filesSkipped: 1 })).toBe(false);
+    expect(plan({})).toBe(false);
+  });
+
   it("plans a clean review as an approval and pairs comment ids per path", () => {
     const plan = planPublication({
       findings: [],

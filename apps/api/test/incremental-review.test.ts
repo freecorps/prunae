@@ -1227,6 +1227,20 @@ describe("state across rounds", () => {
     expect(third.review).toMatchObject({ diffMode: "incremental", priorReviewId: second.review._id });
   });
 
+  it.each([["low", 1], ["medium", 0]] as const)("with only a %s finding left, withdraws the request for changes %i time(s)", async (severity, times) => {
+    const shard = `org:withdraw-${severity}`;
+    const { github } = await setup(shard, { head: H1, prDiffs: { [H1]: INVOICE_DIFF }, compares: {} }, () => submit([{ ...ROUNDING, severity }]));
+    const runtime = getReviewRuntime();
+    const withdrawn: unknown[][] = [];
+    setReviewRuntime({ ...runtime, github: async (request) => Object.assign(await runtime.github!(request), {
+      // GitHub may refuse it (a protected branch can restrict who dismisses): the review still completes.
+      withdrawChangeRequests: async (...args: unknown[]) => { withdrawn.push(args); throw new Error("refused"); } }) });
+    const { review } = await round(shard, H1, "opened");
+    expect(review).toMatchObject({ status: "completed", verdict: "comment" });
+    expect(github.reviewsFor(H1).map((r) => r.event)).toEqual(["COMMENT"]);
+    expect(withdrawn.map((args) => args.slice(0, 4))).toEqual(Array.from({ length: times }, () => ["acme", "app", PR, H1]));
+  });
+
   it("builds on the round before one that had no eligible file", async () => {
     const shard = "org:empty-round";
     const repo: FakeRepo = { head: H1, prDiffs: { [H1]: INVOICE_DIFF, [H2]: INVOICE_DIFF + DELTA_LOCK, [H3]: FULL_INVOICE_H2 + DELTA_LOCK },
