@@ -1408,6 +1408,29 @@ export class GitHubClient {
   }
 
   /**
+   * Dismisses this app's own requests for changes on an open PR still at `head`; other reviewers' are never touched.
+   * All of them, not just the latest, so an older one cannot stay in force. Returns how many it dismissed.
+   */
+  async withdrawChangeRequests(owner: string, repo: string, pullNumber: number, head: string, message: string): Promise<number> {
+    const data = await this.graphql(`query ChangeRequests($owner:String!, $repo:String!, $number:Int!) {
+      repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
+        headRefOid state reviews(last:100, states:[CHANGES_REQUESTED]) { nodes { databaseId viewerDidAuthor } }
+      } }
+    }`, { owner, repo, number: pullNumber });
+    const pr = asObject(asObject(data.repository, "repository").pullRequest, "pullRequest");
+    if (pr.state !== "OPEN" || pr.headRefOid !== head) return 0;
+    let dismissed = 0;
+    for (const node of asArray(asObject(pr.reviews, "reviews").nodes, "reviews")) {
+      const review = asObject(node, "review");
+      if (review.viewerDidAuthor !== true) continue;
+      const path = `${repoPath(owner, repo)}/pulls/${seg(pullNumber)}/reviews/${seg(num(review, "databaseId"))}/dismissals`;
+      await this.#send("PUT", path, { message, event: "DISMISS" });
+      dismissed += 1;
+    }
+    return dismissed;
+  }
+
+  /**
    * The inline comments of one submitted review, oldest first (GitHub's order: the order they were submitted in).
    * `POST .../reviews` does not return comment ids, so the publisher reads them back from here.
    */

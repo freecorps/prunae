@@ -141,6 +141,8 @@ export interface FindingUpdate {
 export interface Publication {
   verdict: VerdictResult;
   event: ReviewEvent;
+  /** A complete review that leaves only `low` / `info` findings open: Prunae's earlier request for changes no longer stands. */
+  withdrawRequest: boolean;
   /** Review body with inline comments. */
   body: string;
   comments: PlannedComment[];
@@ -306,6 +308,8 @@ export function planPublication(input: PublicationInput): Publication {
     filesSkipped: input.filesSkipped,
     ...(carried.length > 0 ? { carriedForward: carried.map((g) => g.primary) } : {}),
   });
+  const withdrawRequest = verdict.verdict === "comment" &&
+    [...posted, ...carried.flatMap((g) => groupMembers(g))].every((f) => f.severity === "low" || f.severity === "info");
   const summaryBase = {
     verdict,
     filesChanged: input.filesChanged,
@@ -400,6 +404,7 @@ export function planPublication(input: PublicationInput): Publication {
     duplicates,
     repeats,
     deletedPriorIds,
+    withdrawRequest,
     counts: {
       inline: inline.length,
       overflow: overflow.length,

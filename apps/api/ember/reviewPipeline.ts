@@ -2209,6 +2209,17 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   }
   const reviewPosted = githubReviewId !== undefined;
 
+  // GitHub keeps an earlier request for changes in force after a comment, so with only low findings left Prunae
+  // withdraws its own. From `medium` up it stands.
+  if (reviewPosted && publication.withdrawRequest && github?.withdrawChangeRequests) {
+    try {
+      await github.withdrawChangeRequests(repo.owner, repo.name, review.prNumber, review.headSha,
+        `Only low-severity findings are still open at ${review.headSha.slice(0, 7)}, so Prunae no longer requests changes.`);
+    } catch (error) {
+      warnings.push(`earlier request for changes not withdrawn: ${describe(error)}`);
+    }
+  }
+
   // Comment ids, so replies in a thread route back to the finding (`findPostedFinding`).
   const commentIds = new Map<string, number>();
   if (reviewPosted && postedWithComments && github?.listPullRequestReviewComments) {

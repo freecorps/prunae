@@ -39,6 +39,7 @@ export type ReviewGitHub = SnapshotSource &
       | "createCheckRun"
       | "updateCheckRun"
       | "submitPullRequestReview"
+      | "withdrawChangeRequests"
       | "listPullRequestReviewComments"
       // Peer recall (Epic 7): every reviewer's inline comments on a merged PR.
       | "listPullRequestComments"
