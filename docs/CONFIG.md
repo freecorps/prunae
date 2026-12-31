@@ -92,7 +92,7 @@ Costs & Models (or on the repository) only.
 | `verify.min_confidence` | number 0–1 | `0.5` | Reviewer confidence a likely draft needs to be posted under `confirmed_and_likely`. No effect under `confirmed_only`. |
 | `gates.quote` | `required` \| `prefer` \| `off` | `required` | Quote gate. Each finding quotes the head-side code it is about and is re-anchored to where that quote occurs. `required`: a quote found nowhere in the file drops the finding (`quote_not_found`), and a quoted range outside the change (± 3 lines) drops it too (`unchanged_code`, except security findings). `prefer`: a quote that is not found keeps the finding, marked unanchored. `off`: no quote or change checks. Findings without a quote, or with one too short to identify code, are always kept, marked unanchored. |
 | `gates.hedging` | boolean | `true` | Drops findings that only ask to verify, confirm, consider, document or test something, speculate ("might", "could potentially") or ask a question, when no clause states a concrete failure (`hedging`). Security findings are exempt. English and Portuguese. |
-| `gates.rejected_memory` | `same_pr` \| `repo` \| `off` | `repo` | Drops drafts that repeat a finding a maintainer rejected (dismissed, `-1`, `@prunae ignore`, a disputing reply): `same_pr` within the PR; `repo` also near-identical ones (same file, enclosing symbol and category, title tokens ≥ 0.8 Jaccard) from other PRs, never for `security` or `data-loss` (`previously_rejected`). |
+| `gates.rejected_memory` | `same_pr` \| `repo` \| `off` | `repo` | Drops drafts that repeat a finding a maintainer rejected (dismissed, `-1`, or `@prunae ignore` or a disputing reply from someone with write access): `same_pr` within the PR; `repo` also near-identical ones (same file, enclosing symbol and category, title tokens ≥ 0.8 Jaccard) from other PRs, never for `security` or `data-loss` (`previously_rejected`). |
 | `passes.system` | boolean | `true` | Whole-PR cross-file pass (runs when the PR has two or more parts). |
 | `passes.security` | boolean | `true` | Dedicated security pass (runs when the PR has two or more parts). |
 | `generation.concern_passes` | `auto` or a list of `logic`, `state`, `contracts`, `edges`, `ui`, `claims` | `auto` | Narrow generation passes each review part runs in parallel, one checklist each (see ARCHITECTURE.md, Generation passes). `auto` always runs `logic` and adds the others by file types and changed lines, up to 1 (`quiet`), 2 (`balanced`) or 4 (`thorough`) per part, and at most 3, 6 or 12 for the whole pull request (a part of an n-part review runs `budget / n`, at least `logic`). A list runs exactly those passes. |
@@ -231,7 +231,7 @@ A successful rerun supersedes the failure for that workflow. No CI events change
 
 Review details show a single private CI section for the current head. Each failing workflow links to
 its first failed job among the first 100 jobs of that attempt, or to the run if job details are missing.
-The analyzer reads up to 512 KiB of the log and scans the last 64 KiB of that sample. It discards the log
+The analyzer streams the log and scans its last 512 KiB, where failures are reported. It discards the log
 after redaction and extraction. Only structured evidence is saved on the org shard. No LLM calls, raw
 log storage, or public GitHub comments are involved.
 

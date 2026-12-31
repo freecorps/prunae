@@ -5,7 +5,9 @@
  * GitHub comment ─► http.ts onComment ─► chat:handleComment (org shard mutation)
  *                     ├── @prunae ignore         → PR ignored (auto-reviews skip it) or, in a finding thread, the
  *                     │                            finding dismissed; a notice is posted (chat:deliver)
- *                     ├── "false positive" reply → finding feedback `dismiss` (+ pending learned-rule proposal)
+ *                     │                            (`ignore` and `resume` need write access)
+ *                     ├── "false positive" reply → verification; proven right for someone with write access, the finding is
+ *                     │                            dismissed (+ pending learned-rule proposal)
  *                     ├── "fixed" reply          → verification message ┐
  *                     └── anything else          → chat message        ├─► chat:runAgent on llmPool, chat lane
  * dashboard ─────────► chat:sendMessage ────────────────────────────────┘    (priority 10, one slot per answer)
@@ -39,7 +41,8 @@ import { applyFindingFeedback, rememberRejection } from "./findings";
 import { installationIdOf } from "./githubAccess";
 import { activeEndpoint, exhaustedUntil } from "../src/llm/failover.ts";
 import { enqueueLaneAction, estimateCallCost, governedStream, LLM_PRIORITY, resolveApiKey } from "./llm";
-import { ensureInstalledRepository } from "./repos";
+import { writeAccess } from "./githubAccess";
+import { ensureInstalledRepository, followRename } from "./repos";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
@@ -126,6 +129,7 @@ export const vChatCommentRequest = {
     path: v.union(v.string(), v.null()),
   }),
   finding: v.union(v.object({ findingId: v.id("findings"), reviewId: v.id("reviews") }), v.null()),
+  access: v.optional(v.union(v.literal("granted"), v.literal("denied"), v.literal("unknown"))),
 };
 
 const vCitation = v.object({
@@ -141,7 +145,7 @@ const vVerdict = v.union(v.literal("fixed"), v.literal("still_open"), v.literal(
 export type ChatMode = Doc<"chatMessages">["kind"];
 
 export interface ChatHandleResult {
-  status: "queued" | "pr_ignored" | "finding_dismissed" | "duplicate" | "repo_disabled";
+  status: "queued" | "pr_ignored" | "finding_dismissed" | "permission_denied" | "duplicate" | "repo_disabled";
   threadId?: Id<"chatThreads">;
   messageId?: Id<"chatMessages">;
   mode?: ChatMode;
@@ -255,6 +259,7 @@ export const handleComment = internalMutation({
       .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", req.repository.githubRepoId))
       .first();
     if (existing && !existing.enabled) return { status: "repo_disabled" };
+    if (existing) followRename(ctx, existing, req.repository.fullName);
     const repoId = existing?._id ?? ensureInstalledRepository(ctx, req.repository).repoId;
     const repo = ctx.db.get(repoId);
     if (!repo) return { status: "repo_disabled" };
@@ -305,6 +310,15 @@ export const handleComment = internalMutation({
       completedAt: ctx.now,
     });
 
+    if ((req.command.kind === "ignore" || req.command.kind === "resume") && req.access !== "granted") {
+      const text = req.access === "denied"
+        ? `Only people with write access to this repository can use \`@prunae ${req.command.kind}\`. Nothing changed.`
+        : `I couldn't check your write access to this repository, so \`@prunae ${req.command.kind}\` changed nothing. Please try again.`;
+      const messageId = insertAssistant(ctx, thread._id, "notice", { text, status: "done", triggerMessageId, triggerCommentId: req.comment.id });
+      ctx.scheduler.runAfter(0, internal.chat.deliver, { messageId });
+      return { status: "permission_denied", threadId: thread._id, messageId, mode: "notice" };
+    }
+
     if (req.command.kind === "help" || req.command.kind === "resume") {
       if (req.command.kind === "resume") {
         const settings = ctx.db.query("pullRequestSettings")
@@ -312,7 +326,7 @@ export const handleComment = internalMutation({
         if (settings?.ignored) ctx.db.patch(settings._id, { ignored: false, updatedAt: ctx.now });
       }
       const text = req.command.kind === "resume" ? "PR unmuted. Future pushes follow repository settings."
-        : "`@prunae review` reviews the full PR. `review-rest` retries missed files. `ignore` mutes automatic reviews or dismisses a finding in its thread. `resume` unmutes the PR. `fix` suggests a patch. `fix branch` requires write access.";
+        : "`@prunae review` reviews the full PR. `review-rest` retries missed files. `ignore` mutes automatic reviews or dismisses a finding in its thread. `resume` unmutes the PR. `fix` suggests a patch. `ignore`, `resume` and `fix branch` require write access.";
       const messageId = insertAssistant(ctx, thread._id, "notice", { text, status: "done", triggerMessageId, triggerCommentId: req.comment.id });
       ctx.scheduler.runAfter(0, internal.chat.deliver, { messageId });
       return { status: "queued", threadId: thread._id, messageId, mode: "notice" };
@@ -1128,21 +1142,26 @@ async function runVerification(ctx: ActionCtx, context: RunContext, github: Revi
       }`,
     );
   }
-  const recorded = await ctx.runMutation(internal.chat.recordVerification, {
+  // Anyone may argue with a finding, but only someone with write access can have it dismissed or remembered as rejected.
+  const access = dispute ? await writeAccess(github, context.repo, context.trigger?.author ?? "") : "granted";
+  const recorded = access !== "granted" ? null : await ctx.runMutation(internal.chat.recordVerification, {
     findingId: finding._id, verdict: verdict.verdict,
     ...(dispute ? { dispute: { actor: context.trigger?.author ?? "developer", reason: redactText(verdict.explanation).slice(0, 2000) } } : {}),
   });
-  const response = dispute
+  const response = !recorded
+    ? `${verdict.explanation}\n\nKeeping this thread open: ${access === "denied" ? "only someone with write access can dismiss a finding" : "I couldn't check your write access"}. ` +
+      "Someone with write access can reply `@prunae ignore` here."
+    : dispute
     ? (verdict.verdict === "fixed" ? "I retract this finding. " : "Keeping this thread open. ") + verdict.explanation
     : renderVerdictReply(verdict, headSha || "unknown");
   return {
     text: redactText(response).slice(0, ANSWER_MAX_CHARS),
     status: "done",
     citations,
-    verdict: verdict.verdict,
+    ...(recorded ? { verdict: verdict.verdict } : {}),
     ...(reasoning.trim() ? { reasoning: redactText(reasoning.trim()).slice(0, 8_000) } : {}),
     reasoningMs: Date.now() - started,
-    resolveThread: recorded.resolved,
+    resolveThread: recorded?.resolved ?? false,
   };
 }
 

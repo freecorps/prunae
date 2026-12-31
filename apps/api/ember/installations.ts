@@ -51,6 +51,10 @@ function putInstallation(
   return ctx.db.insert("installations", doc);
 }
 
+/**
+ * Routes `fullName` and drops the routes the same repository left behind under earlier names. A name another repository
+ * has taken since carries that repository's id, so it is never touched. Returns the org shard keys of dropped routes.
+ */
 function putRepoRoute(
   ctx: MutationCtx,
   args: { fullName: string; githubRepoId: number; githubInstallationId: number; orgShardKey: string },
@@ -69,11 +73,16 @@ function putRepoRoute(
     updatedAt: ctx.now,
   };
 
-  if (existing) {
-    ctx.db.patch(existing._id, doc);
-    return existing._id;
-  }
-  return ctx.db.insert("repoDirectory", doc);
+  const routeId = existing?._id ?? ctx.db.insert("repoDirectory", doc);
+  if (existing) ctx.db.patch(existing._id, doc);
+
+  const stale = ctx.db
+    .query("repoDirectory")
+    .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", args.githubRepoId))
+    .collect()
+    .filter((row) => row._id !== routeId);
+  for (const row of stale) ctx.db.delete(row._id);
+  return { replaced: stale.map((row) => row.orgShardKey) };
 }
 
 export const resolveByInstallationId = internalQuery({
@@ -502,14 +511,19 @@ export const syncInstallationRepos = internalMutation({
  * Resolves where a repository's events go: its `repoDirectory` route, else its installation (e.g. a repository created
  * after an "all repositories" install, which GitHub announces with no `installation_repositories` event). `suspended`
  * comes from the installation. `null`: neither is known, so the event belongs to no tenant.
+ *
+ * With `githubRepoId` and an installation, a route that belongs to another repository (its name was reused) is ignored.
+ * `source: "installation"` therefore means the caller should store the route (`upsertRepoRoute`).
  */
 export const resolveRepository = internalQuery({
-  args: { fullName: v.string(), githubInstallationId: v.optional(v.number()) },
-  handler: (ctx, { fullName, githubInstallationId }) => {
-    const route = ctx.db
+  args: { fullName: v.string(), githubInstallationId: v.optional(v.number()), githubRepoId: v.optional(v.number()) },
+  handler: (ctx, { fullName, githubInstallationId, githubRepoId }) => {
+    const stored = ctx.db
       .query("repoDirectory")
       .withIndex("by_full_name", (q) => q.eq("fullName", fullName.toLowerCase()))
       .first();
+    const reused = githubRepoId !== undefined && githubInstallationId !== undefined && stored?.githubRepoId !== githubRepoId;
+    const route = reused ? null : stored;
     const installationId = route?.githubInstallationId ?? githubInstallationId;
     const installation =
       installationId === undefined

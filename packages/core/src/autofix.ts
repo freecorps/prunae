@@ -221,17 +221,24 @@ function splitLines(text: string): { lines: string[]; trailingNewline: boolean }
 
 /**
  * Replaces lines `startLine..endLine` (1-based, inclusive) of `original` with `replacement`. An empty replacement
- * deletes the range. Throws `RangeError` for a range outside the file.
+ * deletes the range. Every untouched line keeps its own ending, and an inserted line takes the ending of the line it
+ * replaces (the last replaced one when it has none of its own). Throws `RangeError` for a range outside the file.
  */
 export function applyLineReplacement(original: string, startLine: number, endLine: number, replacement: string): string {
-  const { lines, trailingNewline } = splitLines(original.replace(/\r\n/g, "\n"));
+  const lines = original === "" ? [] : original.split(/(?<=\n)/);
   if (!Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine < 1 || endLine < startLine || endLine > lines.length) {
     throw new RangeError(`lines ${startLine}-${endLine} are outside the file (${lines.length} lines)`);
   }
   const normalized = replacement.replace(/\r\n/g, "\n").replace(/\n$/, "");
   const inserted = replacement === "" ? [] : normalized.split("\n");
-  const next = [...lines.slice(0, startLine - 1), ...inserted, ...lines.slice(endLine)];
-  return next.join("\n") + (trailingNewline && next.length > 0 ? "\n" : "");
+  const ending = (line: string | undefined) => /\r?\n$/.exec(line ?? "")?.[0];
+  const endings = lines.slice(startLine - 1, endLine).map((line) => ending(line) ?? ending(lines[startLine - 2]) ?? "\n");
+  const next = [
+    ...lines.slice(0, startLine - 1),
+    ...inserted.map((line, i) => line + (endings[i] ?? endings.at(-1))),
+    ...lines.slice(endLine),
+  ].join("");
+  return original.endsWith("\n") ? next : next.replace(/\r?\n$/, "");
 }
 
 /** Ends a last line that has no newline: part of its text, so it differs from the same line with one, as in git. */

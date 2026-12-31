@@ -7,7 +7,7 @@ import { httpAction, type ActionCtx } from "./_generated/server";
 import type { AutofixRequestResult } from "./autofix";
 import type { ChatHandleResult } from "./chat";
 import type { ThreadSyncResult } from "./findings";
-import { githubForRepo } from "./githubAccess";
+import { githubForRepo, writeAccess, type WriteAccess } from "./githubAccess";
 import { localDiffKey, localResultKey, sha256Hex } from "./localReviews";
 import type { WebhookEnqueueSkipReason } from "./reviews";
 import type { RecordPreviewResult } from "./visual";
@@ -116,6 +116,8 @@ type PullRequestInfo = {
   baseSha: string;
   headSha: string;
   draft: boolean;
+  /** Closed or merged. */
+  closed: boolean;
 };
 
 function pullRequestInfo(value: unknown): PullRequestInfo | null {
@@ -131,6 +133,7 @@ function pullRequestInfo(value: unknown): PullRequestInfo | null {
     baseSha,
     headSha,
     draft: pr?.draft === true,
+    closed: str(pr, "state") === "closed",
   };
 }
 
@@ -147,6 +150,7 @@ export type ReviewSkipReason =
 
 export type WebhookDispatch =
   | { kind: "intent" }
+  | { kind: "repository"; action: string; orgShardKey: string }
   | { kind: "ci"; status: string }
   | { kind: "corrections"; recorded: number }
   | { kind: "ignored"; reason: string }
@@ -199,6 +203,8 @@ export interface ChatCommentRequest {
   comment: { id: number; author: string; body: string; inReplyToId: number | null; path: string | null };
   /** Set when the comment replies to a posted Prunae finding. */
   finding: { findingId: Id<"findings">; reviewId: Id<"reviews"> } | null;
+  /** The commenter's write access, read for `ignore` and `resume` only. */
+  access?: WriteAccess;
 }
 
 /**
@@ -296,11 +302,29 @@ async function onInstallationRepositories(ctx: ActionCtx, action: string, payloa
 
 type Route = { orgShardKey: string; githubInstallationId: number; suspended: boolean };
 
+/**
+ * Where a repository's events go. A repository without a route under its current name (created after an "all
+ * repositories" install, renamed or transferred) gets one here, because everything that runs after the webhook finds
+ * its GitHub access through the directory. The tenant row is renamed first: a failure in between is retried with the
+ * redelivery.
+ */
 async function resolveRoute(ctx: ActionCtx, repo: RepoContext): Promise<Route | null> {
-  return ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepository, {
-    fullName: repo.fullName,
+  const global = ctx.onShard(GLOBAL_SHARD);
+  const { githubRepoId, fullName } = repo;
+  const route = await global.runQuery(internal.installations.resolveRepository, {
+    fullName,
+    githubRepoId,
     ...(repo.installationId !== null ? { githubInstallationId: repo.installationId } : {}),
   });
+  if (route?.source !== "installation") return route;
+  const { orgShardKey, githubInstallationId } = route;
+  await ctx.onShard(orgShard(orgShardKey)).runMutation(internal.repos.syncName, { githubRepoId, fullName });
+  const { replaced } = await global.runMutation(internal.installations.upsertRepoRoute, { fullName, githubRepoId, githubInstallationId, orgShardKey });
+  // Transferred to another organization: its previous one no longer has access.
+  for (const previous of new Set(replaced)) {
+    if (previous !== orgShardKey) await ctx.onShard(orgShard(previous)).runMutation(internal.repos.disableByGithubIds, { githubRepoIds: [githubRepoId] });
+  }
+  return route;
 }
 
 async function enqueueReview(
@@ -416,7 +440,7 @@ async function fetchPullRequest(
   route: Route,
   repo: RepoContext,
   prNumber: number,
-): Promise<(PullRequestInfo & { closed: boolean }) | null> {
+): Promise<PullRequestInfo | null> {
   const [owner, name] = repo.fullName.split("/");
   if (!owner || !name) return null;
   try {
@@ -489,7 +513,7 @@ async function onComment(
     if (!target) {
       return { kind: "review", orgShardKey: route.orgShardKey, prNumber, status: "skipped", reason: "pr_metadata_unavailable" };
     }
-    if ("closed" in target && target.closed) {
+    if (target.closed) {
       return { kind: "review", orgShardKey: route.orgShardKey, prNumber, status: "skipped", reason: "pr_closed" };
     }
     return enqueueReview(ctx, route, repo, target, "mention", command.rest);
@@ -521,7 +545,16 @@ async function onComment(
     return { kind: "autofix", orgShardKey: route.orgShardKey, prNumber, mode: command.mode, ...result };
   }
 
+  // `ignore` and `resume` decide what Prunae reports for everyone, so they need write access.
+  let access: WriteAccess | undefined;
+  if (command?.kind === "ignore" || command?.kind === "resume") {
+    const [owner = "", name = ""] = repo.fullName.split("/");
+    const target = { owner, name, fullName: repo.fullName };
+    access = await writeAccess(await githubForRepo(ctx, target), target, author);
+  }
+
   return handleChatComment(ctx, {
+    ...(access !== undefined ? { access } : {}),
     orgShardKey: route.orgShardKey,
     githubInstallationId: route.githubInstallationId,
     repository: { githubRepoId: repo.githubRepoId, fullName: repo.fullName },
@@ -571,6 +604,16 @@ async function onReviewThread(ctx: ActionCtx, action: string, payload: Json): Pr
 // deployment_status (visual PR review on preview deployments)
 // ---------------------------------------------------------------------------------------------------------------
 
+/** A workflow run or job on GitHub (GitHub Actions reports its log as the deployment's target). */
+const GITHUB_RUN_URL = /^https:\/\/[^/]+\/[^/]+\/[^/]+\/(?:actions\/runs|runs|commit\/[^/]+\/checks)\/\d+/i;
+
+/** The deployed site: `environment_url`, else a `target_url` that is not the deployment's own log. */
+function deployedUrl(status: Json, deployment: Json): string | null {
+  const target = str(status, "target_url");
+  const site = target && target !== str(status, "log_url") ? target : null;
+  return [str(status, "environment_url"), site, str(obj(deployment.payload), "web_url")].find((url) => url && !GITHUB_RUN_URL.test(url)) ?? null;
+}
+
 const PRODUCTION_ENVIRONMENT = /^(?:prod|production|live|main)$/i;
 
 /**
@@ -591,7 +634,7 @@ async function onDeploymentStatus(ctx: ActionCtx, action: string, payload: Json)
   if (deployment.production_environment === true || (environment !== null && PRODUCTION_ENVIRONMENT.test(environment))) {
     return { kind: "ignored", reason: "production_deployment" };
   }
-  const previewUrl = str(status, "environment_url") || str(status, "target_url") || str(obj(deployment.payload), "web_url");
+  const previewUrl = deployedUrl(status, deployment);
   if (!previewUrl) return { kind: "ignored", reason: "no_preview_url" };
 
   const route = await resolveRoute(ctx, repo);
@@ -701,6 +744,14 @@ async function dispatch(ctx: ActionCtx, event: string, action: string, payload: 
       return onInstallation(ctx, action, payload);
     case "installation_repositories":
       return onInstallationRepositories(ctx, action, payload);
+    case "repository": {
+      if (action !== "renamed" && action !== "transferred") return { kind: "ignored", reason: `unhandled_action:${action}` };
+      const repo = repoContext(payload);
+      if (!repo) return { kind: "ignored", reason: "malformed_payload" };
+      // Resolving the new name moves the route and the tenant row to it.
+      const route = await resolveRoute(ctx, repo);
+      return route ? { kind: "repository", action, orgShardKey: route.orgShardKey } : { kind: "ignored", reason: "unknown_repository" };
+    }
     case "pull_request":
       return onPullRequest(ctx, action, payload);
     case "issue_comment":

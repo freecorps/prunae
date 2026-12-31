@@ -89,6 +89,14 @@ per repository, and in the `review:` section of `.prunae.yaml`. See [docs/CONFIG
 
 Use `@prunae review-rest` to retry missing files on the same revision. When the remaining scope cannot be established, Prunae requests the full diff. Findings that needed a human look stay listed, and the review stays partial, until a full review. Use `@prunae review` for a fresh review.
 
+### Comment commands
+
+Use `@prunae ignore` to mute automatic reviews of a pull request, or to dismiss a finding inside its thread, and `@prunae resume` to unmute it. Both need write access to the repository, also for the pull request's author; when GitHub cannot confirm it, nothing changes. Anyone can argue with a finding in its thread, but only a reply from someone with write access can dismiss it.
+
+`@prunae fix` suggests a patch for a finding, and `@prunae fix branch` (write access) commits it to a separate branch, keeping the file's line endings, byte order mark and mode. When the pull request moved since the finding was posted, Prunae first locates the original lines again and refuses if it cannot do so with certainty. If a fix cannot be posted or prepared, it says so where you asked.
+
+A renamed or transferred repository keeps its settings and history. Subscribe the GitHub App to **Repository** events so the new name applies at once; otherwise it applies with the repository's next event.
+
 ## Quality Lab
 
 Single call is the default comparison mode. Staged replay runs review parts, applicable side passes, criticism and publication planning without writing to GitHub. It can only consult the archived snapshot subset. Each staged arm stops starting calls at 12 calls or US$1 estimated per fixture, whichever comes first. A call can exceed the estimate. Failed attempts contribute known cost but do not count toward paired accuracy.

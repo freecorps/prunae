@@ -57,6 +57,19 @@ export async function githubForRepo(ctx: ActionCtx, repo: Pick<Doc<"repositories
   }
 }
 
+export type WriteAccess = "granted" | "denied" | "unknown";
+
+/** Whether `login` may push to the repository. `unknown` when GitHub cannot tell; callers must treat it as a refusal. */
+export async function writeAccess(github: ReviewGitHub | null, repo: Pick<Doc<"repositories">, "owner" | "name" | "fullName">, login: string): Promise<WriteAccess> {
+  if (!github?.canWrite) return "unknown";
+  try {
+    return (await github.canWrite(repo.owner, repo.name, login)) ? "granted" : "denied";
+  } catch (error) {
+    console.warn(`prunae: permission of a commenter on ${repo.fullName} not read: ${describeError(error)}`);
+    return "unknown";
+  }
+}
+
 /**
  * The repository's `.prunae.yaml` (or `.yml`) at `sha`, read through the R2 snapshot cache (the tree first, so an
  * absent file costs no GitHub read). Read failures are reported separately from a confirmed absent file.

@@ -99,10 +99,14 @@ export function visualReportKey(org: string, repo: string, prNumber: number, sha
   return `visual/${seg(org)}/${seg(repo)}/${seg(prNumber)}/${seg(sha)}/report.json`;
 }
 
-/** `https://preview.example.dev` + `/pricing` → absolute URL (the preview's own origin only). */
+/**
+ * `https://preview.example.dev/pr-7/` + `/pricing` → `https://preview.example.dev/pr-7/pricing` (the preview's own
+ * origin only). A preview may live below the root of its host; an HTML file name at the end is not part of that base.
+ */
 export function routeUrl(previewUrl: string, route: string): string {
   const base = new URL(previewUrl);
-  const url = new URL(route, `${base.origin}/`);
+  const path = base.pathname.replace(/\/[^/]*\.html?$/i, "/");
+  const url = new URL(route === "/" ? path : path.replace(/\/+$/, "") + route, base.origin);
   if (url.origin !== base.origin) throw new BrowserRenderingError(`route ${route} leaves the preview origin`, 0);
   return url.toString();
 }

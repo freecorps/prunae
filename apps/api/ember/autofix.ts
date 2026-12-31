@@ -16,7 +16,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { fromAuth, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { bucketOf, describeError, githubForRepo } from "./githubAccess";
 import { estimateCallCost, governedStream, resolveApiKey } from "./llm";
-import { ensureInstalledRepository } from "./repos";
+import { ensureInstalledRepository, followRename } from "./repos";
 import { llmFixGenerator, runAutofix, type AutofixOutcome, type GenerateFix } from "../src/autofix/service.ts";
 import type { ReactionContent } from "../src/github/types.ts";
 import { getReviewRuntime, type ReviewGitHub } from "../src/review/runtime.ts";
@@ -96,6 +96,7 @@ export const request = internalMutation({
       .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", args.repository.githubRepoId))
       .first();
     if (existing && !existing.enabled) return { status: "repo_disabled" };
+    if (existing) followRename(ctx, existing, args.repository.fullName);
     const repoId = existing?._id ?? ensureInstalledRepository(ctx, args.repository).repoId;
     const repo = ctx.db.get(repoId);
     if (!repo) return { status: "repo_disabled" };
@@ -144,9 +145,11 @@ export const runContext = internalQuery({
     const repo = ctx.db.get(job.repoId);
     if (!repo) return null;
     const finding = job.findingId !== undefined ? ctx.db.get(job.findingId) : null;
+    // The finding's line numbers belong to the head its review read.
+    const reviewedSha = finding ? ctx.db.get(finding.reviewId)?.headSha : undefined;
     const linked = repo.endpointId !== undefined ? ctx.db.get(repo.endpointId) : null;
     const endpoint = linked && linked.enabled ? linked : (ctx.db.query("llmEndpoints").collect().find((e) => e.enabled) ?? null);
-    return { job, repo, finding, endpoint };
+    return { job, repo, finding, endpoint, ...(reviewedSha !== undefined ? { reviewedSha } : {}) };
   },
 });
 
@@ -266,13 +269,17 @@ export const run = internalAction({
     const context = await ctx.runQuery(internal.autofix.runContext, { jobId });
     if (!context) return { status: "missing" };
     if (!(await ctx.runMutation(internal.autofix.markRunning, { jobId }))) return { status: "skipped" };
-    const { job, repo, finding, endpoint } = context;
+    const { job, repo, finding, endpoint, reviewedSha } = context;
+    const github = await githubForRepo(ctx, repo);
     const fail = async (error: string): Promise<AutofixRunSummary> => {
-      await ctx.runMutation(internal.autofix.complete, { jobId, status: "failed", error });
+      // A dashboard request has no comment to answer; its status shows there.
+      const githubCommentId = github && job.triggerCommentId !== undefined
+        ? await explain(github, repo, job, finding, "⚠️ I couldn't finish this fix because of an unexpected error. Please try again.")
+        : undefined;
+      await ctx.runMutation(internal.autofix.complete, { jobId, status: "failed", error, ...(githubCommentId !== undefined ? { githubCommentId } : {}) });
       return { status: "failed", error };
     };
 
-    const github = await githubForRepo(ctx, repo);
     const bucket = bucketOf(ctx);
     if (!github) return fail("GitHub is not configured for this repository");
     if (!bucket) return fail("the EMBER_FILES R2 bucket is not bound");
@@ -289,7 +296,8 @@ export const run = internalAction({
     try {
       const pr = await github.getPullRequest(repo.owner, repo.name, job.prNumber);
       if (pr.state === "closed") {
-        await ctx.runMutation(internal.autofix.complete, { jobId, status: "rejected", rejection: "pr_closed", path: finding.path });
+        const githubCommentId = await explain(github, repo, job, finding, "This pull request is closed, so I didn't prepare a fix.");
+        await ctx.runMutation(internal.autofix.complete, { jobId, status: "rejected", rejection: "pr_closed", path: finding.path, ...(githubCommentId !== undefined ? { githubCommentId } : {}) });
         return { status: "rejected", rejection: "pr_closed" };
       }
       headSha = pr.head.sha;
@@ -302,12 +310,13 @@ export const run = internalAction({
           repo: repo.name,
           prNumber: job.prNumber,
           headSha,
-          ...(pr.head.ref ? { headRef: pr.head.ref } : {}),
+          ...(pr.head.ref && pr.head.repoFullName ? { headRef: pr.head.ref, headRepo: pr.head.repoFullName } : {}),
           mode: job.mode,
           target: {
             findingId: finding._id,
             path: finding.path,
             line: finding.line,
+            ...(reviewedSha !== undefined ? { reviewedSha } : {}),
             ...(finding.endLine !== undefined ? { endLine: finding.endLine } : {}),
             title: finding.title,
             body: finding.body,

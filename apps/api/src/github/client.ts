@@ -107,6 +107,9 @@ export interface GitHubApiErrorInit {
   path?: string | null;
 }
 
+/** How much of a CI job log is kept, from its end. */
+export const JOB_LOG_TAIL_BYTES = 512 * 1024;
+
 export class GitHubApiError extends Error {
   readonly status: number;
   readonly code: GitHubApiErrorCode;
@@ -1069,7 +1072,11 @@ export class GitHubClient {
     return null;
   }
 
-  /** GitHub returns a short-lived URL. Never forward the installation token to storage. */
+  /**
+   * The last `JOB_LOG_TAIL_BYTES` of a job log, where failures are reported. The log is streamed and only that tail
+   * stays in memory.
+   * GitHub returns a short-lived URL. Never forward the installation token to storage.
+   */
   async jobLog(owner: string, repo: string, jobId: number): Promise<string> {
     const url = this.#url(`${repoPath(owner, repo)}/actions/jobs/${jobId}/logs`);
     const response = await this.#attempt({ method: "GET", url, idempotent: true, manualRedirect: true });
@@ -1080,24 +1087,31 @@ export class GitHubClient {
       throw invalid("unexpected job log location");
     }
     // Workers reject `redirect: "error"`. With "manual" a second redirect is a 3xx, refused below.
-    const log = await this.#fetch(target.href, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    const log = await this.#fetch(target.href, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
     if (!log.ok || !log.body) throw invalid("job log unavailable");
     const reader = log.body.getReader();
-    const decoder = new TextDecoder();
-    let remaining = 512 * 1024;
-    let tail = "";
+    const tail = new Uint8Array(JOB_LOG_TAIL_BYTES);
+    let total = 0;
     try {
-      while (remaining > 0) {
+      for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        const chunk = value.subarray(0, remaining);
-        remaining -= chunk.length;
-        tail = (tail + decoder.decode(chunk, { stream: true })).slice(-64 * 1024);
+        // A ring: byte n of the log lives at n modulo the tail size.
+        const kept = value.subarray(-tail.length);
+        const at = (total + value.length - kept.length) % tail.length;
+        tail.set(kept.subarray(0, tail.length - at), at);
+        tail.set(kept.subarray(tail.length - at), 0);
+        total += value.length;
       }
-      return tail + decoder.decode();
     } finally {
       await reader.cancel();
     }
+    if (total <= tail.length) return new TextDecoder().decode(tail.subarray(0, total));
+    const split = total % tail.length;
+    const decoder = new TextDecoder();
+    const text = decoder.decode(tail.subarray(split), { stream: true }) + decoder.decode(tail.subarray(0, split));
+    // The first line was cut: a partial path or credential must not reach redaction or the parser.
+    return text.slice(text.indexOf("\n") + 1);
   }
 
   async getPullRequest(owner: string, repo: string, pullNumber: number): Promise<PullRequest> {
@@ -1189,7 +1203,9 @@ export class GitHubClient {
       throw invalid("file content is not valid base64");
     }
     const text = decodeUtf8Text(bytes);
-    return text === null ? { kind: "binary", ...meta, bytes } : { kind: "text", ...meta, text };
+    if (text === null) return { kind: "binary", ...meta, bytes };
+    const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+    return { kind: "text", ...meta, text, ...(bom ? { bom } : {}) };
   }
 
   /** Convenience wrapper: UTF-8 text of a regular file, or `null` when missing, binary, oversized or not a file. */
