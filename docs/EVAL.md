@@ -78,6 +78,10 @@ rebuild is offline and byte-identical (gzip with a zero mtime). For each labelle
    and sibling tests (max 40 files, 64 KiB each, 480 KiB total), through `sanitizeFixture` (redaction, sensitive files
    dropped).
 
+Fixtures store text after redaction and diff filtering, so rebuild them when either changes, then run a new baseline:
+runs over different snapshots are not comparable. The last rebuild (2026-12-31) restored code the older redaction had cut.
+`build` does not touch `eval/planted/`.
+
 To add a PR, append it to `labels/<repo>.json` (`validateLabelFile` explains any mistake) and run `build`.
 
 ### Planted defects
