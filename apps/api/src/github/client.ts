@@ -1114,6 +1114,43 @@ export class GitHubClient {
     return text.slice(text.indexOf("\n") + 1);
   }
 
+  /** The latest commit of the default branch, or `null` in an empty repository. */
+  async headCommit(owner: string, repo: string): Promise<string | null> {
+    try {
+      const [head] = asArray(await this.#get(`${repoPath(owner, repo)}/commits`, { per_page: 1 }), "commits");
+      return head === undefined ? null : str(asObject(head, "commit"), "sha");
+    } catch (error) {
+      if (error instanceof GitHubApiError && error.code === "conflict") return null;
+      throw error;
+    }
+  }
+
+  /**
+   * The files of a commit as a `.tar.gz` stream. GitHub answers with a short-lived URL on its download host, which
+   * carries its own access: the installation token is never sent there, and the URL never reaches an error.
+   */
+  async sourceArchive(owner: string, repo: string, sha: string): Promise<ReadableStream<Uint8Array>> {
+    const path = `${repoPath(owner, repo)}/tarball/${seg(sha)}`;
+    const response = await this.#attempt({ method: "GET", url: this.#url(path), idempotent: true, manualRedirect: true });
+    const message = response.status === 302 ? "" : extractMessage(await readText(response));
+    const failure = (status: number) => new GitHubApiError({
+      message: `GitHub source archive failed (HTTP ${status})`, status, method: "GET", path,
+      code: detectRateLimit(response, message, this.#now()) ? "rate_limited" : status === 0 ? "network_error" : status >= 500 ? "server_error" : errorCodeFor(status, ""),
+    });
+    if (response.status !== 302) throw failure(response.status);
+    const target = new URL(response.headers.get("location") ?? "", this.apiBaseUrl);
+    if (target.protocol !== "https:" || target.username || target.password || target.port || target.hostname !== "codeload.github.com") {
+      throw invalid("unexpected source archive location");
+    }
+    const archive = await this.#fetch(target.href, { redirect: "manual", signal: AbortSignal.timeout(5 * 60_000) }).catch(() => null);
+    if (!archive?.ok || !archive.body) {
+      await archive?.body?.cancel();
+      // A refusal here is of the link just issued, not of our access to the repository.
+      throw failure(archive && archive.status >= 500 ? archive.status : 0);
+    }
+    return archive.body;
+  }
+
   async getPullRequest(owner: string, repo: string, pullNumber: number): Promise<PullRequest> {
     return readPullRequest(await this.#get(`${repoPath(owner, repo)}/pulls/${seg(pullNumber)}`));
   }

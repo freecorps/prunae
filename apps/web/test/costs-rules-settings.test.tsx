@@ -14,6 +14,7 @@ import {
 } from "../src/lib/use-costs-data.ts";
 import { deriveRuleStatus, validatePathGlob } from "../src/lib/use-rules-data.ts";
 import { EndpointsTable } from "../src/components/costs/endpoints-table.tsx";
+import { CodeIndexManager, type CodeIndexRow } from "../src/components/settings/code-index-settings.tsx";
 import { TokenManager } from "../src/components/settings/local-review-tokens.tsx";
 import { renderApp, useCleanPage } from "./helpers.tsx";
 
@@ -541,6 +542,44 @@ describe("workspace settings", () => {
     // Only the hash was sent, and nothing to copy is shown.
     expect(JSON.stringify(onCreate.mock.calls)).not.toContain("prl_");
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("adds, narrows and removes repositories of the package index", async () => {
+    const row: CodeIndexRow = {
+      repoId: "r1",
+      fullName: "acme/lib",
+      exports: true,
+      imports: true,
+      status: "ready",
+      sha: "abcdef1234",
+      indexedAt: Date.now(),
+      counts: { files: 9, packages: 1, names: 12, uses: 30, skipped: 2 },
+    };
+    const onRoles = vi.fn(async () => undefined);
+    const onRefresh = vi.fn(async () => undefined);
+    const props = { repositories: [{ id: "r1", fullName: "acme/lib" }], error: null, onRoles, onRefresh };
+    const view = render(<CodeIndexManager rows={[row]} {...props} />);
+    expect(
+      screen.getByText(/1 package, 12 exported names · 30 package uses · 2 files skipped · at abcdef1/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("switch", { name: "Uses packages: acme/lib" }));
+    await waitFor(() => expect(onRoles).toHaveBeenLastCalledWith({ repoId: "r1", exports: true, imports: false }));
+    const again = screen.getByRole("button", { name: "Read acme/lib again" }) as HTMLButtonElement;
+    await waitFor(() => expect(again.disabled).toBe(false));
+    fireEvent.click(again);
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledWith("r1"));
+    await waitFor(() => expect(again.disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Remove acme/lib" }));
+    await waitFor(() => expect(onRoles).toHaveBeenLastCalledWith({ repoId: "r1", exports: false, imports: false }));
+
+    // The last role stays on, and a failure says what is still in use.
+    view.rerender(
+      <CodeIndexManager rows={[{ ...row, imports: false, status: "failed", error: "too_large" }]} {...props} />,
+    );
+    expect((screen.getByRole("switch", { name: "Publishes packages: acme/lib" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(screen.getByText(/too large to index\. Still using the index at abcdef1/)).toBeTruthy();
   });
 
   it("edits the org review defaults from the settings descriptor, with inherited values and sources", async () => {

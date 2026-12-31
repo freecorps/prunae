@@ -1203,7 +1203,8 @@ function normalizePath(path: string): string | null {
 
 const JS_EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
 
-function resolveJs(fromPath: string, spec: string, tree: ReadonlySet<string>): string[] {
+/** The repository file a relative JS/TS import names, if the tree has it. */
+export function resolveJsModule(fromPath: string, spec: string, tree: ReadonlySet<string>): string[] {
   if (!spec.startsWith(".")) return [];
   const base = normalizePath(`${dirname(fromPath)}/${spec}`);
   if (base === null) return [];
@@ -1342,7 +1343,7 @@ export function resolveImports(source: string, path: string, treePaths: Iterable
   let packages: Map<string, string[]> | undefined;
   for (const spec of extractImportSpecifiers(source, path, language)) {
     let hits: string[] = [];
-    if (family === "js") hits = resolveJs(path, spec, tree);
+    if (family === "js") hits = resolveJsModule(path, spec, tree);
     else if (family === "py") hits = resolvePython(path, spec, tree);
     else if (family === "java") hits = resolveJava(spec, tree);
     else if (family === "rs") hits = resolveRust(path, spec, tree);

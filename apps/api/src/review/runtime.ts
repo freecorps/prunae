@@ -28,6 +28,9 @@ export type ReviewGitHub = SnapshotSource &
       | "linkedIssues"
       | "failedWorkflowJob"
       | "jobLog"
+      // Package index (cross-repository intelligence): the head of the default branch and its files, in one request.
+      | "headCommit"
+      | "sourceArchive"
       | "listPullRequestFiles"
       | "canWrite"
       | "approvalState"

@@ -152,7 +152,8 @@ export type WebhookDispatch =
   | { kind: "intent" }
   | { kind: "repository"; action: string; orgShardKey: string }
   | { kind: "ci"; status: string }
-  | { kind: "corrections"; recorded: number }
+  | { kind: "corrections"; recorded: number; indexing?: true }
+  | { kind: "index" }
   | { kind: "ignored"; reason: string }
   | {
       kind: "installation";
@@ -728,15 +729,16 @@ async function dispatch(ctx: ActionCtx, event: string, action: string, payload: 
         const link = correctionLink(str(c, "message") ?? "", str(c, "id") ?? "");
         return link ? [link] : [];
       }).slice(-10);
-      if (!links.length) return { kind: "ignored", reason: "no_correction" };
       const route = await resolveRoute(ctx, repo);
       if (!route || route.suspended) return { kind: "ignored", reason: "repository_unavailable" };
+      const indexing = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.codeIndex.pushed, { githubRepoId: repo.githubRepoId });
+      if (!links.length) return indexing ? { kind: "index" } : { kind: "ignored", reason: "no_correction" };
       const head = str(payload, "after")?.toLowerCase();
       const push = head && !(await isOwnCorrection(ctx, repo.fullName, head, links)) ? { push: head } : {};
       const recorded = await ctx.onShard(orgShard(route.orgShardKey)).runMutation(internal.quality.recordCorrections, {
         githubRepoId: repo.githubRepoId, links: links.map(link => ({ ...link, ...push })),
       });
-      return { kind: "corrections", recorded };
+      return { kind: "corrections", recorded, ...(indexing ? { indexing } : {}) };
     }
     case "deployment_status":
       return onDeploymentStatus(ctx, action, payload);

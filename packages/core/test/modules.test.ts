@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import { buildPackageIndex, parseModule, parsePackageManifest, splitSpecifier, type PackageManifest } from "../src/index.ts";
+
+const read = (source: string, path = "src/a.ts") => parseModule(source, path)!;
+const uses = (source: string, path?: string) => read(source, path).imports.map((i) => [i.from, i.name, i.local, i.line]);
+const names = (source: string) => read(source).exports.map((e) => e.name);
+
+function index(files: Record<string, string | object>, roles = { exports: true, imports: true }) {
+  const manifests: PackageManifest[] = [];
+  const modules = [];
+  for (const [path, body] of Object.entries(files)) {
+    if (path.endsWith("package.json")) manifests.push(parsePackageManifest(JSON.stringify(body), path)!);
+    else modules.push(parseModule(body as string, path)!);
+  }
+  return buildPackageIndex({ sha: "a".repeat(40), modules, manifests, ...roles });
+}
+const offered = (files: Record<string, string | object>) =>
+  index(files).packages!.flatMap((p) => p.entries.map((e) => [e.subpath, e.names.map((n) => n.name), e.partial]));
+
+describe("imports of a module", () => {
+  it("reads every form, with the name in the other module and the local one", () => {
+    expect(uses([
+      'import def, { a, type B as C, default as D } from "pkg";',
+      "import {",
+      "  one, // , ghost",
+      '} from "pkg/sub";',
+      'import type { T } from "types";',
+      'import type from "odd";',
+      'import "side";',
+      'const lazy = await import("lazy");',
+      'const old = require("old");',
+      'type X = import("inline").Name;',
+      'import("p").then(use);',
+    ].join("\n"))).toEqual([
+      ["pkg", "default", "def", 1], ["pkg", "a", "a", 1], ["pkg", "B", "C", 1], ["pkg", "default", "D", 1],
+      ["pkg/sub", "one", "one", 2], ["types", "T", "T", 5], ["odd", "default", "type", 6], ["side", "*", undefined, 7],
+      ["lazy", "*", undefined, 8], ["old", "*", undefined, 9], ["inline", "Name", undefined, 10], ["p", "*", undefined, 11],
+    ]);
+  });
+
+  it("lists the names read off a namespace, once each", () => {
+    expect(uses('import * as E from "pkg";\nE.one();\nE.one();\nfoo.E.two;\nE.three;')).toEqual([
+      ["pkg", "*", "E", 1], ["pkg", "one", undefined, 2], ["pkg", "three", undefined, 5],
+    ]);
+  });
+
+  it("ignores comments, strings, properties and other people's methods", () => {
+    expect(read('// import { a } from "x";\nconst s = `import { a } from "x"`;\nconst o = { import: 1, export: 2 };\no.import("y");\nimport.meta.url;')).toMatchObject({ imports: [], exports: [], unresolved: [] });
+  });
+
+  it("reports modules loaded by a computed name", () => {
+    expect(read("const a = await import(path);\nrequire(`./${b}`);").unresolved).toEqual([1, 2]);
+  });
+});
+
+describe("exports of a module", () => {
+  it("reads declarations, lists and defaults", () => {
+    expect(names([
+      "export const a = 1;", "export async function* b() {}", "export abstract class C {}", "export interface D {}", "export type E<T> = T;",
+      "export const enum F {}", "export declare function g(): void;", "export const { h, i: j, ...k } = x;", "export const [l, m = 2] = y;",
+      "const n = 1; export { n, n as o, type D as P };", "export default class {}", 'export * as q from "z";',
+    ].join("\n"))).toEqual(["a", "b", "C", "D", "E", "F", "g", "h", "j", "k", "l", "m", "n", "o", "P", "default", "q"]);
+  });
+
+  it("leaves out what a nested block exports, and keeps going after unbalanced JSX text", () => {
+    expect(names("declare module 'x' {\n  export const hidden: 1;\n}\nnamespace N { export const inner = 1 }\nexport const seen = 1;")).toEqual(["seen"]);
+    expect(parseModule("const a = <p>Don't {x ? (\n  <b/>) : null}</p>;\nexport const seen = 1;", "a.tsx")!.exports).toMatchObject([{ name: "seen", line: 3 }]);
+  });
+});
+
+describe("manifests", () => {
+  it("prefers what npm publishes and drops credentials from specs", () => {
+    const manifest = parsePackageManifest(JSON.stringify({
+      name: "@acme/ui", version: "1.2.3", exports: "./src/index.ts", publishConfig: { exports: { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } } },
+      dependencies: { a: "^1.0.0", b: "git+https://user:s3cret@host.dev/b.git?token=s3cret#v1" }, devDependencies: { a: "2" },
+    }), "package.json")!;
+    expect(manifest.entries).toEqual({ ".": ["./dist/index.d.ts", "./dist/index.js"] });
+    expect(manifest.dependencies).toEqual({ a: "^1.0.0", b: "git+https://host.dev/b.git#v1" });
+    expect(parsePackageManifest("{", "package.json")).toBeNull();
+    expect(parsePackageManifest("[]", "package.json")).toBeNull();
+  });
+
+  it("tells packages from relative paths, aliases and built-ins", () => {
+    expect(splitSpecifier("@acme/ui/react/x")).toEqual({ name: "@acme/ui", subpath: "./react/x" });
+    expect(splitSpecifier("react")).toEqual({ name: "react", subpath: "." });
+    for (const other of ["./a", "../a", "@/lib/a", "~/a", "#a", "node:fs", "cloudflare:test", "/a", "@acme"]) expect(splitSpecifier(other), other).toBeNull();
+  });
+});
+
+describe("package index", () => {
+  it("follows re-exports to where a name is declared, across packages of the repository", () => {
+    const { packages } = index({
+      "packages/ui/package.json": { name: "@acme/ui", version: "2.0.0", exports: { ".": { default: "./dist/index.js" }, "./react": "./dist/esm/react.js", "./package.json": "./package.json", "./internal": null } },
+      "packages/ui/src/index.ts": 'export * from "./button.js";\nexport { hidden as shown } from "./deep";\nexport * from "@acme/base";',
+      "packages/ui/src/button.ts": 'export const Button = 1;\nexport default 1;\nexport * from "./index.js";',
+      "packages/ui/src/deep/index.ts": "\nexport const hidden = 1;",
+      "packages/ui/src/react.tsx": "export function useUi() {}",
+      "packages/base/package.json": { name: "@acme/base", main: "./index.js" },
+      "packages/base/index.js": "export const base = 1;",
+    });
+    expect(packages).toEqual([
+      { name: "@acme/base", manifest: "packages/base/package.json", entries: [{ subpath: ".", path: "packages/base/index.js", partial: false, names: [{ name: "base", path: "packages/base/index.js", line: 1 }] }] },
+      { name: "@acme/ui", version: "2.0.0", manifest: "packages/ui/package.json", entries: [
+        { subpath: ".", path: "packages/ui/src/index.ts", partial: false, names: [
+          { name: "Button", path: "packages/ui/src/button.ts", line: 1 }, { name: "base", path: "packages/base/index.js", line: 1 },
+          { name: "shown", path: "packages/ui/src/deep/index.ts", line: 2 },
+        ] },
+        { subpath: "./react", path: "packages/ui/src/react.tsx", partial: false, names: [{ name: "useUi", path: "packages/ui/src/react.tsx", line: 1 }] },
+      ] },
+    ]);
+  });
+
+  it("says when names may be missing", () => {
+    expect(offered({ "package.json": { name: "a", main: "index.js" }, "index.js": "module.exports = { x: 1 };" })).toEqual([[".", [], true]]);
+    expect(offered({ "package.json": { name: "a", main: "index.js" }, "index.js": 'export * from "elsewhere";\nexport const x = 1;' })).toEqual([[".", ["x"], true]]);
+    expect(offered({ "package.json": { name: "a", exports: { ".": "./dist/gone.js", "./*": "./src/*.ts" } }, "src/b.ts": "export const x = 1;" })).toEqual([[".", [], true], ["./*", [], true]]);
+  });
+
+  it("does not list private packages, apps or a role that was not asked for", () => {
+    expect(offered({ "package.json": { name: "a", private: true, main: "i.js" }, "i.js": "export const x = 1;", "app/package.json": { name: "app" }, "app/main.ts": "export const y = 1;" })).toEqual([]);
+    const files = { "package.json": { name: "a", main: "i.js", dependencies: { b: "^1" } }, "i.js": 'import { b } from "b";\nexport { c } from "b/sub";\nimport "./x";' };
+    expect(index(files, { exports: true, imports: false })).not.toHaveProperty("uses");
+    const consumer = index(files, { exports: false, imports: true });
+    expect(consumer).not.toHaveProperty("packages");
+    expect(consumer.uses).toEqual([
+      { package: "b", subpath: ".", name: "b", local: "b", path: "i.js", line: 1 }, { package: "b", subpath: "./sub", name: "c", path: "i.js", line: 2 },
+    ]);
+    expect(consumer.manifests).toEqual([{ path: "package.json", dependencies: { b: "^1" } }]);
+  });
+});

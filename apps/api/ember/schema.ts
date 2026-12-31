@@ -626,6 +626,28 @@ export default defineSchema({
       .index("by_review", ["reviewId"])
       .index("by_memory", ["memoryId"]),
 
+    /**
+     * Repositories picked for the package index (`codeIndex.ts`): the packages they publish (`exports`) and / or use
+     * (`imports`). The index itself is in R2, under `storedRun`. A repository without a row is not indexed.
+     */
+    codeIndexes: defineTable({
+      repoId: v.id("repositories"),
+      exports: v.boolean(),
+      imports: v.boolean(),
+      status: v.union(v.literal("queued"), v.literal("indexing"), v.literal("ready"), v.literal("failed")),
+      /** Counts up with every request; only the latest run may settle the row. */
+      run: v.number(),
+      /** The run whose index is stored, and the commit it was read at. It outlives a later run that failed. */
+      storedRun: v.optional(v.number()),
+      sha: v.optional(v.string()),
+      /** When the default branch was last found to be at `sha`. */
+      indexedAt: v.optional(v.number()),
+      counts: v.optional(v.object({ files: v.number(), packages: v.number(), names: v.number(), uses: v.number(), skipped: v.number() })),
+      /** Reason code of the last failure. */
+      error: v.optional(v.string()),
+      updatedAt: v.number(),
+    }).index("by_repo", ["repoId"]),
+
     /** A paired A/B replay of fixtures under two configurations; the full report lives in R2 (`r2ReportKey`). */
     backtestRuns: defineTable({
       name: v.string(),

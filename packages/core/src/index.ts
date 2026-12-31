@@ -8,6 +8,7 @@ export * from "./filter.ts";
 export * from "./lineMap.ts";
 export * from "./chunker.ts";
 export * from "./symbols.ts";
+export * from "./modules.ts";
 export * from "./grouping.ts";
 export * from "./verdict.ts";
 export * from "./redact.ts";
