@@ -1412,22 +1412,30 @@ export class GitHubClient {
    * All of them, not just the latest, so an older one cannot stay in force. Returns how many it dismissed.
    */
   async withdrawChangeRequests(owner: string, repo: string, pullNumber: number, head: string, message: string): Promise<number> {
-    const data = await this.graphql(`query ChangeRequests($owner:String!, $repo:String!, $number:Int!) {
-      repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
-        headRefOid state reviews(last:100, states:[CHANGES_REQUESTED]) { nodes { databaseId viewerDidAuthor } }
-      } }
-    }`, { owner, repo, number: pullNumber });
-    const pr = asObject(asObject(data.repository, "repository").pullRequest, "pullRequest");
-    if (pr.state !== "OPEN" || pr.headRefOid !== head) return 0;
-    let dismissed = 0;
-    for (const node of asArray(asObject(pr.reviews, "reviews").nodes, "reviews")) {
-      const review = asObject(node, "review");
-      if (review.viewerDidAuthor !== true) continue;
-      const path = `${repoPath(owner, repo)}/pulls/${seg(pullNumber)}/reviews/${seg(num(review, "databaseId"))}/dismissals`;
-      await this.#send("PUT", path, { message, event: "DISMISS" });
-      dismissed += 1;
+    const own: number[] = [];
+    for (let after: string | null = null; ;) {
+      const data = await this.graphql(`query ChangeRequests($owner:String!, $repo:String!, $number:Int!, $after:String) {
+        repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
+          headRefOid state reviews(first:100, after:$after, states:[CHANGES_REQUESTED]) {
+            pageInfo { hasNextPage endCursor } nodes { databaseId viewerDidAuthor }
+          }
+        } }
+      }`, { owner, repo, number: pullNumber, after });
+      const pr = asObject(asObject(data.repository, "repository").pullRequest, "pullRequest");
+      if (pr.state !== "OPEN" || pr.headRefOid !== head) return 0;
+      const reviews = asObject(pr.reviews, "reviews");
+      for (const node of asArray(reviews.nodes, "reviews")) {
+        const review = asObject(node, "review");
+        if (review.viewerDidAuthor === true) own.push(num(review, "databaseId"));
+      }
+      const page = asObject(reviews.pageInfo, "page");
+      if (page.hasNextPage !== true) break;
+      after = str(page, "endCursor");
     }
-    return dismissed;
+    for (const id of own) {
+      await this.#send("PUT", `${repoPath(owner, repo)}/pulls/${seg(pullNumber)}/reviews/${seg(id)}/dismissals`, { message, event: "DISMISS" });
+    }
+    return own.length;
   }
 
   /**

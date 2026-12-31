@@ -913,10 +913,14 @@ describe("installation auth", () => {
 
 describe("GitHub authorization", () => {
   it("dismisses only its own requests for changes, and only at the reviewed head", async () => {
-    const pr = { state: "OPEN", headRefOid: "head", reviews: { nodes: [
-      { databaseId: 5, viewerDidAuthor: true }, { databaseId: 6, viewerDidAuthor: false }, { databaseId: 7, viewerDidAuthor: true },
-    ] } };
-    const { client, calls } = harness((call) => json(call.method === "PUT" ? {} : { data: { repository: { pullRequest: pr } } }));
+    const pr = { state: "OPEN", headRefOid: "head" };
+    // Two pages: an older request past the first page must not stay in force.
+    const pages: Record<string, unknown> = {
+      first: { pageInfo: { hasNextPage: true, endCursor: "next" }, nodes: [{ databaseId: 5, viewerDidAuthor: true }, { databaseId: 6, viewerDidAuthor: false }] },
+      next: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ databaseId: 7, viewerDidAuthor: true }] },
+    };
+    const { client, calls } = harness((call) => json(call.method === "PUT" ? {}
+      : { data: { repository: { pullRequest: { ...pr, reviews: pages[(call.body as any).variables.after ?? "first"] } } } }));
     const sent = () => calls.filter((c) => c.method === "PUT").map((c) => ({ path: new URL(c.url).pathname, body: c.body }));
     expect(await client.withdrawChangeRequests("org", "app", 1, "older", "why")).toBe(0);
     pr.state = "MERGED";
