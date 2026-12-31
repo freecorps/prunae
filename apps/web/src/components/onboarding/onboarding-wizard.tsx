@@ -58,6 +58,8 @@ export interface ConnectionResult {
 
 export interface OnboardingResult {
   endpoint: Omit<LlmEndpointDraft, "apiKey"> & { secretRef?: string };
+  /** The user picked the plan here. Otherwise it is only the form's starting value, which may differ from the saved one. */
+  planPicked?: boolean;
   repositories: string[];
 }
 
@@ -145,6 +147,7 @@ export function OnboardingWizard({
     ...initialEndpoint,
     apiKey: mode === "live" ? providerById(initialEndpoint?.provider ?? "opendesign").defaultSecretRef : "",
   }));
+  const [planPicked, setPlanPicked] = useState(false);
   const [connection, setConnection] = useState<{ status: ConnectionStatus; result?: ConnectionResult }>({
     status: "idle",
   });
@@ -190,6 +193,8 @@ export function OnboardingWizard({
 
   const selectProvider = (provider: ProviderId) => {
     const preset = providerById(provider);
+    // RouterPlus has its own plans: switching to or from it starts over on a default one.
+    if ((provider === "routerplus") !== (endpoint.provider === "routerplus")) setPlanPicked(false);
     updateEndpoint({
       provider,
       ...(provider === "routerplus" && endpoint.provider !== "routerplus"
@@ -216,6 +221,7 @@ export function OnboardingWizard({
     const routing = endpoint.provider === "routerplus" ? { useForReviews: useForReviews ?? true } : {};
     const payload: OnboardingResult = {
       endpoint: mode === "live" ? { ...publicEndpoint, ...routing, secretRef: apiKey.trim() } : publicEndpoint,
+      ...(planPicked ? { planPicked } : {}),
       repositories: repos.filter((r) => enabled[r.id]).map((r) => r.fullName),
     };
     setSaving(true);
@@ -266,7 +272,10 @@ export function OnboardingWizard({
         endpoint={endpoint}
         connection={connection}
         onProvider={selectProvider}
-        onChange={updateEndpoint}
+        onChange={(patch) => {
+          if (patch.plan !== undefined) setPlanPicked(true);
+          updateEndpoint(patch);
+        }}
         onTest={() => void onTest()}
       />
     ) : (

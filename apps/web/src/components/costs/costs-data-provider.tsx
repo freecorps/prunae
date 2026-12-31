@@ -5,10 +5,12 @@ import { useSession } from "@/lib/session";
 import {
   COSTS_REFS,
   CostsDataContext,
+  defaultHeadroomSlots,
   defaultModelRoles,
   defaultRoles,
   MODEL_ROLES,
   patchRole,
+  providerPlans,
   readStoredRoles,
   ROLE_META,
   spendFromReviews,
@@ -253,6 +255,11 @@ function LiveCostsData({
       },
       updateEndpoint: (endpointId, input) =>
         outcome(update.safe(toUpdateArgs(endpointId, input)), "The API did not accept the change."),
+      setEndpointPlan: (endpointId, planId, name) =>
+        outcome(
+          update.safe({ endpointId, planId, ...(name !== undefined ? { name } : {}) }),
+          "The API did not accept the change.",
+        ),
       setEndpointEnabled: (endpointId, enabled) =>
         outcome(update.safe({ endpointId, enabled }), "The API did not accept the change."),
       removeEndpoint: (endpointId) => outcome(remove.safe({ endpointId }), "The API did not remove the endpoint."),
@@ -306,6 +313,7 @@ function UnavailableCostsData({ orgKey, children }: { orgKey: string; children: 
       watchSpend: () => {},
       createEndpoint: unavailable,
       updateEndpoint: unavailable,
+      setEndpointPlan: unavailable,
       setEndpointEnabled: unavailable,
       removeEndpoint: unavailable,
       clearExhausted: unavailable,
@@ -362,6 +370,24 @@ function PreviewCostsData({ orgKey, children }: { orgKey: string; children: Reac
         setState((s) => ({
           ...s,
           endpoints: s.endpoints.map((e) => (e.id === endpointId ? endpointFromInput(e.id, input, Date.now(), e) : e)),
+        }));
+        return { ok: true };
+      },
+      setEndpointPlan: async (endpointId, planId, name) => {
+        setState((s) => ({
+          ...s,
+          endpoints: s.endpoints.map((e) => {
+            if (e.id !== endpointId) return e;
+            const plan = providerPlans(e.provider).find((p) => p.id === planId);
+            const maxConcurrency = plan?.concurrency ?? e.maxConcurrency;
+            const input = { ...e, name: name ?? e.name, planId, maxConcurrency };
+            return endpointFromInput(
+              e.id,
+              { ...input, headroomSlots: defaultHeadroomSlots(maxConcurrency) },
+              Date.now(),
+              e,
+            );
+          }),
         }));
         return { ok: true };
       },

@@ -237,6 +237,50 @@ it("runs the model roles on the default model picked in Setup", async () => {
   expect(new Set(saved.slice(0, 3).map((r) => r.model))).toEqual(new Set(["deepseek-v4.1-flash"]));
 });
 
+const pickPlan = (label: string) => fireEvent.click(screen.getByRole("radio", { name: new RegExp(`^${label} plan`) }));
+async function finishSetup() {
+  await openRepositoriesStep();
+  await click(screen.getByRole("button", { name: /Enable auto-review on|Finish setup/ }));
+}
+
+it("saves a plan changed in Setup on the endpoint in use, and only that", async () => {
+  answer("repos:list", [repo("prunae", true)]);
+  answer("endpoints:list", [endpoint("ep1", { name: "OpenDesign Cloud · Pro" }), endpoint("ep2", { name: "Backup" })]);
+  api.refused.add("endpoints:update");
+  show(<OverviewView />);
+  fireEvent.click(await screen.findByRole("button", { name: "Setup" }));
+  pickPlan("Max");
+  await finishSetup();
+  expect(await screen.findByText("Could not change the plan")).toBeTruthy();
+  expect(text()).not.toContain("Saved endpoint");
+
+  api.refused.clear();
+  await click(screen.getByRole("button", { name: /Enable auto-review on/ }));
+  // No cap: the API takes the one of the plan.
+  expect(sent("endpoints:update").at(-1)).toEqual({ endpointId: "ep1", planId: "max", name: "OpenDesign Cloud · Max" });
+  expect(api.calls.every(([ref]) => ref === "endpoints:update")).toBe(true);
+  expect(await screen.findByText(/^Saved endpoint/)).toBeTruthy();
+});
+
+it("keeps a custom endpoint name when Setup changes the plan", async () => {
+  answer("repos:list", [repo("prunae", true)]);
+  show(<OverviewView />);
+  fireEvent.click(await screen.findByRole("button", { name: "Setup" }));
+  pickPlan("Go");
+  await finishSetup();
+  expect(api.calls).toEqual([["endpoints:update", { endpointId: "ep1", planId: "go" }]]);
+});
+
+it("leaves the saved plan alone when Setup only showed its own default", async () => {
+  // Reviews have no role yet, so the form starts on its default plan (Plus), not on the saved one (Pro).
+  answer("repos:list", [repo("prunae", true)]);
+  answer("endpoints:getModelRoles", null);
+  show(<OverviewView />);
+  fireEvent.click(await screen.findByRole("button", { name: "Setup" }));
+  await finishSetup();
+  expect(sent("endpoints:update")).toEqual([]);
+});
+
 /* ---- Model roles ---- */
 
 const roleSelect = (label: string) => screen.findByRole("combobox", { name: `${label} endpoint` });

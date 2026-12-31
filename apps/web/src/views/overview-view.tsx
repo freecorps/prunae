@@ -165,7 +165,7 @@ function OverviewContent() {
   const modelUnsaved = useRef(false);
 
   const handleComplete = useCallback(
-    async ({ endpoint, repositories }: OnboardingResult): Promise<boolean> => {
+    async ({ endpoint, planPicked, repositories }: OnboardingResult): Promise<boolean> => {
       if (preview) {
         toast.success(
           repositories.length > 0
@@ -220,6 +220,22 @@ function OverviewContent() {
           return false;
         }
         endpointId = result.endpointId;
+      } else if (plan && planPicked) {
+        const saved = costsData.endpoints.find((e) => e.id === existing.id);
+        if (saved && saved.planId !== plan.id) {
+          // A name that Setup made from the old plan follows the new one, unless another endpoint has it.
+          const nameFor = (label: string) => `${preset.label} · ${label}`;
+          const oldPlan = providerPlans(endpoint.provider).find((p) => p.id === saved.planId);
+          const rename =
+            oldPlan !== undefined &&
+            saved.name === nameFor(oldPlan.label) &&
+            !costsData.endpoints.some((e) => e.name === nameFor(plan.label));
+          const moved = await costsData.setEndpointPlan(saved.id, plan.id, rename ? nameFor(plan.label) : undefined);
+          if (!moved.ok) {
+            toast.error("Could not change the plan", { description: moved.error });
+            return false;
+          }
+        }
       }
       if (assignModel && endpointId !== undefined) {
         modelUnsaved.current = true;
