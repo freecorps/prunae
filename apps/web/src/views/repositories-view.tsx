@@ -94,7 +94,7 @@ function RepositoryList({
   displayedPeriod = period,
   onPeriodChange,
 }: ListProps & { costs: Costs | null; displayedPeriod?: Period }) {
-  const { repositories, reviews, updateReviewSettings, loading, mode, orgProfile } = useReviewsData();
+  const { repositories, reviews, updateReviewSettings, loading, error, mode, orgProfile } = useReviewsData();
   const { client, syncGitHubOrgs, activeOrg, runInOrg } = useSession();
   const [syncing, setSyncing] = useState(false);
   const [profileRepoId, setProfileRepoId] = useState<string | null>(null);
@@ -278,9 +278,11 @@ function RepositoryList({
             ) : sorted.length === 0 ? (
               <TableRow className="hover:bg-transparent">
                 <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
-                  {mode === "live"
-                    ? "No repositories yet. Install the Prunae GitHub App on a repository to connect it."
-                    : "No repositories in this workspace."}
+                  {error
+                    ? `Repositories could not be loaded: ${error}`
+                    : mode === "live"
+                      ? "No repositories yet. Install the Prunae GitHub App on a repository to connect it."
+                      : "No repositories in this workspace."}
                 </TableCell>
               </TableRow>
             ) : search.visible.length === 0 ? (

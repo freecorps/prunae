@@ -34,6 +34,8 @@ export interface ReviewDetailPanelProps {
   onFeedback: (findingId: string, feedback: FindingFeedback) => Promise<boolean>;
   /** Small screens: the detail is a pane over the list, with a way back. */
   onBack?: () => void;
+  /** Shown when there is no review to open. */
+  emptyLabel?: string;
   ref?: Ref<HTMLElement>;
 }
 
@@ -41,7 +43,15 @@ export interface ReviewDetailPanelProps {
  * The selected review: a scrollable summary and sticky tabs over Findings · Pipeline · Diagnostics.
  * Swapping reviews is instant (it follows j/k), only live state inside it moves.
  */
-export function ReviewDetailPanel({ detail, tab, onTabChange, onFeedback, onBack, ref }: ReviewDetailPanelProps) {
+export function ReviewDetailPanel({
+  detail,
+  tab,
+  onTabChange,
+  onFeedback,
+  onBack,
+  emptyLabel = "Select a review to see its findings and pipeline.",
+  ref,
+}: ReviewDetailPanelProps) {
   if (detail === undefined) {
     return (
       <section
@@ -63,9 +73,14 @@ export function ReviewDetailPanel({ detail, tab, onTabChange, onFeedback, onBack
         ref={ref}
         tabIndex={-1}
         aria-label="Review detail"
-        className="flex h-full items-center justify-center p-10 text-center outline-none"
+        className="flex h-full flex-col items-center justify-center gap-3 p-10 text-center outline-none"
       >
-        <p className="text-[13px] text-muted-foreground">Select a review to see its findings and pipeline.</p>
+        <p className="text-[13px] text-muted-foreground">{emptyLabel}</p>
+        {onBack ? (
+          <Button size="sm" variant="outline" onClick={onBack}>
+            Back to reviews
+          </Button>
+        ) : null}
       </section>
     );
   }

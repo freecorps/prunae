@@ -603,9 +603,19 @@ export function PrunaeEmberProvider({
       if (era !== sessionEraRef.current) throw new SessionEndedError();
       return answer;
     };
+    /** Tokens name the server's active organization, and open only that one: it has to be the one on the screen. */
+    const backToShown = async () => {
+      if (era !== sessionEraRef.current) return;
+      const turn = inTurn(async () => {
+        const shown = shownOrgRef.current ?? activeOrg?.id;
+        if (shown && shown !== serverOrgRef.current && !shown.startsWith("personal_")) await activateOrg(shown);
+      });
+      await turn.catch(() => undefined);
+    };
     try {
       const ghToken = await mine(api.githubAccessToken(() => era === sessionEraRef.current));
       if (!ghToken) {
+        if (activeOrg?.id !== sessionOrgId) await backToShown();
         return {
           ok: false,
           syncedOrgs: 0,
@@ -650,6 +660,7 @@ export function PrunaeEmberProvider({
               match = renamed;
               currentOrgs = currentOrgs.map((o) => (o.id === placeholder.id ? renamed : o));
               claimedPlaceholder = true;
+              preferredOrgId = renamed.id;
               syncedOrgs++;
             }
           }
@@ -703,8 +714,16 @@ export function PrunaeEmberProvider({
       const refreshed = (await mine(api.listOrganizations())) ?? currentOrgs;
       const settle = inTurn(async () => {
         const picked = pickedOrgRef.current;
-        // Those the user is still a member of, the one to end on first.
-        const wanted = [picked, preferredOrgId, activeOrgId, serverOrgRef.current, sessionOrgId];
+        // Those the user is still a member of, the one to end on first. The organization of the last visit stays, unless
+        // the placeholder just became a GitHub organization.
+        const wanted = [
+          picked,
+          claimedPlaceholder ? preferredOrgId : null,
+          activeOrgId,
+          preferredOrgId,
+          serverOrgRef.current,
+          sessionOrgId,
+        ];
         const ids = refreshed.map((o) => o.id);
         const [target = null, back = null] = new Set([
           ...wanted.filter((id) => id !== null && ids.includes(id)),
@@ -729,6 +748,8 @@ export function PrunaeEmberProvider({
       if (failure !== null && !linkedAny) return { ok: false, syncedOrgs, syncedRepos, error: failure };
       return { ok: true, syncedOrgs, syncedRepos };
     } catch (error) {
+      // The loop above may have left the server on another organization.
+      await backToShown();
       return {
         ok: false,
         syncedOrgs: 0,
@@ -736,7 +757,7 @@ export function PrunaeEmberProvider({
         error: error instanceof Error ? error.message : "Could not sync GitHub organizations.",
       };
     }
-  }, [activeOrgId, api, client, inTurn, runInOrg, session, sessionOrgId, showOrg, switchOrg]);
+  }, [activateOrg, activeOrg, activeOrgId, api, client, inTurn, runInOrg, session, sessionOrgId, showOrg, switchOrg]);
 
   // Once per signed-in user session, discover GitHub orgs & installations automatically in the background.
   useEffect(() => {

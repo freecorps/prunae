@@ -10,6 +10,7 @@ import {
   formatUsd,
   providerPlans,
   type AllowanceGauge,
+  type DataStatus,
   type EndpointRow,
   type EndpointUsage,
 } from "@/lib/use-costs-data";
@@ -21,6 +22,8 @@ const WARN_RATIO = 0.85;
 export interface AllowancePanelProps {
   endpoint: EndpointRow;
   usage: EndpointUsage | undefined;
+  /** The gauges stay blank until the usage is `ready`. */
+  usageStatus: DataStatus;
   now: number;
 }
 
@@ -28,7 +31,7 @@ export interface AllowancePanelProps {
  * The provider’s allowance windows (monthly for RouterPlus, 5 hours and/or 7 days for OpenDesign),
  * estimated from Prunae's own usage ledger, next to how the plan's concurrency splits between review and chat lanes.
  */
-export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
+export function AllowancePanel({ endpoint, usage, usageStatus, now }: AllowancePanelProps) {
   const gauges = allowanceGauges(endpoint, usage);
   const plan = providerPlans(endpoint.provider).find((p) => p.id === endpoint.planId);
   return (
@@ -59,9 +62,24 @@ export function AllowancePanel({ endpoint, usage, now }: AllowancePanelProps) {
           gauges.length > 1 && "lg:grid-cols-[1fr_1fr_1.15fr]",
         )}
       >
-        {gauges.map((gauge) => (
-          <AllowanceMeter key={gauge.id} gauge={gauge} now={now} />
-        ))}
+        {gauges.map((gauge) =>
+          usageStatus === "ready" ? (
+            <AllowanceMeter key={gauge.id} gauge={gauge} now={now} />
+          ) : (
+            <div
+              key={gauge.id}
+              className="bg-card px-4 py-3.5"
+              data-testid={`gauge-${gauge.id}`}
+              aria-busy={usageStatus === "loading"}
+            >
+              <h3 className="text-[12px] text-muted-foreground">{gauge.label}</h3>
+              <p className="mt-1.5 font-mono text-xl tracking-tight text-muted-foreground">—</p>
+              <p className="mt-1 text-[11.5px] text-muted-foreground">
+                {usageStatus === "loading" ? "Loading usage…" : "Usage could not be loaded."}
+              </p>
+            </div>
+          ),
+        )}
         <LaneSlots endpoint={endpoint} planLabel={plan?.label} wide={gauges.length > 1} />
       </div>
     </section>

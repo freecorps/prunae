@@ -2,7 +2,10 @@ export interface OnboardingRepo {
   id: string;
   fullName: string;
   language: string;
-  openPulls: number;
+  /** Absent when it is not known: Prunae only sees the pull requests it reviewed. */
+  openPulls?: number;
+  /** The saved auto-review setting. */
+  autoReview?: boolean;
 }
 
 /** Repositories shown in the preview workspace before a GitHub App installation exists. */

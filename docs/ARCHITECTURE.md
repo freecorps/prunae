@@ -461,10 +461,12 @@ subscription never scans it. `ember/rollups.ts` holds the read models:
   transaction that ends the review. Until then review lists and repository costs leave that run's cost out, and the
   pulse shows the hour in progress as of the last review that ended.
 - **Counters.** Version 2 of `pulseCounts` counts publication separately from helpful votes, dismissals and
-  verified fixes. Each finding has at most one current vote. Resolving a thread supplies no vote. The wire
-  field `precision` means helpful votes divided by all explicit votes, or null when unrated. The UI calls it
-  Helpful votes. Coverage counts distinct repository/PR pairs with a completed round covering at least one
-  file among PRs with a non-canceled round in the same rolling week. This includes partial coverage.
+  verified fixes. Each finding has at most one current vote. Dismissing a finding also dismisses the other published
+  locations of the same issue in its review (`findings.dismissedWith`), and the vote counts once. Resolving a thread
+  supplies no vote. The wire field `precision` means helpful votes divided by all explicit votes, or null when
+  unrated. The UI calls it Helpful votes. Coverage counts distinct repository/PR pairs with a completed round
+  covering at least one file among PRs with a non-canceled round in the same rolling week. This includes partial
+  coverage.
   Before a tenant finishes its one-time migration, the query recomputes unversioned rows from up to 4,000
   findings. Reaching the review scan bound or exhausting the finding budget sets `feedbackPartial`.
   The dashboard then hides the affected ratios. Legacy dismissed rows without publication evidence stay

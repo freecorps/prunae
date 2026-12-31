@@ -1,10 +1,11 @@
 import { ROUTERPLUS_MODEL } from "@freecorps/prunae-core";
 import { useMutation, useQueryState } from "@freecorps/ember-react";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSession } from "@/lib/session";
 import {
   COSTS_REFS,
   CostsDataContext,
+  defaultModelRoles,
   defaultRoles,
   MODEL_ROLES,
   patchRole,
@@ -16,9 +17,9 @@ import {
   toEndpointRow,
   toUpdateArgs,
   type CostsDataValue,
+  type DataStatus,
   type EndpointRow,
   type LiveModelRoleDoc,
-  type ModelRole,
   type MutationOutcome,
   type RoleAssignment,
 } from "@/lib/use-costs-data";
@@ -60,24 +61,26 @@ function errorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
+type RolesChange = (roles: readonly RoleAssignment[]) => RoleAssignment[];
+
+function dataStatus({ status }: { status: string }): DataStatus {
+  return status === "success" ? "ready" : status === "error" ? "unavailable" : "loading";
+}
+
 /** Role assignments per org, kept in this browser; defaults follow the first enabled endpoint once one exists. */
 function useRoleAssignments(orgKey: string, endpoints: readonly EndpointRow[]) {
   const [stored, setStored] = useState<RoleAssignment[] | null>(() => readStoredRoles(orgKey));
   const roles = useMemo(() => stored ?? defaultRoles(endpoints), [stored, endpoints]);
-  const setRole = useCallback(
-    (role: ModelRole, patch: Partial<Omit<RoleAssignment, "role">>) => {
-      const next = patchRole(roles, role, patch);
+  const changeRoles = useCallback(
+    async (change: RolesChange): Promise<MutationOutcome> => {
+      const next = change(roles);
       storeRoles(orgKey, next);
       setStored(next);
+      return { ok: true };
     },
     [orgKey, roles],
   );
-  const routeReviews = (endpointId: string, model: string) => {
-    const next = roles.map((r) => (r.role === "review" || r.role === "critique" ? { ...r, endpointId, model } : r));
-    storeRoles(orgKey, next);
-    setStored(next);
-  };
-  return { roles, setRole, routeReviews };
+  return { roles, changeRoles };
 }
 
 /* -------------------------------------------------------------------------------------------------------------------
@@ -129,8 +132,9 @@ function LiveCostsData({
   const remove = useMutation(COSTS_REFS.endpointsRemove, { shard });
   const clearExhausted = useMutation(COSTS_REFS.endpointsClearExhausted, { shard });
   const saveModelRoles = useMutation(COSTS_REFS.endpointsSetModelRoles, { shard });
-  const { reviews } = useReviewsData();
-  const [optimisticRoles, setOptimisticRoles] = useState<RoleAssignment[] | null>(null);
+  const { reviews, reviewsLoading, error: reviewsError } = useReviewsData();
+  /** Role changes shown before the server confirmed them, oldest first. */
+  const [pendingRoles, setPendingRoles] = useState<readonly RolesChange[]>([]);
 
   const endpoints = useMemo(
     () => (endpointsState.status === "success" ? endpointsState.data.map(toEndpointRow) : []),
@@ -144,29 +148,48 @@ function LiveCostsData({
     () => (serverRolesState.status === "success" ? mergeServerRoles(serverRolesState.data, endpoints) : null),
     [endpoints, serverRolesState],
   );
+  const savedRoles = useMemo(() => serverRoles ?? defaultRoles(endpoints), [endpoints, serverRoles]);
   const roles = useMemo(
-    () => optimisticRoles ?? serverRoles ?? defaultRoles(endpoints),
-    [endpoints, optimisticRoles, serverRoles],
+    () => pendingRoles.reduce<RoleAssignment[]>((current, change) => change(current), savedRoles),
+    [pendingRoles, savedRoles],
   );
-  const setRole = useCallback(
-    (role: ModelRole, patch: Partial<Omit<RoleAssignment, "role">>) => {
-      const next = patchRole(roles, role, patch);
-      setOptimisticRoles(next);
-      storeRoles(orgKey, next);
-      void saveModelRoles
-        .safe({
+  const rolesStatus = endpointsState.status === "success" ? dataStatus(serverRolesState) : dataStatus(endpointsState);
+  const confirmedRoles = useRef(savedRoles);
+  useEffect(() => {
+    confirmedRoles.current = savedRoles;
+  }, [savedRoles]);
+  const roleSaves = useRef<Promise<unknown>>(Promise.resolve());
+  // A save writes all four roles, so saves run one at a time, each over what the server last confirmed: a refused
+  // change disappears from the screen and never travels with the next one.
+  const changeRoles = useCallback(
+    (change: RolesChange): Promise<MutationOutcome> => {
+      if (rolesStatus !== "ready") {
+        return Promise.resolve({ ok: false, error: "The current model roles are not loaded." });
+      }
+      setPendingRoles((pending) => [...pending, change]);
+      const save = roleSaves.current.then(async (): Promise<MutationOutcome> => {
+        const next = change(confirmedRoles.current);
+        const result = await saveModelRoles.safe({
           roles: next.map((r) => ({
             role: r.role,
             ...(r.endpointId ? { endpointId: r.endpointId } : {}),
             model: r.model,
             reasoning: r.reasoning,
           })),
-        })
-        .then((res) => {
-          if (res.ok) setOptimisticRoles(null);
         });
+        if (result.ok) {
+          confirmedRoles.current = next;
+          storeRoles(orgKey, next);
+        }
+        setPendingRoles((pending) => pending.filter((other) => other !== change));
+        return result.ok
+          ? { ok: true }
+          : { ok: false, error: errorMessage(result.error, "The API did not accept the change.") };
+      });
+      roleSaves.current = save;
+      return save;
     },
-    [orgKey, roles, saveModelRoles],
+    [orgKey, rolesStatus, saveModelRoles],
   );
 
   const recentReviewIds = useMemo(() => reviews.slice(0, SPEND_REVIEW_LIMIT).map((r) => r.id), [reviews]);
@@ -177,6 +200,13 @@ function LiveCostsData({
   );
   const stages = breakdown.status === "success" ? breakdown.data : undefined;
   const spend = useMemo(() => spendFromReviews(stages ?? []), [stages]);
+  const spendStatus: DataStatus = reviewsLoading
+    ? "loading"
+    : recentReviewIds.length > 0
+      ? dataStatus(breakdown)
+      : reviewsError
+        ? "unavailable"
+        : "ready";
   const watchSpend = useCallback((on: boolean) => setWatchers((n) => Math.max(0, n + (on ? 1 : -1))), []);
 
   const outcome = useCallback(
@@ -192,9 +222,11 @@ function LiveCostsData({
       ? errorMessage(endpointsState.error, "Could not load endpoints.")
       : usageState.status === "error"
         ? errorMessage(usageState.error, "Could not load usage.")
-        : breakdown.status === "error"
-          ? errorMessage(breakdown.error, "Could not load the spend breakdown.")
-          : null;
+        : serverRolesState.status === "error"
+          ? errorMessage(serverRolesState.error, "Could not load the model roles.")
+          : breakdown.status === "error"
+            ? errorMessage(breakdown.error, "Could not load the spend breakdown.")
+            : null;
 
   const value = useMemo<CostsDataValue>(
     () => ({
@@ -204,12 +236,21 @@ function LiveCostsData({
       error,
       endpoints,
       usage,
+      usageStatus: dataStatus(usageState),
       spend,
       spendScope: `Recent ${Math.min(SPEND_REVIEW_LIMIT, recentReviewIds.length)} reviews`,
+      spendStatus,
       roles,
-      setRole,
+      rolesStatus,
+      setRole: (role, patch) => changeRoles((current) => patchRole(current, role, patch)),
+      setDefaultModel: (endpoint, model) => changeRoles((current) => defaultModelRoles(current, endpoint, model)),
       watchSpend,
-      createEndpoint: (input) => outcome(create.safe(toCreateArgs(input)), "The API did not accept the endpoint."),
+      createEndpoint: async (input) => {
+        const result = await create.safe(toCreateArgs(input));
+        return result.ok
+          ? { ok: true, endpointId: result.value }
+          : { ok: false, error: errorMessage(result.error, "The API did not accept the endpoint.") };
+      },
       updateEndpoint: (endpointId, input) =>
         outcome(update.safe(toUpdateArgs(endpointId, input)), "The API did not accept the change."),
       setEndpointEnabled: (endpointId, enabled) =>
@@ -223,10 +264,13 @@ function LiveCostsData({
       error,
       endpoints,
       usage,
+      usageState,
       spend,
+      spendStatus,
       recentReviewIds.length,
       roles,
-      setRole,
+      rolesStatus,
+      changeRoles,
       watchSpend,
       outcome,
       create,
@@ -241,12 +285,9 @@ function LiveCostsData({
 
 /** A live session without a realtime client (server render, tests): honest empty data, never preview fixtures. */
 function UnavailableCostsData({ orgKey, children }: { orgKey: string; children: ReactNode }) {
-  const { roles, setRole } = useRoleAssignments(orgKey, []);
+  const { roles } = useRoleAssignments(orgKey, []);
   const value = useMemo<CostsDataValue>(() => {
-    const unavailable = async (): Promise<MutationOutcome> => ({
-      ok: false,
-      error: "The Prunae API is not connected.",
-    });
+    const unavailable = async () => ({ ok: false as const, error: "The Prunae API is not connected." });
     return {
       mode: "live",
       loading: false,
@@ -254,10 +295,14 @@ function UnavailableCostsData({ orgKey, children }: { orgKey: string; children: 
       error: null,
       endpoints: [],
       usage: {},
+      usageStatus: "unavailable",
       spend: [],
       spendScope: "Recent reviews",
+      spendStatus: "unavailable",
       roles,
-      setRole,
+      rolesStatus: "unavailable",
+      setRole: unavailable,
+      setDefaultModel: unavailable,
       watchSpend: () => {},
       createEndpoint: unavailable,
       updateEndpoint: unavailable,
@@ -265,7 +310,7 @@ function UnavailableCostsData({ orgKey, children }: { orgKey: string; children: 
       removeEndpoint: unavailable,
       clearExhausted: unavailable,
     };
-  }, [roles, setRole]);
+  }, [roles]);
   return <CostsDataContext.Provider value={value}>{children}</CostsDataContext.Provider>;
 }
 
@@ -275,7 +320,7 @@ function UnavailableCostsData({ orgKey, children }: { orgKey: string; children: 
 
 function PreviewCostsData({ orgKey, children }: { orgKey: string; children: ReactNode }) {
   const [state, setState] = useState<PreviewCosts>(() => createPreviewCosts(Date.now()));
-  const { roles, setRole, routeReviews } = useRoleAssignments(orgKey, state.endpoints);
+  const { roles, changeRoles } = useRoleAssignments(orgKey, state.endpoints);
 
   const value = useMemo<CostsDataValue>(() => {
     const nameTaken = (name: string, self?: string) =>
@@ -287,18 +332,28 @@ function PreviewCostsData({ orgKey, children }: { orgKey: string; children: Reac
       error: null,
       endpoints: state.endpoints,
       usage: state.usage,
+      usageStatus: "ready",
       spend: state.spend,
       spendScope: "Last 7 days",
+      spendStatus: "ready",
       roles,
-      setRole,
+      rolesStatus: "ready",
+      setRole: (role, patch) => changeRoles((current) => patchRole(current, role, patch)),
+      setDefaultModel: (endpoint, model) => changeRoles((current) => defaultModelRoles(current, endpoint, model)),
       watchSpend: () => {},
       createEndpoint: async (input) => {
         if (nameTaken(input.name))
           return { ok: false, error: `An endpoint named "${input.name.trim()}" already exists` };
         const id = `ep_${Date.now().toString(36)}`;
         setState((s) => ({ ...s, endpoints: [...s.endpoints, endpointFromInput(id, input, Date.now())] }));
-        if (input.useForReviews) routeReviews(id, ROUTERPLUS_MODEL);
-        return { ok: true };
+        if (input.useForReviews) {
+          await changeRoles((current) =>
+            current.map((r) =>
+              r.role === "review" || r.role === "critique" ? { ...r, endpointId: id, model: ROUTERPLUS_MODEL } : r,
+            ),
+          );
+        }
+        return { ok: true, endpointId: id };
       },
       updateEndpoint: async (endpointId, input) => {
         if (nameTaken(input.name, endpointId)) {
@@ -342,7 +397,7 @@ function PreviewCostsData({ orgKey, children }: { orgKey: string; children: Reac
         return { ok: true };
       },
     };
-  }, [state, roles, setRole, routeReviews]);
+  }, [state, roles, changeRoles]);
 
   return <CostsDataContext.Provider value={value}>{children}</CostsDataContext.Provider>;
 }

@@ -78,9 +78,13 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   const searchRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState<ReviewFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The review opened because nothing was picked. It stays open when a newer one arrives above it.
+  const [autoId, setAutoId] = useState<string | null>(null);
+  // The review of a deep link until the list has it. Older reviews never get there: they open on their own.
+  const [linkId, setLinkId] = useState<string | null>(() => readHashParam("review"));
   // The tab someone picked sticks while they move through reviews; until then each review opens on its default.
   const [chosenTab, setChosenTab] = useState<DetailTab | null>(null);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(!desktop && linkId !== null);
   const listRef = useRef<HTMLUListElement>(null);
   const detailRef = useRef<HTMLElement>(null);
 
@@ -119,7 +123,10 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   );
 
   // The selection follows the filter: a review that falls out of the list hands selection to the first visible one.
-  const activeId = visible.some((r) => r.id === selectedId) ? selectedId : (visible[0]?.id ?? null);
+  const isVisible = (id: string | null) => visible.some((r) => r.id === id);
+  const activeId =
+    linkId ?? (isVisible(selectedId) ? selectedId : isVisible(autoId) ? autoId : (visible[0]?.id ?? null));
+  if (!linkId && !data.reviewsLoading && !isVisible(selectedId) && autoId !== activeId) setAutoId(activeId);
   const detail = useReviewDetail(activeId);
   const tab = chosenTab ?? defaultDetailTab(activeId ? detail : null);
 
@@ -130,41 +137,62 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
 
   // Deep links (`#/reviews?review=<id>`, from ⌘K or a shared URL): each link is applied once, when its review is in
   // the snapshot; it selects the review and widens the filters if they would hide it.
-  const pendingLink = useRef<string | null>(readHashParam("review"));
+  const pendingLink = useRef<string | null>(linkId);
+  /** Leaves a link whose review is not in the list. */
+  const dropLink = useCallback(() => {
+    if (pendingLink.current === null) return;
+    pendingLink.current = null;
+    setLinkId(null);
+    window.history.replaceState(window.history.state, "", "#/reviews");
+  }, []);
   function pickRepository(value: string) {
     const repo = value === "all" ? null : value;
     const linkedId = readHashParam("review");
     if (repo && linkedId) {
-      const linked = data.reviews.find((r) => r.id === linkedId);
-      if (!linked) {
+      const linked =
+        data.reviews.find((r) => r.id === linkedId) ?? (detail?.review.id === linkedId ? detail.review : undefined);
+      if (linkId && detail === null) {
+        dropLink();
+      } else if (!linked) {
         // Repository options arrive before their reviews. Remember which choice takes
         // precedence for this history entry, even if the page reloads before delivery.
         window.history.replaceState({ ...window.history.state, pickedRepo: repo }, "");
       } else if (linked.repoFullName !== repo) {
         pendingLink.current = null;
+        setLinkId(null);
         window.history.replaceState(window.history.state, "", "#/reviews");
       }
     }
     onRepoFilterChange?.(repo);
   }
-  const latest = useRef({ reviews: data.reviews, filter, repoFilter, desktop, onRepoFilterChange });
+  // Without the repositories, a detail does not say which one it belongs to.
+  const linkedDetail = data.loading ? undefined : detail?.review;
+  const latest = useRef({ reviews: data.reviews, linkedDetail, filter, repoFilter, desktop, onRepoFilterChange });
   useEffect(() => {
-    latest.current = { reviews: data.reviews, filter, repoFilter, desktop, onRepoFilterChange };
+    latest.current = { reviews: data.reviews, linkedDetail, filter, repoFilter, desktop, onRepoFilterChange };
   });
   const followLink = useCallback(() => {
     const id = pendingLink.current;
     const state = latest.current;
-    const review = id ? state.reviews.find((r) => r.id === id) : undefined;
+    const listed = id ? state.reviews.find((r) => r.id === id) : undefined;
+    const review = listed ?? (state.linkedDetail?.id === id ? state.linkedDetail : undefined);
     if (!id || !review) return;
-    pendingLink.current = null;
     if (window.history.state?.pickedRepo) {
       const { pickedRepo, ...rest } = window.history.state;
       if (pickedRepo === state.repoFilter && review.repoFullName !== pickedRepo) {
+        pendingLink.current = null;
+        setLinkId(null);
         window.history.replaceState(rest, "", "#/reviews");
         return;
       }
       window.history.replaceState(rest, "");
     }
+    if (!listed) {
+      if (state.repoFilter && review.repoFullName !== state.repoFilter) state.onRepoFilterChange?.(null);
+      return;
+    }
+    pendingLink.current = null;
+    setLinkId(null);
     setQuery("");
     setSelectedId(id);
     if (state.repoFilter && review.repoFullName !== state.repoFilter) state.onRepoFilterChange?.(null);
@@ -174,7 +202,10 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   }, []);
   useEffect(() => {
     const onHashChange = () => {
-      pendingLink.current = readHashParam("review");
+      const id = readHashParam("review");
+      pendingLink.current = id;
+      setLinkId(id);
+      if (id && !latest.current.desktop) setMobileDetailOpen(true);
       followLink();
     };
     window.addEventListener("hashchange", onHashChange);
@@ -182,15 +213,20 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
   }, [followLink]);
   useEffect(() => {
     followLink();
-  }, [data.reviews, followLink]);
+  }, [data.reviews, linkedDetail, followLink]);
 
   const select = useCallback(
     (id: string) => {
+      dropLink();
       setSelectedId(id);
       if (!desktop) setMobileDetailOpen(true);
     },
-    [desktop],
+    [desktop, dropLink],
   );
+  const changeMobileDetail = (open: boolean) => {
+    if (!open) dropLink();
+    setMobileDetailOpen(open);
+  };
 
   const move = useCallback(
     (step: 1 | -1) => {
@@ -198,12 +234,13 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
       const index = visible.findIndex((r) => r.id === activeId);
       const next = visible[Math.min(visible.length - 1, Math.max(0, index + step))];
       if (!next) return;
+      dropLink();
       setSelectedId(next.id);
       const row = document.getElementById(`review-option-${next.id}`);
       row?.scrollIntoView?.({ block: "nearest" });
       if (listRef.current?.contains(document.activeElement)) row?.focus();
     },
-    [activeId, visible],
+    [activeId, dropLink, visible],
   );
 
   useEffect(() => {
@@ -239,8 +276,9 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
 
   const split = useDefaultLayout({ id: "prunae-reviews-split", storage: splitStorage });
 
-  const emptyLabel =
-    repoFilter && inRepo.length === 0
+  const emptyLabel = data.error
+    ? "Reviews could not be loaded."
+    : repoFilter && inRepo.length === 0
       ? `No reviews yet for ${repoFilter}.`
       : data.reviews.length === 0
         ? data.mode === "live"
@@ -299,13 +337,21 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
           </button>
         ) : null}
       </div>
+      {data.error ? (
+        <p
+          role="alert"
+          className="mx-3 mt-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs"
+        >
+          Some reviews may be missing: {data.error}
+        </p>
+      ) : null}
       <div className="relative min-h-0 flex-1 overflow-y-auto">
         <ReviewList
           ref={listRef}
           reviews={visible}
           selectedId={desktop ? activeId : mobileDetailOpen ? activeId : null}
           onSelect={select}
-          loading={data.loading}
+          loading={data.loading || (data.reviewsLoading && visible.length === 0)}
           emptyLabel={emptyLabel}
         />
       </div>
@@ -320,7 +366,8 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
       tab={tab}
       onTabChange={setChosenTab}
       onFeedback={data.sendFeedback}
-      {...(desktop ? {} : { onBack: () => setMobileDetailOpen(false) })}
+      {...(linkId ? { emptyLabel: "This review was not found in this organization." } : {})}
+      {...(desktop ? {} : { onBack: () => changeMobileDetail(false) })}
     />
   );
 
@@ -356,7 +403,7 @@ export function ReviewsView({ repoFilter = null, onRepoFilterChange }: ReviewsVi
       ) : (
         <>
           <div className="min-h-0 flex-1">{list}</div>
-          <Drawer open={mobileDetailOpen && activeId !== null} onOpenChange={setMobileDetailOpen}>
+          <Drawer open={mobileDetailOpen && activeId !== null} onOpenChange={changeMobileDetail}>
             <DrawerContent className="h-dvh pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=bottom]:max-h-dvh data-[vaul-drawer-direction=bottom]:rounded-none">
               <DrawerTitle className="sr-only">Review detail</DrawerTitle>
               <DrawerDescription className="sr-only">

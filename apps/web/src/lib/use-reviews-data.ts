@@ -219,6 +219,10 @@ export interface ReviewsDataValue {
   mode: ReviewsDataMode;
   /** True until the first live snapshot of the repository list arrives. */
   loading: boolean;
+  /** True until every repository's reviews arrived (or failed): `reviews` may still be missing some. */
+  reviewsLoading: boolean;
+  /** Set when the live API refused the repositories or some repository's reviews. */
+  error: string | null;
   repositories: RepositoryRow[];
   /** Newest first, across every repository of the active org. */
   reviews: ReviewRow[];

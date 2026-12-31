@@ -84,11 +84,14 @@ const Muted = ({ children }: { children: ReactNode }) => <span className="text-m
 export function KpiStrip({
   pulse,
   allowance,
+  allowanceKnown = true,
   now,
   loading,
 }: {
   pulse: OrgPulse | null;
   allowance: AllowanceGauge | undefined;
+  /** False while the endpoints or their usage are not loaded. */
+  allowanceKnown?: boolean;
   now: number;
   loading: boolean;
 }) {
@@ -230,7 +233,9 @@ export function KpiStrip({
               </p>
             </div>
           ) : (
-            <p className="text-[11.5px] leading-snug text-muted-foreground">Only plan endpoints have an allowance.</p>
+            <p className="text-[11.5px] leading-snug text-muted-foreground">
+              {allowanceKnown ? "Only plan endpoints have an allowance." : "Usage not loaded."}
+            </p>
           )
         }
       />

@@ -56,6 +56,10 @@ describe("quality scoring", () => {
     expect(formatLatency(840)).toBe("840ms");
     expect(formatLatency(12_400)).toBe("12.4s");
     expect(formatLatency(125_000)).toBe("2m 05s");
+    // Rounding up never leaves the unit it started in.
+    expect(formatLatency(999.7)).toBe("1.0s");
+    expect(formatLatency(59_960)).toBe("1m 00s");
+    expect(formatLatency(119_600)).toBe("2m 00s");
   });
 
   it("counts matched / new / dropped findings by ground truth", () => {

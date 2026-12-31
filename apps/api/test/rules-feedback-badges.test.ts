@@ -249,6 +249,54 @@ describe("finding feedback", () => {
     expect(proposal.rule).toContain('Do not report "Unused import"');
     expect(proposal.pathGlob).toBe("src/http/**");
   });
+
+  it("dismisses and restores every published location of an issue in its review, as one vote", async () => {
+    const { shard, repoIds } = await install("Groupco", 8103, [{ id: 81_003, name: "api" }]);
+    const repoId = repoIds.api!;
+    const reviewId = await seedReview(shard, repoId, { prNumber: 1 });
+    const otherReview = await seedReview(shard, repoId, { prNumber: 1 });
+    const ruleId = await ok("mutation", "rules:create", { rule: "Validate every request body before using it.", source: "manual", active: true }, shard);
+    const group = { publication: "inline", groupKey: "correctness:x", githubCommentId: 77, severity: "high", ruleId };
+    const a = await seedFinding(shard, repoId, reviewId, { ...group, path: "src/a.ts" });
+    const b = await seedFinding(shard, repoId, reviewId, { ...group, path: "src/b.ts" });
+    const fixed = await seedFinding(shard, repoId, reviewId, { ...group, path: "src/c.ts", status: "resolved" });
+    const nit = await seedFinding(shard, repoId, reviewId, { groupKey: "correctness:x", path: "src/d.ts", status: "draft" });
+    const elsewhere = await seedFinding(shard, repoId, otherReview, group);
+    const unrelated = await seedFinding(shard, repoId, reviewId, { ...group, groupKey: "correctness:y", githubCommentId: 78 });
+    const state = async (id: string) => {
+      const f = (await rows(shard, "findings")).find((row) => row._id === id);
+      return [f.status, f.feedback ?? null];
+    };
+    const counts = async () => (await rows(shard, "reviews")).find((r) => r._id === reviewId).pulseCounts;
+    const outcome = async () => ({
+      proposals: (await ok("query", "rules:list", {}, shard)).filter((r: any) => r.source === "feedback").length,
+      dismissCount: (await ok("query", "rules:list", {}, shard)).find((r: any) => r._id === ruleId).dismissCount,
+      rejected: (await rows(shard, "rejectedFindings")).map((r) => r.findingId).sort(),
+    });
+
+    await ok("mutation", "findings:feedback", { findingId: b, feedback: "dismiss" }, shard);
+    expect(await state(b)).toEqual(["dismissed", "dismiss"]);
+    expect(await state(a)).toEqual(["dismissed", null]);
+    expect(await state(fixed)).toEqual(["resolved", null]);
+    expect(await state(nit)).toEqual(["draft", null]);
+    expect(await state(elsewhere)).toEqual(["posted", null]);
+    expect(await state(unrelated)).toEqual(["posted", null]);
+    expect(await counts()).toMatchObject({ posted: 4, accepted: 0, rejected: 1 });
+    const once = { proposals: 1, dismissCount: 1, rejected: [a, b].sort() };
+    expect(await outcome()).toEqual(once);
+    expect((await ok("query", "digests:generate", { orgName: "Groupco", days: 7 }, shard)).data.findings.dismissed).toBe(1);
+
+    // The shared comment gets a 👎 as well: it resolves to the first location, and still is the same dismissal.
+    await run("findings:feedbackFromReaction", { githubRepoId: 81_003, prNumber: 1, githubCommentId: 77, content: "-1", user: "dev" }, shard);
+    expect(await counts()).toMatchObject({ rejected: 1 });
+    expect(await outcome()).toEqual(once);
+
+    await ok("mutation", "findings:feedback", { findingId: a, feedback: "helpful" }, shard);
+    expect(await state(a)).toEqual(["posted", null]);
+    expect(await state(b)).toEqual(["posted", "helpful"]);
+    expect(await counts()).toMatchObject({ accepted: 1, rejected: 0 });
+    expect((await outcome()).rejected).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -418,6 +466,17 @@ describe("reviews:listRecent", () => {
     expect(recent.map((r: any) => r._id)).toEqual([newest, middle, old]);
     expect(recent.map((r: any) => r.repoFullName)).toEqual(["recentco/beta", "recentco/alpha", "recentco/alpha"]);
     expect(await ok("query", "reviews:listRecent", { limit: 1 }, shard)).toHaveLength(1);
+  });
+
+  it("lists a repository's reviews by when they started, not by pull request number", async () => {
+    const { shard, repoIds } = await install("Oldprco", 8302, [{ id: 83_003, name: "alpha" }]);
+    const now = Date.now();
+    for (let i = 0; i < 50; i++) await seedReview(shard, repoIds.alpha!, { prNumber: 100 + i, startedAt: now - 60_000 + i });
+    const newest = await seedReview(shard, repoIds.alpha!, { prNumber: 3, startedAt: now, status: "reviewing" });
+    const list = await ok("query", "reviews:listByRepo", { repoId: repoIds.alpha }, shard);
+    expect(list).toHaveLength(50);
+    expect(list[0]._id).toBe(newest);
+    expect(list.map((r: any) => r.prNumber).slice(1, 3)).toEqual([149, 148]);
   });
 });
 

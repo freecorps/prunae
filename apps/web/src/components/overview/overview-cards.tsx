@@ -66,10 +66,13 @@ export function NeedsAttention({
   reviews,
   pendingRules,
   now,
+  unknown = null,
 }: {
   reviews: readonly ReviewRow[];
   pendingRules: number;
   now: number;
+  /** Why an empty list says nothing yet (still loading, or the query failed). */
+  unknown?: string | null;
 }) {
   const shown = reviews.slice(0, ATTENTION_LIMIT);
   const total = reviews.length + pendingRules;
@@ -85,7 +88,7 @@ export function NeedsAttention({
     >
       {total === 0 ? (
         <p className="px-4 py-8 text-center text-[13px] text-muted-foreground">
-          Nothing needs you right now. Reviews that request changes, stop partway or fail show up here.
+          {unknown ?? "Nothing needs you right now. Reviews that request changes, stop partway or fail show up here."}
         </p>
       ) : (
         <ul className="divide-y divide-border">
@@ -148,7 +151,16 @@ const CHEVRON_CLASS =
  * Live
  * ----------------------------------------------------------------------------------------------------------------- */
 
-export function LiveCard({ reviews, now }: { reviews: readonly ReviewRow[]; now: number }) {
+export function LiveCard({
+  reviews,
+  now,
+  unknown = null,
+}: {
+  reviews: readonly ReviewRow[];
+  now: number;
+  /** As in `NeedsAttention`. */
+  unknown?: string | null;
+}) {
   const reduce = useReducedMotion();
   return (
     <OverviewCard
@@ -159,12 +171,14 @@ export function LiveCard({ reviews, now }: { reviews: readonly ReviewRow[]; now:
             <LiveDot pulse />
             <span className="font-mono tabular-nums">{reviews.length}</span> running
           </span>
-        ) : (
+        ) : unknown ? null : (
           <span>idle</span>
         )
       }
     >
-      {reviews.length === 0 ? (
+      {reviews.length === 0 && unknown ? (
+        <p className="px-4 py-6 text-[12.5px] text-muted-foreground">{unknown}</p>
+      ) : reviews.length === 0 ? (
         <p className="px-4 py-6 text-[12.5px] text-muted-foreground">
           No reviews running. A push to an auto-review repository or <span className="font-mono">@prunae review</span>{" "}
           starts one.

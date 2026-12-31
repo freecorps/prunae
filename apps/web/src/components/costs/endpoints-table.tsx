@@ -19,6 +19,8 @@ import { cn } from "@/lib/utils";
 export interface EndpointsTableProps {
   endpoints: readonly EndpointRow[];
   usage: Readonly<Record<string, EndpointUsage>>;
+  /** False while the usage is not loaded: the spend then shows as a dash. */
+  usageKnown?: boolean;
   loading: boolean;
   emptyLabel: string;
   onEdit: (endpoint: EndpointRow) => void;
@@ -40,6 +42,7 @@ const HEAD = "h-9 text-[11px] font-medium tracking-wide uppercase";
 export function EndpointsTable({
   endpoints,
   usage,
+  usageKnown = true,
   loading,
   emptyLabel,
   onEdit,
@@ -192,7 +195,7 @@ export function EndpointsTable({
                     <span className="text-ember">{endpoint.lanes.chat - endpoint.lanes.review}</span>
                   </TableCell>
                   <TableCell className="text-right font-mono text-[12px] tabular-nums">
-                    {formatUsd(usage[endpoint.id]?.sevenDay.estimatedUsd ?? 0)}
+                    {usageKnown ? formatUsd(usage[endpoint.id]?.sevenDay.estimatedUsd ?? 0) : "—"}
                   </TableCell>
                   <TableCell>
                     <Switch

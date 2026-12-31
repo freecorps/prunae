@@ -306,6 +306,10 @@ export const ROLE_META: Record<ModelRole, { label: string; description: string; 
 };
 
 export type MutationOutcome = { ok: true } | { ok: false; error: string };
+export type CreateEndpointOutcome = { ok: true; endpointId: string } | { ok: false; error: string };
+
+/** Whether a value is known: until it is `ready`, zeros and defaults are not facts. */
+export type DataStatus = "loading" | "ready" | "unavailable";
 
 /* -------------------------------------------------------------------------------------------------------------------
  * Live Ember function references (`apps/api/ember/{endpoints,usage}.ts`, on the org shard)
@@ -435,7 +439,8 @@ export function spendFromReviews(reviews: readonly LiveReviewUsage[]): SpendSlic
         const key = `${stage.stage}\u0000${model}`;
         const slice = slices.get(key) ?? { stage: stage.stage, model, calls: 0, tokens: 0, usd: 0, credits: 0 };
         slice.calls += stage.calls * share;
-        slice.tokens += (stage.inputTokens + stage.outputTokens + stage.reasoningTokens) * share;
+        // Reasoning is a subset of the output tokens.
+        slice.tokens += (stage.inputTokens + stage.outputTokens) * share;
         slice.usd += stage.estimatedUsd * share;
         slice.credits += stage.estimatedPlanCredits * share;
         slices.set(key, slice);
@@ -578,17 +583,23 @@ export interface CostsDataValue {
   error: string | null;
   endpoints: EndpointRow[];
   usage: Record<string, EndpointUsage>;
+  usageStatus: DataStatus;
   /** Stage × model spend, and what it covers ("recent 20 reviews", "last 7 days"). */
   spend: SpendSlice[];
   spendScope: string;
+  spendStatus: DataStatus;
+  /** Defaults until `rolesStatus` is `ready`: a save before that is refused, it would overwrite the stored roles. */
   roles: RoleAssignment[];
-  createEndpoint: (input: EndpointInput) => Promise<MutationOutcome>;
+  rolesStatus: DataStatus;
+  createEndpoint: (input: EndpointInput) => Promise<CreateEndpointOutcome>;
   updateEndpoint: (endpointId: string, input: EndpointInput) => Promise<MutationOutcome>;
   setEndpointEnabled: (endpointId: string, enabled: boolean) => Promise<MutationOutcome>;
   removeEndpoint: (endpointId: string) => Promise<MutationOutcome>;
   /** Clears a spent-quota mark (the plan was topped up or reset early). */
   clearExhausted: (endpointId: string) => Promise<MutationOutcome>;
-  setRole: (role: ModelRole, patch: Partial<Omit<RoleAssignment, "role">>) => void;
+  setRole: (role: ModelRole, patch: Partial<Omit<RoleAssignment, "role">>) => Promise<MutationOutcome>;
+  /** Runs every role on one endpoint and model. */
+  setDefaultModel: (endpoint: Pick<EndpointRow, "id" | "provider">, model: string) => Promise<MutationOutcome>;
   /** Subscribes to the per-review spend breakdown (only the Costs view needs it). */
   watchSpend: (on: boolean) => void;
 }
@@ -618,6 +629,8 @@ export function useCostsDataWithSpend(): CostsDataValue {
  * ----------------------------------------------------------------------------------------------------------------- */
 
 const ROLES_STORAGE_PREFIX = "prunae-model-roles:";
+/** Mechanical work on OpenDesign Cloud runs on the cheapest model. */
+const OPENDESIGN_MECHANICAL_MODEL = "deepseek-v4.1-flash-eco";
 
 export function defaultRoles(endpoints: readonly EndpointRow[]): RoleAssignment[] {
   const primary = endpoints.find((e) => e.enabled) ?? endpoints[0];
@@ -626,8 +639,22 @@ export function defaultRoles(endpoints: readonly EndpointRow[]): RoleAssignment[
   return MODEL_ROLES.map((role) => ({
     role,
     endpointId: primary?.id ?? null,
-    model: role === "mechanical" && isOpenDesign ? "deepseek-v4.1-flash-eco" : model,
+    model: role === "mechanical" && isOpenDesign ? OPENDESIGN_MECHANICAL_MODEL : model,
     reasoning: ROLE_META[role].reasoning,
+  }));
+}
+
+/** Every role on one endpoint and model, keeping the reasoning already set per role. */
+export function defaultModelRoles(
+  roles: readonly RoleAssignment[],
+  endpoint: Pick<EndpointRow, "id" | "provider">,
+  model: string,
+): RoleAssignment[] {
+  return MODEL_ROLES.map((role) => ({
+    role,
+    endpointId: endpoint.id,
+    model: role === "mechanical" && endpoint.provider === "opendesign" ? OPENDESIGN_MECHANICAL_MODEL : model,
+    reasoning: roles.find((r) => r.role === role)?.reasoning ?? ROLE_META[role].reasoning,
   }));
 }
 

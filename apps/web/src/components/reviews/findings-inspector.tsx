@@ -11,8 +11,8 @@ import {
   findingLocation,
   githubCommentUrl,
   groupFindings,
-  isRunning,
   languageOf,
+  noFindingsLabel,
   SEVERITY_LABEL,
   type FindingGroup,
 } from "./format";
@@ -80,6 +80,9 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
   const sections = groupFindings(visible);
   const dismissed = groupFindings(userDismissed).flatMap((section) => section.groups);
   const [given, setGiven] = useState<Record<string, FindingFeedback>>({});
+  // The vote on an issue sits on one of its locations, not always the one shown.
+  const voteOf = ({ primary, also }: FindingGroup) =>
+    given[primary.id] ?? [primary, ...also].find((f) => f.feedback)?.feedback;
 
   const send = async (finding: FindingRow, feedback: FindingFeedback) => {
     setGiven((prev) => ({ ...prev, [finding.id]: feedback }));
@@ -103,9 +106,7 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
   if (sections.length === 0 && !dismissed.length && !dropped.length) {
     return (
       <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-[12.5px] text-muted-foreground">
-        {isRunning(detail.review.status)
-          ? "Findings appear here once the critique grades the drafts."
-          : "No findings: nothing in this diff was worth a comment."}
+        {noFindingsLabel(detail)}
       </p>
     );
   }
@@ -125,7 +126,7 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
                 <FindingItem
                   group={group}
                   detail={detail}
-                  given={given[group.primary.id] ?? group.primary.feedback}
+                  given={voteOf(group)}
                   onFeedback={(feedback) => void send(group.primary, feedback)}
                 />
               </li>
@@ -145,7 +146,7 @@ export function FindingsInspector({ detail, onFeedback }: FindingsInspectorProps
                 <FindingItem
                   group={group}
                   detail={detail}
-                  given={given[group.primary.id] ?? group.primary.feedback}
+                  given={voteOf(group)}
                   onFeedback={(feedback) => void send(group.primary, feedback)}
                 />
               </li>
@@ -331,7 +332,7 @@ function FindingItem({
             <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
               confidence {Math.round(finding.confidence * 100)}%
             </span>
-            {dismissed && finding.feedback === "dismiss" ? (
+            {finding.status === "dismissed" && given === "dismiss" ? (
               <Button type="button" size="sm" variant="ghost" onClick={() => onFeedback("helpful")}>
                 Mark helpful
               </Button>

@@ -14,6 +14,7 @@ import {
   ROLE_META,
   type EndpointRow,
   type ModelRole,
+  type MutationOutcome,
   type ProviderId,
   type ReasoningEffort,
   type RoleAssignment,
@@ -62,7 +63,9 @@ const REASONING_OPTIONS: readonly { value: ReasoningEffort; label: string }[] = 
 export interface ModelRolesProps {
   roles: readonly RoleAssignment[];
   endpoints: readonly EndpointRow[];
-  onChange: (role: ModelRole, patch: Partial<Omit<RoleAssignment, "role">>) => void;
+  onChange: (role: ModelRole, patch: Partial<Omit<RoleAssignment, "role">>) => Promise<MutationOutcome>;
+  /** The stored roles are not known (loading, or the query failed): what is shown are defaults. */
+  disabled?: boolean;
 }
 
 /**
@@ -81,6 +84,7 @@ function ModelRolesTable({
   roles,
   endpoints,
   onChange,
+  disabled = false,
   client,
   shard,
 }: ModelRolesProps & { client: ReturnType<typeof useSession>["client"]; shard: string | null }) {
@@ -169,6 +173,7 @@ function ModelRolesTable({
                 endpoint={endpoint}
                 endpoints={endpoints}
                 catalog={catalog}
+                disabled={disabled}
                 canRefresh={Boolean(shard && endpoint?.enabled)}
                 onRefresh={() => {
                   if (endpoint) void fetchModels(endpoint.id, true);
@@ -188,6 +193,7 @@ function RoleRow({
   endpoint,
   endpoints,
   catalog,
+  disabled,
   canRefresh,
   onRefresh,
   onChange,
@@ -196,6 +202,7 @@ function RoleRow({
   endpoint: EndpointRow | undefined;
   endpoints: readonly EndpointRow[];
   catalog: ModelCatalogState | undefined;
+  disabled: boolean;
   canRefresh: boolean;
   onRefresh: () => void;
   onChange: ModelRolesProps["onChange"];
@@ -223,6 +230,12 @@ function RoleRow({
 
   const multiplier = endpoint?.provider === "opendesign" ? OPENDESIGN_MULTIPLIERS[assignment.model] : undefined;
 
+  const save = async (patch: Partial<Omit<RoleAssignment, "role">>, saved: string) => {
+    const result = await onChange(assignment.role, patch);
+    if (result.ok) toast.success(saved);
+    else toast.error(`Couldn't update the ${meta.label} role`, { description: result.error });
+  };
+
   const commitModel = () => {
     const next = model.trim();
     if (next === assignment.model) {
@@ -234,9 +247,8 @@ function RoleRow({
       setCustomMode(false);
       return;
     }
-    onChange(assignment.role, { model: next });
     setCustomMode(false);
-    toast.success(`${meta.label} now runs on ${next}`);
+    void save({ model: next }, `${meta.label} now runs on ${next}`);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -267,16 +279,19 @@ function RoleRow({
           value={assignment.endpointId ?? NO_ENDPOINT}
           onValueChange={(value) => {
             const target = endpoints.find((e) => e.id === value);
-            onChange(assignment.role, {
-              endpointId: value === NO_ENDPOINT ? null : value,
-              ...(target?.provider === "routerplus"
-                ? { model: ROUTERPLUS_MODEL }
-                : endpoint?.provider === "routerplus" && target
-                  ? { model: FALLBACK_MODELS[target.provider][0] ?? "" }
-                  : {}),
-            });
-            toast.success(`${meta.label} routed to ${target?.name ?? "no endpoint"}`);
+            void save(
+              {
+                endpointId: value === NO_ENDPOINT ? null : value,
+                ...(target?.provider === "routerplus"
+                  ? { model: ROUTERPLUS_MODEL }
+                  : endpoint?.provider === "routerplus" && target
+                    ? { model: FALLBACK_MODELS[target.provider][0] ?? "" }
+                    : {}),
+              },
+              `${meta.label} routed to ${target?.name ?? "no endpoint"}`,
+            );
           }}
+          disabled={disabled}
           options={[
             { value: NO_ENDPOINT, label: "No endpoint", className: "text-[12.5px] text-muted-foreground" },
             ...endpoints.map((e) => ({
@@ -323,6 +338,7 @@ function RoleRow({
                 // oxlint-disable-next-line jsx-a11y/no-autofocus -- the user just asked to type the id
                 autoFocus={customMode}
                 value={model}
+                disabled={disabled}
                 onChange={(e) => setModel(e.target.value)}
                 onBlur={commitModel}
                 onKeyDown={onKeyDown}
@@ -357,10 +373,8 @@ function RoleRow({
             <>
               <SearchableSelect
                 value={assignment.model}
-                onValueChange={(value) => {
-                  onChange(assignment.role, { model: value });
-                  toast.success(`${meta.label} now runs on ${value}`);
-                }}
+                onValueChange={(value) => void save({ model: value }, `${meta.label} now runs on ${value}`)}
+                disabled={disabled}
                 options={options.map((id) => ({ value: id, label: id, className: "font-mono text-[12px]" }))}
                 searchLabel="Search models…"
                 emptyText="No models match."
@@ -416,10 +430,10 @@ function RoleRow({
         ) : (
           <Select
             value={assignment.reasoning}
+            disabled={disabled}
             onValueChange={(value) => {
               const next = value as ReasoningEffort;
-              onChange(assignment.role, { reasoning: next });
-              toast.success(`${meta.label} reasoning set to ${next === "none" ? "off" : next}`);
+              void save({ reasoning: next }, `${meta.label} reasoning set to ${next === "none" ? "off" : next}`);
             }}
           >
             <SelectTrigger

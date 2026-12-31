@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { formatCost, formatInt } from "./format";
+import { formatCost, formatInt, isRunning, unfinishedReason } from "./format";
 import { Tag } from "./review-badges";
 import type { ReviewDetail, TokenTotals } from "./types";
 
@@ -26,7 +26,10 @@ export function DiagnosticsPanel({ detail }: DiagnosticsPanelProps) {
   const { review, diagnostics } = detail;
   const tokens = review.tokens;
   const max = Math.max(1, ...TOKEN_ROWS.map((row) => tokens[row.key]));
-  const total = tokens.input + tokens.output + tokens.reasoning;
+  // Cached tokens are part of the input, and reasoning tokens part of the output.
+  const total = tokens.input + tokens.output;
+  const running = isRunning(review.status);
+  const unfinished = unfinishedReason(detail);
   const skippedUnlisted = Math.max(0, review.filesSkipped - diagnostics.skipped.length);
 
   const copyTrace = async () => {
@@ -43,7 +46,11 @@ export function DiagnosticsPanel({ detail }: DiagnosticsPanelProps) {
     <div className="grid grid-cols-1 gap-x-8 gap-y-6 @3xl:grid-cols-2">
       <Section title="Skipped files" count={review.filesSkipped}>
         {diagnostics.skipped.length === 0 && skippedUnlisted === 0 ? (
-          <Empty>Every changed file was reviewed.</Empty>
+          <Empty>
+            {!running && !unfinished && review.filesReviewed >= review.filesChanged
+              ? "Every changed file was reviewed."
+              : `${formatInt(review.filesReviewed)} of ${formatInt(review.filesChanged)} changed files reviewed${running ? " so far" : ""}.`}
+          </Empty>
         ) : (
           <ul className="divide-y divide-border rounded-lg border border-border">
             {diagnostics.skipped.map((file) => (
@@ -66,7 +73,7 @@ export function DiagnosticsPanel({ detail }: DiagnosticsPanelProps) {
 
       <Section title="Stage notices" count={diagnostics.notices.length}>
         {diagnostics.notices.length === 0 ? (
-          <Empty>No stage left work out.</Empty>
+          <Empty>{running ? "The review is still running." : (unfinished ?? "No stage left work out.")}</Empty>
         ) : (
           <ul className="space-y-2">
             {diagnostics.notices.map((notice) => (

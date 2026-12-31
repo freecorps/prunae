@@ -1,7 +1,14 @@
 import { Layers, Cpu } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
-import { formatCredits, formatPercent, formatUsd, stageLabel, type SpendSlice } from "@/lib/use-costs-data";
+import {
+  formatCredits,
+  formatPercent,
+  formatUsd,
+  stageLabel,
+  type DataStatus,
+  type SpendSlice,
+} from "@/lib/use-costs-data";
 import { SegmentedControl } from "@/components/common/segmented-control";
 
 type Grouping = "stage" | "model";
@@ -47,6 +54,8 @@ export interface SpendBreakdownProps {
   spend: readonly SpendSlice[];
   /** What the numbers cover (`Last 7 days`, `Recent 20 reviews`). */
   scope: string;
+  /** Totals show only once `ready`: an unknown spend is not $0.00. */
+  status: DataStatus;
 }
 
 /** Ember shades for the largest slices, then neutral greys: one hue family, ranked by intensity. */
@@ -68,7 +77,7 @@ function sliceTone(index: number): string {
  * table whose share column carries its own inline bar (the old chart and table said the same thing twice). Data
  * being read never animates; only hover highlights a slice.
  */
-export function SpendBreakdown({ spend, scope }: SpendBreakdownProps) {
+export function SpendBreakdown({ spend, scope, status }: SpendBreakdownProps) {
   const [grouping, setGrouping] = useState<Grouping>("stage");
   const [hovered, setHovered] = useState<string | null>(null);
   const rows = useMemo(() => groupSpend(spend, grouping), [spend, grouping]);
@@ -78,14 +87,22 @@ export function SpendBreakdown({ spend, scope }: SpendBreakdownProps) {
   );
 
   return (
-    <section aria-label="Spend breakdown" className="overflow-hidden rounded-xl border border-border bg-card">
+    <section
+      aria-label="Spend breakdown"
+      aria-busy={status === "loading"}
+      className="overflow-hidden rounded-xl border border-border bg-card"
+    >
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-3.5">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
           <h2 className="text-[13px] font-medium">Spend</h2>
-          <span className="font-mono text-xl tracking-tight tabular-nums">{formatUsd(total.usd)}</span>
-          <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
-            {scope} · {formatCredits(total.credits)} · {Math.round(total.calls).toLocaleString("en-US")} calls
-          </p>
+          <span className="font-mono text-xl tracking-tight tabular-nums">
+            {status === "ready" ? formatUsd(total.usd) : <span className="text-muted-foreground">—</span>}
+          </span>
+          {status === "ready" ? (
+            <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+              {scope} · {formatCredits(total.credits)} · {Math.round(total.calls).toLocaleString("en-US")} calls
+            </p>
+          ) : null}
         </div>
         <SegmentedControl
           className="ml-auto"
@@ -101,9 +118,13 @@ export function SpendBreakdown({ spend, scope }: SpendBreakdownProps) {
         />
       </header>
 
-      {rows.length === 0 ? (
+      {status !== "ready" || rows.length === 0 ? (
         <p className="px-4 py-10 text-center text-[13px] text-muted-foreground">
-          No LLM calls recorded yet. Spend appears here as soon as a review runs.
+          {status === "loading"
+            ? "Loading spend…"
+            : status === "unavailable"
+              ? "Spend could not be loaded."
+              : "No LLM calls recorded yet. Spend appears here as soon as a review runs."}
         </p>
       ) : (
         <>

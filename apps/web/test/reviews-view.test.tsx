@@ -87,6 +87,7 @@ describe("reviews view", () => {
         ...useData(),
         reviews: [],
       }));
+      const delayedDetail = vi.spyOn(reviewsData, "useReviewDetail").mockReturnValue(undefined);
       const hash = "#/reviews?review=rev_ember_312";
       window.history.replaceState(null, "", hash);
       const first = renderApp({ initialSession: PREVIEW_SESSION });
@@ -95,6 +96,7 @@ describe("reviews view", () => {
       expect(window.location.hash).toBe(hash);
       first.unmount();
       delayed.mockRestore();
+      delayedDetail.mockRestore();
 
       renderApp({ initialSession: PREVIEW_SESSION });
       expect(await screen.findByRole("button", { name: `Clear repository filter ${repo}` })).toBeTruthy();

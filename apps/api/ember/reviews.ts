@@ -3,7 +3,7 @@ import { regressionSummary } from "./regressionConsult";
 import { ciEnabled, currentHead } from "./ci";
 import { countFindings } from "../src/overview/pulse.ts";
 import { refreshPulse } from "./overview";
-import { withLiveUsage } from "./rollups";
+import { isBuilding, withLiveUsage } from "./rollups";
 import { v } from "@freecorps/ember-server";
 import { WorkflowManager } from "@freecorps/ember-workflows";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -31,16 +31,27 @@ export const ACTIVE_REVIEW_STATUSES: readonly ReviewStatus[] = [
 
 const TERMINAL_REVIEW_STATUSES: readonly ReviewStatus[] = ["completed", "failed", "canceled"];
 
-/** Like `listRecent`, carries a review's usage once it has ended; `get` has the running totals. */
+/**
+ * The repository's most recent reviews, newest `startedAt` first. Like `listRecent`, carries a review's usage once it
+ * has ended; `get` has the running totals.
+ */
 export const listByRepo = query({
   shard: { org: fromAuth("org") },
   args: { repoId: v.id("repositories") },
-  handler: (ctx, { repoId }) =>
-    ctx.db
-      .query("reviews")
-      .withIndex("by_repo_pr", (q) => q.eq("repoId", repoId))
-      .order("desc")
-      .take(50),
+  handler: (ctx, { repoId }) => {
+    const latest = (index: "by_repo_started" | "by_repo_pr") =>
+      ctx.db
+        .query("reviews")
+        .withIndex(index, (q) => q.eq("repoId", repoId))
+        .order("desc")
+        .take(50);
+    try {
+      return latest("by_repo_started");
+    } catch (error) {
+      if (!isBuilding(error)) throw error;
+      return latest("by_repo_pr");
+    }
+  },
 });
 
 /** The org's most recent reviews across every repository (newest `startedAt` first), with the repository name. */

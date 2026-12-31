@@ -5,7 +5,7 @@
  * `findings:feedbackFromReaction`) and replies in its thread (`false positive`, `intentional`, `@prunae ignore`,
  * classified in `ember/chat.ts`). Every signal lands on the finding row; a dismissal also:
  *
- * - moves the finding to `dismissed`,
+ * - moves the finding, and the other published locations of the same issue in its review, to `dismissed`,
  * - counts a dismissal on the active learned rules whose scope covers the finding (their keep rate drops),
  * - proposes a `pending` learned rule (deterministic draft at once, rewritten by a non-thinking `rule_extraction` call
  *   when the repository has a model), audited and waiting for a human in the dashboard.
@@ -72,15 +72,34 @@ export function forgetRejection(ctx: MutationCtx, findingId: Id<"findings">): vo
   }
 }
 
-/** Records feedback on a finding inside the caller's mutation (shared by the dashboard, reactions and chat). */
+/** The other published locations of the same issue in the finding's review: one comment on GitHub, one dashboard row. */
+function otherLocations(ctx: MutationCtx, finding: Doc<"findings">): Doc<"findings">[] {
+  if (!finding.groupKey || !wasPublished(finding)) return [];
+  return ctx.db
+    .query("findings")
+    .withIndex("by_review", (q) => q.eq("reviewId", finding.reviewId))
+    .collect()
+    .filter((f) => f._id !== finding._id && f.groupKey === finding.groupKey && wasPublished(f));
+}
+
+const isDismissed = (f: Doc<"findings">) => f.status === "dismissed" && f.feedback === "dismiss";
+
+/**
+ * Records feedback on a finding inside the caller's mutation (shared by the dashboard, reactions and chat). An issue
+ * found at several locations is dismissed and restored as a whole. Its vote stays on one finding, so the metrics, the
+ * rules' dismissal counts and the rule proposals see a single dismissal.
+ */
 export function applyFindingFeedback(
   ctx: MutationCtx,
-  finding: Doc<"findings">,
+  target: Doc<"findings">,
   feedback: FindingFeedback,
   options: FeedbackOptions,
 ): FeedbackResult {
   const reason = options.reason?.trim().slice(0, 2_000);
-  const wasDismissed = finding.status === "dismissed" && finding.feedback === "dismiss";
+  const locations = [target, ...otherLocations(ctx, target)];
+  // A dismissed issue keeps its vote where it was given, whichever location the new feedback names.
+  const finding = locations.find(isDismissed) ?? target;
+  const wasDismissed = isDismissed(finding);
   let status = finding.status;
   if (feedback === "dismiss" && (finding.status === "posted" || finding.status === "draft")) status = "dismissed";
   // Undoing a dashboard dismissal: the finding is open again.
@@ -95,6 +114,22 @@ export function applyFindingFeedback(
     ...(reason ? { feedbackReason: reason } : { feedbackReason: undefined }),
     ...(status !== finding.status ? { status } : {}),
   });
+  for (const other of locations) {
+    if (other._id === finding._id) continue;
+    if (feedback === "dismiss" && other.status === "posted") {
+      ctx.db.patch(other._id, {
+        status: "dismissed",
+        dismissedWith: finding._id,
+        feedback: undefined,
+        feedbackReason: undefined,
+        ...(other.publication ? {} : { publication: "unknown" as const }),
+      });
+      rememberRejection(ctx, other, "dismissal");
+    } else if (feedback === "helpful" && other.dismissedWith === finding._id) {
+      ctx.db.patch(other._id, { status: "posted", dismissedWith: undefined });
+      forgetRejection(ctx, other._id);
+    }
+  }
 
   refreshPulse(ctx, finding.reviewId);
   const result: FeedbackResult = { status, rulesCounted: 0 };

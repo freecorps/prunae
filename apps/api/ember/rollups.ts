@@ -31,12 +31,14 @@ type WriteCtx = Pick<MutationCtx, "db" | "now" | "scheduler">;
 
 type Readiness = "ready" | "unstamped" | "building";
 
+/** Ember builds an index or aggregate added to a table with many rows in the background, and refuses reads until then. */
+export const isBuilding = (error: unknown) => (error as { code?: unknown }).code === "IndexNotReady";
+
 function readiness(unstamped: () => readonly unknown[]): Readiness {
   try {
     return unstamped().length > 0 ? "unstamped" : "ready";
   } catch (error) {
-    // Ember builds an aggregate added to a table with rows in the background and refuses reads until it is done.
-    if ((error as { code?: unknown }).code === "IndexNotReady") return "building";
+    if (isBuilding(error)) return "building";
     throw error;
   }
 }

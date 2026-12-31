@@ -438,21 +438,18 @@ function GlobsControl({
   disabled: boolean;
   onChange: (value: unknown) => void;
 }) {
-  const [text, setText] = useState(Array.isArray(value) ? value.join("\n") : "");
+  // The draft keeps the lines exactly as typed (blank ones go when it is saved), so it is the only copy.
   return (
     <Textarea
       id={id}
       aria-label={label}
-      value={text}
+      value={Array.isArray(value) ? value.join("\n") : ""}
       rows={3}
       spellCheck={false}
       placeholder={"docs/**\nfixtures/**"}
       disabled={disabled}
       className={cn("min-h-16 font-mono text-[12px]")}
-      onChange={(event) => {
-        setText(event.target.value);
-        onChange(event.target.value.split("\n"));
-      }}
+      onChange={(event) => onChange(event.target.value.split("\n"))}
     />
   );
 }
