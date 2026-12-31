@@ -367,6 +367,17 @@ describe("resolveReviewProfile", () => {
     expect(reviveReviewProfile(null)).toBeNull();
   });
 
+  it("revives merged layers that add up to more than one layer may hold", () => {
+    const globs = (name: string, n: number) => Array.from({ length: n }, (_, i) => `${name}${i}/**`);
+    const layer = (name: string) => ({ "paths.ignore": globs(name, 50), instructions: name.repeat(4_000) });
+    const profile = resolveReviewProfile({ org: layer("a"), repo: layer("b"), file: layer("c") });
+    expect(profile.values["paths.ignore"]!.length).toBeGreaterThanOrEqual(150);
+    expect(reviveReviewProfile(JSON.parse(JSON.stringify(profile)))).toEqual(profile);
+    // One layer keeps its own limit.
+    expect(sanitizeLayer({ "paths.ignore": globs("a", 51) }, "org").warnings).toHaveLength(1);
+    expect(reviveReviewProfile({ ...profile, values: { ...profile.values, instructions: "x".repeat(20_000) } })?.warnings).toHaveLength(1);
+  });
+
   it("revives a tampered profile safely", () => {
     const revived = reviveReviewProfile({
       version: 1,

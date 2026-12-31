@@ -23,7 +23,7 @@ import { readHashParam } from "@/lib/views";
 
 const LINK_INSTALLATION_REF = makeFunctionReference<
   "action",
-  { githubInstallationId: number; organizationId?: string },
+  { githubInstallationId: number; githubAccessToken?: string; organizationId?: string },
   { orgShardKey: string; accountLogin: string; repositoriesSynced: number }
 >("installations:linkToActiveOrg");
 
@@ -82,7 +82,7 @@ export function OverviewView() {
 }
 
 function OverviewContent() {
-  const { activeOrg, session, client, runInOrg } = useSession();
+  const { activeOrg, session, client, githubAccessToken, runInOrg } = useSession();
   const reviewsData = useReviewsData();
   const costsData = useCostsData();
   const { rules } = useRulesData();
@@ -106,8 +106,14 @@ function OverviewContent() {
     if (installationId !== null && client && activeOrg) {
       try {
         const organizationId = activeOrg.id;
+        // Without a token (email-only accounts) the server refuses and says how to continue.
+        const token = await githubAccessToken?.();
         const res = await runInOrg(organizationId, () =>
-          client.action(LINK_INSTALLATION_REF, { githubInstallationId: installationId, organizationId }),
+          client.action(LINK_INSTALLATION_REF, {
+            githubInstallationId: installationId,
+            organizationId,
+            ...(token ? { githubAccessToken: token } : {}),
+          }),
         );
         clearInstallationIdFromUrl();
         toast.success(`Connected @${res.accountLogin}`, {
@@ -124,7 +130,7 @@ function OverviewContent() {
       }
     }
     return installed.length > 0;
-  }, [activeOrg, client, preview, installed.length, runInOrg]);
+  }, [activeOrg, client, githubAccessToken, preview, installed.length, runInOrg]);
 
   // If GitHub redirected back here with `?installation_id=...`, bind it to the active org automatically.
   useEffect(() => {

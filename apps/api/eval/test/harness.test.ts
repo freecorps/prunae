@@ -9,7 +9,7 @@ import { loadFixtures } from "../lib/io.ts";
 import { BudgetExhaustedError, CacheMissError, DiskCache, Semaphore, createCompleter, invalidToolArgCount, requestKey } from "../lib/llm.ts";
 import { pairedReport } from "../lib/paired.ts";
 import { compareRuns } from "../lib/report.ts";
-import { runEval, scoreRunDir, type RunMeta, type RunScore } from "../lib/run.ts";
+import { runEval, scoreRunDir, selectFixtures, type RunMeta, type RunScore } from "../lib/run.ts";
 import { oracleStub } from "../lib/stub.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "prunae-eval-"));
@@ -113,6 +113,12 @@ describe("cached completer", () => {
 
 describe("end-to-end with the offline oracle", () => {
   const fixtures = loadFixtures().filter((f) => ["brigade#206", "prunae#38", "freecorpsNFE#806"].includes(f.id));
+
+  it("runs no fixture, never all of them, with a limit of 0", () => {
+    expect(selectFixtures(fixtures, undefined, 0)).toEqual([]);
+    expect(selectFixtures(fixtures, undefined, 2)).toHaveLength(2);
+    expect(selectFixtures(fixtures)).toHaveLength(3);
+  });
 
   it("replays fixtures through the staged pipeline, scores, reports, re-scores and compares", async () => {
     expect(fixtures).toHaveLength(3);

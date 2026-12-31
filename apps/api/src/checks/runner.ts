@@ -22,11 +22,13 @@
  * ```
  *
  * The checks that apply are evaluated in ONE mechanical LLM call (`reasoningMode: "none"`) that must answer through
- * the `submit_check_results` tool; anything missing from the answer is an `error` outcome, never a silent pass.
+ * the `submit_check_results` tool, over the changed files their `paths` match. When those do not fit in one prompt, each
+ * set of files gets its own call. Anything missing from the answer, and a check whose files could not all be read, is an
+ * `error` outcome, never a silent pass.
  * {@link decideMergeGate} then folds OSV advisories, check outcomes and the review verdict into `pass` | `warn` |
  * `block`, deterministically.
  */
-import { fileLayerFromYaml, matchGlob, type LayerResult, type Severity } from "@freecorps/prunae-core";
+import { diffFilePath, fileLayerFromYaml, matchGlob, parseUnifiedDiff, type LayerResult, type Severity } from "@freecorps/prunae-core";
 import type { LlmRequest, LlmResult } from "../llm/client.ts";
 import { runStructured } from "../llm/structured.ts";
 import type { LlmToolDefinition } from "../llm/types.ts";
@@ -158,9 +160,13 @@ export function parsePrunaeConfig(text: string | null | undefined): PrunaeConfig
   return config;
 }
 
+function checkCovers(check: NaturalLanguageCheck, path: string): boolean {
+  return check.paths.length === 0 || check.paths.some((glob) => matchGlob(glob, path));
+}
+
 /** The checks whose `paths` globs match a changed file (a check without `paths` always applies). */
 export function applicableChecks(checks: readonly NaturalLanguageCheck[], changedPaths: readonly string[]): NaturalLanguageCheck[] {
-  return checks.filter((c) => c.paths.length === 0 || c.paths.some((glob) => changedPaths.some((p) => matchGlob(glob, p))));
+  return checks.filter((c) => c.paths.length === 0 || changedPaths.some((p) => checkCovers(c, p)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -212,7 +218,7 @@ export const SUBMIT_CHECK_RESULTS_TOOL: LlmToolDefinition = {
 
 export function buildChecksPrompt(input: { title: string; checks: readonly NaturalLanguageCheck[]; diff: string }): string {
   const list = input.checks
-    .map((c, k) => `${k + 1}. name: ${JSON.stringify(c.name)}\n   instructions: ${c.instructions.replace(/\n+/g, " ")}`)
+    .map((c, k) => `${k + 1}. name: ${JSON.stringify(c.name)}\n${c.paths.length > 0 ? `   applies only to: ${c.paths.join(", ")}\n` : ""}   instructions: ${c.instructions.replace(/\n+/g, " ")}`)
     .join("\n");
   return `Pull request: ${input.title}\n\nChecks:\n${list}\n\nDiff:\n\`\`\`diff\n${input.diff}\n\`\`\``;
 }
@@ -222,8 +228,10 @@ export type CompleteFn = (request: LlmRequest) => Promise<LlmResult>;
 export interface EvaluateChecksInput {
   title: string;
   checks: readonly NaturalLanguageCheck[];
-  /** The PR's unified diff (truncated to `maxDiffChars`). */
+  /** The PR's whole unified diff. A call gets at most `maxDiffChars` of it, in whole files. */
   diff: string;
+  /** Changed files `diff` does not have, because GitHub left their patch out. */
+  omitted?: readonly string[];
   model: string;
   complete: CompleteFn;
   maxDiffChars?: number;
@@ -234,12 +242,80 @@ function errored(checks: readonly NaturalLanguageCheck[], reason: string): Check
   return checks.map((c) => ({ name: c.name, severity: c.severity, blocking: c.blocking, outcome: "error", reason }));
 }
 
-/** Evaluates `checks` with one tool-forced LLM call. Never throws: failures become `error` outcomes. */
-export async function evaluateNaturalLanguageChecks(input: EvaluateChecksInput): Promise<{ results: CheckResult[]; prompt: string; raw?: unknown }> {
+interface CheckEvaluation {
+  results: CheckResult[];
+  prompt: string;
+  raw?: unknown;
+}
+
+/**
+ * Evaluates `checks` over the files they cover. Never throws: failures become `error` outcomes, and so does a pass
+ * given without reading every file the check covers.
+ */
+export async function evaluateNaturalLanguageChecks(input: EvaluateChecksInput): Promise<CheckEvaluation> {
   if (input.checks.length === 0) return { results: [], prompt: "" };
   const maxDiff = input.maxDiffChars ?? 60_000;
-  const diff = input.diff.length > maxDiff ? `${input.diff.slice(0, maxDiff)}\n… (diff truncated)` : input.diff;
-  const prompt = buildChecksPrompt({ title: input.title, checks: input.checks, diff });
+  const files = input.diff.split(/^(?=diff --git )/m).flatMap((text) => {
+    const file = parseUnifiedDiff(text)[0];
+    return file ? [{ path: diffFilePath(file), text }] : [];
+  });
+  const covered = (checks: readonly NaturalLanguageCheck[]) => files.filter((f) => checks.some((c) => checkCovers(c, f.path)));
+  const size = (list: readonly { text: string }[]) => list.reduce((n, f) => n + f.text.length, 0);
+
+  const groups = new Map<string, NaturalLanguageCheck[]>();
+  if (size(covered(input.checks)) <= maxDiff) groups.set("", [...input.checks]);
+  else {
+    for (const check of input.checks) {
+      const key = covered([check]).map((f) => f.path).join("\n");
+      groups.set(key, [...(groups.get(key) ?? []), check]);
+    }
+  }
+  const evaluations = await Promise.all([...groups.values()].map(async (checks): Promise<CheckEvaluation> => {
+    let left = maxDiff;
+    const unread = new Set(input.omitted ?? []);
+    const shown = covered(checks).filter((f) => {
+      if (f.text.length > left) {
+        unread.add(f.path);
+        return false;
+      }
+      left -= f.text.length;
+      return true;
+    });
+    const missing = (check: NaturalLanguageCheck) => [...unread].filter((path) => checkCovers(check, path));
+    const notRead = (check: NaturalLanguageCheck): CheckResult => {
+      const paths = missing(check);
+      const reason = `${paths.length} changed file(s) could not be read in full: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}`;
+      return { name: check.name, severity: check.severity, blocking: check.blocking, outcome: "error", reason };
+    };
+    // Without any of its files to read, the model could only judge a check on somebody else's.
+    const blind = checks.filter((c) => missing(c).length > 0 && !shown.some((f) => checkCovers(c, f.path)));
+    const asked = checks.filter((c) => !blind.includes(c));
+    if (asked.length === 0) return { results: blind.map(notRead), prompt: "" };
+    const evaluation = await evaluateTogether(input, asked, shown.map((f) => f.text).join(""));
+    // A failure stands on the code it cites; only a pass needs every file.
+    const results = evaluation.results.map((result, i) => {
+      const check = asked[i] as NaturalLanguageCheck;
+      return result.outcome === "pass" && missing(check).length > 0 ? notRead(check) : result;
+    });
+    results.push(...blind.map(notRead));
+    return { ...evaluation, results };
+  }));
+  const byName = new Map(evaluations.flatMap((e) => e.results).map((r) => [r.name, r]));
+  const raw = evaluations.flatMap((e) => (e.raw !== undefined ? [e.raw] : []));
+  return {
+    results: input.checks.map((c) => byName.get(c.name) as CheckResult),
+    prompt: evaluations.map((e) => e.prompt).filter((p) => p !== "").join("\n\n"),
+    ...(raw.length > 0 ? { raw: raw.length === 1 ? raw[0] : raw } : {}),
+  };
+}
+
+/** One tool-forced LLM call: a result per check, in the order of `checks`. */
+async function evaluateTogether(
+  input: Pick<EvaluateChecksInput, "title" | "model" | "complete" | "deadlineMs">,
+  checks: readonly NaturalLanguageCheck[],
+  diff: string,
+): Promise<CheckEvaluation> {
+  const prompt = buildChecksPrompt({ title: input.title, checks, diff });
   type Answer = { name?: unknown; passed?: unknown; reason?: unknown };
   const request = {
     model: input.model,
@@ -286,13 +362,13 @@ export async function evaluateNaturalLanguageChecks(input: EvaluateChecksInput):
     },
   });
   if (!outcome.ok && outcome.result === undefined) {
-    return { results: errored(input.checks, `evaluation failed: ${outcome.error.replace(/^error: /, "")}`), prompt };
+    return { results: errored(checks, `evaluation failed: ${outcome.error.replace(/^error: /, "")}`), prompt };
   }
   const answers: Answer[] = outcome.ok ? outcome.value : [];
   const result = { text: outcome.result?.text ?? "" };
-  if (answers.length === 0) return { results: errored(input.checks, "the model returned no check results"), prompt, raw: result.text };
+  if (answers.length === 0) return { results: errored(checks, "the model returned no check results"), prompt, raw: result.text };
   const byName = new Map(answers.filter((a) => typeof a.name === "string").map((a) => [String(a.name).trim().toLowerCase(), a]));
-  const results = input.checks.map((check): CheckResult => {
+  const results = checks.map((check): CheckResult => {
     const answer = byName.get(check.name.toLowerCase());
     if (!answer || typeof answer.passed !== "boolean") {
       return { name: check.name, severity: check.severity, blocking: check.blocking, outcome: "error", reason: "no answer for this check" };

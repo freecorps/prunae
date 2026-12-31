@@ -65,8 +65,9 @@ export function compareFindings(a: GroupableFinding, b: GroupableFinding): numbe
   );
 }
 
+/** `./src/a.ts` and `/src/a.ts` as `src/a.ts`. `a/` and `b/` stay: a repository may have folders of those names. */
 export function normalizeFindingPathKey(path: string): string {
-  return path.trim().replace(/^\.?\/+/, "").replace(/^[ab]\//, "");
+  return path.trim().replace(/^\.?\/+/, "");
 }
 
 export function normalizeCategory(category: string): string {
@@ -77,18 +78,19 @@ export function normalizeCategory(category: string): string {
  * A title reduced to its wording: lowercased; line references, code spans, quoted literals, call expressions and
  * numbers removed; punctuation collapsed.
  * "Missing `await` on `saveUser()` at line 12" and "Missing await on saveOrder() at line 40" share one.
+ * Letters of every script count. A title with no wording left stands for itself, or all such titles would be equal.
  */
 export function normalizeTitle(title: string): string {
-  return title
+  const wording = title
     .toLowerCase()
     .replace(/\b(?:at |on |in )?lines? \d+(?:\s*[-–]\s*\d+)?/g, " ")
     .replace(/`[^`]*`/g, " ")
     .replace(/"[^"]*"|'[^']*'/g, " ")
     .replace(/[a-z_$][\w$.]*\([^)]*\)/g, " ")
     .replace(/\b0x[0-9a-f]+\b|\d+/g, " ")
-    .replace(/[^a-z]+/g, " ")
-    .trim()
-    .replace(/\s+/g, " ");
+    .replace(/[^\p{L}\p{M}]+/gu, " ")
+    .trim();
+  return wording !== "" ? wording : title.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 const STOPWORDS = new Set([
@@ -167,6 +169,11 @@ function explainsSameDefect(a: GroupableFinding, b: GroupableFinding): boolean {
   return jaccard(textTokens(a), textTokens(b)) >= SAME_TEXT_THRESHOLD;
 }
 
+/** Two leaked secrets: their titles are alike, but each one must be reported and rotated. */
+function differentSecrets(a: GroupableFinding, b: GroupableFinding): boolean {
+  return a.groupKey !== b.groupKey && [a, b].every((f) => f.groupKey?.startsWith("secret:"));
+}
+
 /** True when two findings describe the same defect at (nearly) the same place. */
 export function isDuplicateFinding(a: GroupableFinding, b: GroupableFinding, options: DedupeOptions = {}): boolean {
   if (normalizeFindingPathKey(a.path) !== normalizeFindingPathKey(b.path)) return false;
@@ -196,14 +203,15 @@ export interface DedupeResult<T extends GroupableFinding> {
 
 /**
  * Collapses duplicates across stages. Findings are visited strongest first, so the survivor of every cluster is its
- * highest-severity, best-graded, most confident member.
+ * highest-severity, best-graded, most confident member. The findings are of one round, where different `secret:` keys are
+ * different secrets (across rounds the key moves with its line, so `isDuplicateFinding` does not decide on it).
  */
 export function dedupeFindings<T extends GroupableFinding>(findings: readonly T[], options: DedupeOptions = {}): DedupeResult<T> {
   const sorted = [...findings].sort(compareFindings);
   const kept: T[] = [];
   const duplicates: DuplicateLink[] = [];
   for (const finding of sorted) {
-    const keeper = kept.find((k) => isDuplicateFinding(k, finding, options));
+    const keeper = kept.find((k) => !differentSecrets(k, finding) && isDuplicateFinding(k, finding, options));
     if (keeper) duplicates.push({ keptId: keeper.id, droppedId: finding.id });
     else kept.push(finding);
   }

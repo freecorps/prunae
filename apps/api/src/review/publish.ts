@@ -5,7 +5,7 @@
  * survivors ─► splitRepeats (already posted, still open in an earlier round of the PR → not re-posted, carried forward)
  *           ─► dedupeFindings (overlapping drafts of parts, whole-PR pass, security pass → strongest one)
  *           ─► groupFindings (one root cause → one primary comment + "Also at")
- *           ─► mapCommentLocation per group (exact / snapped → inline; unmapped → summary)
+ *           ─► mapCommentLocation per group (exact / snapped → inline; unmapped, or outside the PR's own diff → summary)
  *           ─► nits (`off`: low/info groups dropped) ─► partitionForPublishing (≤ maxInlineComments inline, at or
  *              above the severity floor, nits only with `nits: inline`; the rest listed in the summary)
  *           ─► computeVerdict over every posted finding (+ filesSkipped, + still-open findings of earlier rounds)
@@ -80,8 +80,13 @@ export interface PublicationInput {
   incomplete?: boolean;
   /** Findings that survived verification (duplicates and repeats included: the plan folds them). */
   findings: readonly PublishFinding[];
-  /** Every file of the PR diff (unfiltered), for line mapping. */
+  /** Every file of the reviewed diff (unfiltered), for line mapping. */
   files: readonly DiffFile[];
+  /**
+   * The pull request's own diff, when `files` is only what a follow-up round reviewed. GitHub rejects a whole review
+   * over one comment outside it, e.g. on a line the last commits put back as it is in the base.
+   */
+  pullFiles?: readonly DiffFile[];
   filesChanged: number;
   filesReviewed: number;
   filesSkipped: number;
@@ -147,6 +152,8 @@ export interface Publication {
   duplicates: DuplicateLink[];
   /** Drafts not re-posted because an earlier round already posted them (`dismissed`, carried forward instead). */
   repeats: { droppedId: string; priorId: string }[];
+  /** Earlier findings whose file the pull request no longer has. */
+  deletedPriorIds: string[];
   counts: { inline: number; overflow: number; unanchored: number; groups: number; posted: number; repeats: number; carried: number; nitsDropped: number };
 }
 
@@ -163,8 +170,17 @@ const ANNOTATION_LEVEL: Readonly<Record<Severity, CheckAnnotationLevel>> = {
   info: "notice",
 };
 
+/** The part of a location in the reviewed diff that the pull request's own diff has too. Both share the head side only. */
+function withinPull(location: NonNullable<AnchoredGroup["location"]>, pull: DiffLineIndex): AnchoredGroup["location"] {
+  if (location.side !== "RIGHT") return null;
+  const mapped = mapCommentLocation(pull, { path: location.path, side: "RIGHT", line: location.startLine ?? location.line, endLine: location.line }, { tolerance: 0 });
+  if (mapped.status === "unmapped") return null;
+  const { path, side, line, startLine, hunkIndex } = mapped;
+  return { status: mapped.status === "exact" ? location.status : "snapped", path, side, line, hunkIndex, ...(startLine !== undefined ? { startLine } : {}) };
+}
+
 /** Maps a group onto the diff: its primary if possible, else its strongest member that maps (which becomes primary). */
-function anchor(group: FindingGroup<PublishFinding>, index: DiffLineIndex, tolerance: number | undefined): AnchoredGroup {
+function anchor(group: FindingGroup<PublishFinding>, index: DiffLineIndex, tolerance: number | undefined, pull?: DiffLineIndex): AnchoredGroup {
   const members = groupMembers(group);
   for (const member of members) {
     const target = member.endLine !== undefined && member.endLine > member.line ? { path: member.path, line: member.line, endLine: member.endLine } : { path: member.path, line: member.line };
@@ -172,8 +188,10 @@ function anchor(group: FindingGroup<PublishFinding>, index: DiffLineIndex, toler
     if (mapped.status === "unmapped") continue;
     const reordered: FindingGroup<PublishFinding> =
       member === group.primary ? group : { key: group.key, primary: member, others: members.filter((m) => m !== member) };
-    const location: AnchoredGroup["location"] = { status: mapped.status, path: mapped.path, side: mapped.side, line: mapped.line, hunkIndex: mapped.hunkIndex };
-    if (mapped.startLine !== undefined) location.startLine = mapped.startLine;
+    const reviewed: NonNullable<AnchoredGroup["location"]> = { status: mapped.status, path: mapped.path, side: mapped.side, line: mapped.line, hunkIndex: mapped.hunkIndex };
+    if (mapped.startLine !== undefined) reviewed.startLine = mapped.startLine;
+    const location = pull ? withinPull(reviewed, pull) : reviewed;
+    if (!location) continue;
     return { group: reordered, location };
   }
   return { group, location: null };
@@ -246,25 +264,28 @@ export function splitRepeats<T extends GroupableFinding>(
   return { fresh, repeats };
 }
 
-/**
- * One summary entry per root cause of the still-open earlier findings that carry forward (`carriesForward`); files
- * this diff deletes are left out.
- */
-function carriedForward(priorOpen: readonly PriorOpenFinding[], files: readonly DiffFile[]): FindingGroup<PriorOpenFinding>[] {
-  const deleted = new Set(files.filter((f) => f.status === "deleted").map((f) => normalizeFindingPathKey(f.oldPath)));
-  return groupFindings(priorOpen.filter((p) => carriesForward(p) && !deleted.has(normalizeFindingPathKey(p.path))));
+/** Files the diffs delete. A rename is no deletion, and neither is a path that another entry still has. */
+function deletedPaths(files: readonly DiffFile[]): Set<string> {
+  const kept = new Set(files.filter((f) => f.status !== "deleted").map((f) => normalizeFindingPathKey(f.newPath)));
+  return new Set(files.filter((f) => f.status === "deleted").map((f) => normalizeFindingPathKey(f.oldPath)).filter((path) => !kept.has(path)));
 }
 
 /** Builds the review, its inline comments and the check-run update. */
 export function planPublication(input: PublicationInput): Publication {
+  const deleted = deletedPaths([...input.files, ...(input.pullFiles ?? [])]);
+  const onDeleted = (p: PriorOpenFinding) => deleted.has(normalizeFindingPathKey(p.path));
+  const priorOpen = (input.priorOpen ?? []).filter((p) => !onDeleted(p));
+  const deletedPriorIds = (input.priorOpen ?? []).filter(onDeleted).map((p) => p.id);
   // Repeats are matched only against findings that carry forward: a draft repeating a summary-only note is posted
   // again as fresh (the defect is still there), instead of vanishing with the note.
-  const { fresh, repeats } = splitRepeats(input.findings, (input.priorOpen ?? []).filter(carriesForward));
-  const carried = carriedForward(input.priorOpen ?? [], input.files);
+  const { fresh, repeats } = splitRepeats(input.findings, priorOpen.filter(carriesForward));
+  // One summary entry per root cause.
+  const carried = groupFindings(priorOpen.filter(carriesForward));
   const { findings: deduped, duplicates } = dedupeFindings(fresh, { compareText: true });
   const index = buildDiffLineIndex(input.files);
+  const pullIndex = input.pullFiles ? buildDiffLineIndex(input.pullFiles) : undefined;
   const isNit = (entry: AnchoredGroup) => entry.group.primary.severity === "low" || entry.group.primary.severity === "info";
-  const grouped = groupFindings(deduped).map((g) => anchor(g, index, input.snapTolerance));
+  const grouped = groupFindings(deduped).map((g) => anchor(g, index, input.snapTolerance, pullIndex));
   const nitsDropped = input.nits === "off" ? grouped.filter(isNit) : [];
   const anchored = nitsDropped.length > 0 ? grouped.filter((entry) => !isNit(entry)) : grouped;
   const floor = input.minInlineSeverity;
@@ -302,6 +323,7 @@ export function planPublication(input: PublicationInput): Publication {
       ...(input.diagnostics ?? []).map(redactText),
       ...(duplicates.length > 0 ? [`${duplicates.length} duplicate draft(s) merged into stronger findings`] : []),
       ...(repeats.length > 0 ? [`${repeats.length} finding(s) already posted in an earlier round not re-posted (still open, carried forward)`] : []),
+      ...(deletedPriorIds.length > 0 ? [`${deletedPriorIds.length} earlier finding(s) closed: their file was deleted`] : []),
       ...(nitsDropped.length > 0 ? [`${nitsDropped.length} low/info finding(s) not posted (nits: off)`] : []),
     ],
   };
@@ -377,6 +399,7 @@ export function planPublication(input: PublicationInput): Publication {
     updates,
     duplicates,
     repeats,
+    deletedPriorIds,
     counts: {
       inline: inline.length,
       overflow: overflow.length,

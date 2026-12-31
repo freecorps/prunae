@@ -20,6 +20,8 @@ export const DEFAULT_CHANGE_SLACK = 3;
 const MAX_ELLIPSIS_GAP = 40;
 /** A quote needs this many non-space characters to identify code. */
 const MIN_QUOTE_CHARS = 4;
+/** Part of a line needs this many characters to identify it; a shorter quote counts only as a whole line. */
+const MIN_FRAGMENT_CHARS = 8;
 
 export interface QuoteLocation {
   line: number;
@@ -37,11 +39,13 @@ export function normalizeCodeLine(line: string): string {
 function stripGutter(line: string): string {
   const numbered = /^\s*(?:\d+\s+){1,2}[+\- ]|^\s*\d+\s*[|:]\s?/.exec(line);
   if (numbered) return line.slice(numbered[0].length);
-  const marker = /^[+-](?![+-=>])/.exec(line);
+  const marker = /^[+-](?![-+=>])/.exec(line);
   return marker ? line.slice(1) : line;
 }
 
 interface QuoteLine {
+  /** The line as written, normalized: `...args,` is a spread before it is a cut. */
+  whole: string;
   /** Normalized text; `null` for a `…` line (a gap). */
   text: string | null;
   /** The line was cut short: match a prefix. */
@@ -57,7 +61,7 @@ function readQuote(quote: string, stripped: boolean): QuoteLine[] {
     const line = normalizeCodeLine(stripped ? stripGutter(raw) : raw);
     if (line === "" || line === "```") continue;
     if (ELLIPSIS_ONLY.test(line)) {
-      if (out.length > 0 && out[out.length - 1]?.text !== null) out.push({ text: null, truncatedEnd: false, truncatedStart: false });
+      if (out.length > 0 && out[out.length - 1]?.text !== null) out.push({ whole: line, text: null, truncatedEnd: false, truncatedStart: false });
       continue;
     }
     let text = line;
@@ -73,7 +77,7 @@ function readQuote(quote: string, stripped: boolean): QuoteLine[] {
       text = text.slice(start[0].length);
       truncatedStart = true;
     }
-    out.push({ text, truncatedEnd, truncatedStart });
+    out.push({ whole: line, text, truncatedEnd, truncatedStart });
   }
   while (out.length > 0 && out[out.length - 1]?.text === null) out.pop();
   return out;
@@ -81,9 +85,9 @@ function readQuote(quote: string, stripped: boolean): QuoteLine[] {
 
 function lineMatches(fileLine: string, q: QuoteLine, single: boolean): boolean {
   const text = q.text as string;
-  if (fileLine === text) return true;
+  if (fileLine === text || fileLine === q.whole) return true;
   // A single-line quote may be a fragment of a longer line (an expression inside a statement).
-  if (single) return text.length >= 8 && fileLine.includes(text);
+  if (single) return text.length >= MIN_FRAGMENT_CHARS && fileLine.includes(text);
   if (q.truncatedEnd && q.truncatedStart) return fileLine.includes(text);
   if (q.truncatedEnd) return fileLine.startsWith(text);
   if (q.truncatedStart) return fileLine.endsWith(text);
@@ -147,10 +151,15 @@ export function locateQuote(fileText: string, quote: string, nearLine: number): 
   for (const stripped of [false, true]) {
     const lines = readQuote(quote, stripped);
     const chars = lines.reduce((n, l) => n + (l.text?.replace(/\s/g, "").length ?? 0), 0);
-    if (lines.length === 0 || chars < MIN_QUOTE_CHARS) continue;
-    usable = true;
+    // The stripped reading decides: a marker does not make `});` identify code.
+    usable = lines.length > 0 && chars >= MIN_QUOTE_CHARS;
+    if (!usable) continue;
     const hits = occurrences(fileLines, lines);
-    if (hits.length === 0) continue;
+    if (hits.length === 0) {
+      // Not a whole line, and too short to look for inside one: that proves nothing.
+      if (lines.length === 1 && (lines[0]?.text?.length ?? 0) < MIN_FRAGMENT_CHARS) usable = false;
+      continue;
+    }
     const distance = (h: QuoteLocation) => (nearLine < h.line ? h.line - nearLine : nearLine > h.endLine ? nearLine - h.endLine : 0);
     const best = hits.reduce((a, b) => (distance(b) < distance(a) ? b : a));
     return { status: "found", location: best, occurrences: hits.length };

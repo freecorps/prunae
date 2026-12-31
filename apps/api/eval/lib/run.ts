@@ -136,7 +136,7 @@ async function pool<T>(items: readonly T[], size: number, fn: (item: T) => Promi
 
 export function selectFixtures(fixtures: readonly EvalFixture[], only?: ReadonlySet<string>, limit?: number): EvalFixture[] {
   const picked = only ? fixtures.filter((f) => only.has(f.id) || only.has(f.repo)) : [...fixtures];
-  return limit !== undefined && limit > 0 ? picked.slice(0, limit) : picked;
+  return limit !== undefined ? picked.slice(0, limit) : picked;
 }
 
 export async function replayFixture(

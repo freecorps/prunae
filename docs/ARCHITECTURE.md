@@ -43,6 +43,26 @@ Unauthenticated GitHub webhooks carry no user JWT (and Ember's global directory 
 indexed lookup from `installationId` or `owner/repo` to `org:<key>`, while keeping 100% of tenant data and review
 compute isolated inside each organization's shard.
 
+### Linking an installation to an organization
+An installation starts on its GitHub login's key. `installations:linkToActiveOrg` (GitHub's setup redirect) and
+`installations:syncFromGitHub` (Sync GitHub organizations) route it to the caller's active organization, after GitHub
+confirms with the caller's own access token what they may do with it (`src/github/installationAccess.ts`):
+
+| The installation is | The caller must |
+| --- | --- |
+| already linked to this organization | have it in `GET /user/installations` |
+| not linked yet | also own the GitHub account it is installed on, or administer every repository it covers |
+| linked to another organization | also own that GitHub account, and use Sync GitHub organizations (a setup link never moves it) |
+
+- No token, a GitHub error or an answer that does not confirm access refuses the link. The token is never logged or
+  stored by these functions.
+- An account with only email and password can use a linked organization, but someone signed in with GitHub has to link
+  the installation.
+- **Self-hosted:** `GITHUB_OAUTH_CLIENT_ID` must be the client ID of the GitHub App itself (GitHub refuses
+  `/user/installations` to a separate OAuth App). Grant the App the organization permission **Members: read** so GitHub
+  tells who owns an organization. Without it, a repository admin can still make the first link, but nobody can move an
+  organization's link. An owner can reinstall the App instead, which starts an unlinked installation.
+
 ### Why large blobs always live in R2
 SQLite Durable Objects have a 10 GB shard ceiling and row read/write cost proportional to payload size (and automatic
 `v.blob()` offloading is tracked in `freecorps/ember#244`). Prunae enforces a strict rule from day one:
@@ -188,8 +208,8 @@ completion through `src/llm/structured.ts`. Providers that ignore `tool_choice`,
 the output cap on reasoning can't turn a failed answer into "nothing to report":
 - **Accepted answers**, most trusted first: a proper tool call; DSML or DeepSeek-native tool markup in the text;
   a JSON object in the text (fenced or bare, with prose around it); and markup inside the reasoning when the answer
-  is empty. Almost-JSON arguments are fixed deterministically (`src/llm/jsonRepair.ts`). That covers unescaped
-  quotes or raw newlines in strings and prose after the object. A tail cut off by the cap loses its incomplete
+  is empty. Markup quoted in a code block or code span is text, never a call. Almost-JSON arguments are fixed deterministically (`src/llm/jsonRepair.ts`). That covers unescaped
+  quotes or raw newlines in strings, trailing commas, an outer code fence and prose after the object. A tail cut off by the cap loses its incomplete
   last record, and the part then counts as degraded.
 - **One repair call.** Answer text that holds no usable call gets one cheap non-thinking call. It converts that
   text into the tool call, using the degraded model and a named `tool_choice`. It may answer `inconclusive`.
@@ -234,7 +254,8 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
 - **Quote** (`gates.quote`). `submit_review` requires a verbatim `quote` of the head-side code. Matching tolerates
   indentation, whitespace runs, CRLF, copied diff markers and line-number gutters, a line cut short with `…`, and a
   `…` line standing for skipped lines. Found: `line`/`endLine` move to the occurrence nearest the model's line
-  (`reanchored`). Found nowhere: `quote_not_found`. No quote (older drafts): kept, `unanchored`. The verifier is told the
+  (`reanchored`). Found nowhere: `quote_not_found`. No quote (older drafts), or one too short to identify code (part of a
+  line under eight characters): kept, `unanchored`. The verifier is told the
   location is unverified, and an unanchored draft is posted only when it is confirmed with a deciding line on an
   added line of the diff; otherwise it is held back like an undetermined draft (`why: unanchored`).
 - **Change.** A quoted range with no added line or deletion point within three lines is `unchanged_code`, except for
@@ -243,7 +264,7 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   speculation, questions, test/doc asks and style preferences. Imperatives ("Verify that…") and questions count only
   at the start of the title or of a clause. The draft is dropped only when no clause without a hedge states a concrete
   failure (`CONCRETE_FAILURE_PATTERNS`). Security findings are exempt.
-- **Rejected memory** (`gates.rejected_memory`). Dismissals, `-1` reactions, `@prunae ignore` and disputing replies
+- **Rejected memory** (`gates.rejected_memory`). Dismissals, `-1` reactions, and `@prunae ignore` and disputing replies from people with write access
   store a fingerprint (`rejectedFindings`): normalized path, enclosing symbol (`symbols.ts`), category and stemmed
   title tokens. Same PR: Jaccard ≥ 0.5 with a compatible symbol. Other PRs: ≥ 0.8 with the same symbol, never for
   security or data-loss.
@@ -264,10 +285,15 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
 - **Thread state.** Resolving a Prunae review thread on GitHub (`pull_request_review_thread`, or seen when the gate
   step lists the PR's threads) marks its findings `resolved` (`resolvedVia: "github_thread"`), so later rounds stop
   carrying them and the check stops counting them. When nothing is left open, the latest review's check run turns
-  `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again.
+  `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again. A summary-only
+  note below `high` from an earlier round does not count as open, as in a verdict; one of the latest round does.
+- **Deleted files.** When a round's diff, or the PR's own, deletes a file, the findings open on it become `resolved` and
+  their threads are resolved on GitHub. A renamed file is not a deleted one: its findings stay open.
 
 **Approval.** A clean review approves the PR only when the revision is unchanged, every required check passed (or was
-skipped or neutral, as on GitHub) and no other reviewer requests changes; Prunae's own earlier request does not count, since the approval replaces it. When only
+skipped or neutral, as on GitHub) and no other reviewer requests changes; Prunae's own earlier request does not count, since the approval replaces it. A later round that only has
+`medium` or lower findings posts a comment, and GitHub keeps the earlier request for changes in force after a comment:
+the PR stays blocked until Prunae approves it or someone dismisses that review. When only
 running checks are missing, the review is posted as a comment and `gates:approveWhenReady` looks again for up to an
 hour. It stops when a check fails, a newer review starts or a finding is open again. GitHub counts a draft as not ready:
 its clean review keeps `approvalWithheld`, and `ready_for_review` looks again instead of reviewing the same head twice.
@@ -297,6 +323,24 @@ quota for example, is skipped over, and the comparison from the older head cover
 When the base branch moved in between, merging it puts its commits in that comparison. Hunks and files that the PR's
 own diff does not change are cut out (`src/review/incremental.ts`). If the new base does not continue the reviewed
 one, as after a retarget, the full PR diff is reviewed (`base_changed`).
+
+A follow-up round also stores the full PR diff at its head, for what must hold for the PR as a whole:
+
+- **Merge gate.** `prunae/checks` always covers the whole PR, also when the push had no file to review, so an advisory or
+  a failed check from an earlier push stays until it is fixed. Without the full diff the gate fails and nothing is approved.
+- **Inline comments.** GitHub rejects a whole review over one comment outside the PR's own diff, such as one on a line the
+  last commits put back as it is in the base. Only lines in both diffs get inline comments. The other findings go to the
+  summary.
+
+A push with only excluded files publishes a review when earlier findings are still open. Otherwise its check is neutral
+("No eligible files"), and the next round builds on the one before it.
+
+Webhooks can arrive out of order. `prepare` cancels the older in-flight reviews only once GitHub confirms that the push
+is the PR's head. If the PR has another head, already reviewed or under review, it reads the PR again after 2 and 5
+seconds, then discards the late push. When GitHub does not answer, the push counts as current.
+
+`@prunae review-rest` and the retry after a spent quota read only the files the partial round could not. What that round
+listed under "Needs a human look" is carried over, so the resumed round stays partial.
 
 A round also reviews the full PR diff when the round it builds on was incomplete and records why
 (`incrementalFallback: "prior_incomplete"` plus a detail). A round is incomplete when its verdict was `partial`,

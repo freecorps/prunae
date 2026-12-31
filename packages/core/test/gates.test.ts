@@ -187,6 +187,35 @@ describe("locateQuote", () => {
   });
 });
 
+describe("locateQuote on code that looks like a diff or a cut", () => {
+  const FILE = ["import x from 'y';", "export function a(args) {", "  return b({", "    ...args,", "    n: x ?? 0,", "  });", "}", "// trailing note", "<div>", "  -1,", "</div>"].join("\n");
+  const at = (quote: string) => {
+    const match = locateQuote(FILE, quote, 6);
+    return match.status === "found" ? match.location : match.status;
+  };
+
+  it("strips a diff marker before any code character", () => {
+    expect(at("+// trailing note")).toEqual({ line: 8, endLine: 8 });
+    expect(at("+// trailing note\n+<div>")).toEqual({ line: 8, endLine: 9 });
+    expect(at("+<div>\n+  -1,")).toEqual({ line: 9, endLine: 10 });
+    expect(at("-    ...args,\n     n: x ?? 0,")).toEqual({ line: 4, endLine: 5 });
+  });
+
+  it("reads a leading spread as written before reading it as a cut", () => {
+    expect(at("    ...args,")).toEqual({ line: 4, endLine: 4 });
+    expect(at("+    ...args,")).toEqual({ line: 4, endLine: 4 });
+    expect(at("return b({\n...args,\nn: x ?? 0,")).toEqual({ line: 3, endLine: 5 });
+    expect(at("...function a(args) {")).toEqual({ line: 2, endLine: 2 });
+  });
+
+  it("calls a fragment too short to identify code unusable, with or without a marker", () => {
+    expect(at("x ?? 0")).toBe("unusable");
+    expect(at("+x ?? 0")).toBe("unusable");
+    for (const quote of ["  });", "+  });", "-  });", "+}\n+}"]) expect(at(quote)).toBe("unusable");
+    expect(at("n: y ?? 0,")).toBe("not_found");
+  });
+});
+
 describe("changedHeadLines", () => {
   it("lists added lines and where deletions happened", () => {
     expect(changedHeadLines(PIPELINE_DIFF[0]!)).toEqual([6, 7, 8]);
@@ -383,6 +412,20 @@ describe("refuteAbsence", () => {
     expect((await refuteAbsence([{ kind: "module", name: "zod" }], at, source()))?.evidence).toEqual({ path: "apps/api/package.json", text: "dependencies.zod" });
     expect((await refuteAbsence([{ kind: "module", name: "@acme/api/schema" }], at, source()))?.evidence.text).toBe('workspace package "@acme/api"');
     expect((await refuteAbsence([{ kind: "path", name: "apps/api/src/checks/runner" }], at, source()))?.evidence.path).toBe("apps/api/src/checks/runner.ts");
+  });
+
+  it("reads a dependency only from manifests above the finding, and a workspace name from any", async () => {
+    const files: Record<string, string> = {
+      "package.json": '{"devDependencies":{"vitest":"4"}}',
+      "apps/web/package.json": '{"name":"@acme/web","dependencies":{"zod":"4"}}',
+      "apps/api/package.json": '{"dependencies":{"hono":"4"}}',
+    };
+    const tree: AbsenceSource = { tree: Object.keys(files), read: async (path) => files[path] ?? null };
+    const refute = async (name: string) => (await refuteAbsence([{ kind: "module", name }], "apps/api/src/a.ts", tree))?.evidence.path;
+    expect(await refute("zod")).toBeUndefined();
+    expect(await refute("hono")).toBe("apps/api/package.json");
+    expect(await refute("vitest")).toBe("package.json");
+    expect(await refute("@acme/web")).toBe("apps/web/package.json");
   });
 
   it("never refutes without positive evidence", async () => {

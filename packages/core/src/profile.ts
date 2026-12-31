@@ -558,9 +558,10 @@ export interface LayerResult {
 
 /**
  * Validates a flat layer (`{ "comments.max_inline": 10 }`): dashboard input and stored rows. Unknown keys and invalid
- * values are dropped with a warning; empty values mean "inherit" and are dropped silently.
+ * values are dropped with a warning; empty values mean "inherit" and are dropped silently. `fieldOf` may widen a
+ * field's limits.
  */
-export function sanitizeLayer(raw: unknown, label: string): LayerResult {
+export function sanitizeLayer(raw: unknown, label: string, fieldOf: (field: SettingField) => SettingField = (field) => field): LayerResult {
   const out: Record<string, unknown> = {};
   const warnings: string[] = [];
   if (raw === undefined || raw === null) return { layer: {}, warnings };
@@ -572,7 +573,7 @@ export function sanitizeLayer(raw: unknown, label: string): LayerResult {
       warnings.push(`${label}: unknown setting "${key}"`);
       continue;
     }
-    const checked = check(field, value);
+    const checked = check(fieldOf(field), value);
     if (checked.ok === true) out[key] = checked.value;
     else if (checked.ok === false) warnings.push(`${label}: ${key} ${checked.error}`);
   }
@@ -821,12 +822,22 @@ export function resolveReviewProfile(input: ResolveProfileInput = {}): ReviewPro
   return { version: 1, level, values: values as ProfileValues, sources, repoFileOverrides: guard, warnings };
 }
 
+/** The limits of a merged value: `append` settings hold up to one full value per layer (over the preset's). */
+function mergedField(field: SettingField): SettingField {
+  const { kind } = field;
+  if (field.combine !== "append") return field;
+  const layers = PROFILE_LAYERS.length;
+  if (kind.type === "globs") return { ...field, kind: { ...kind, maxItems: kind.maxItems * (layers + 1) } };
+  if (kind.type === "text") return { ...field, kind: { ...kind, maxLength: (kind.maxLength + 2) * (layers + 1) } };
+  return field;
+}
+
 /** Re-validates a profile read back from storage (an R2 trace), or `null` when it is not one. */
 export function reviveReviewProfile(raw: unknown): ReviewProfile | null {
   if (!isPlainObject(raw) || raw.version !== 1 || !isPlainObject(raw.values) || !isPlainObject(raw.sources)) return null;
   const level = typeof raw.level === "string" && (REVIEW_LEVELS as readonly string[]).includes(raw.level) ? (raw.level as ReviewLevel) : null;
   if (!level) return null;
-  const { layer, warnings: revived } = sanitizeLayer(raw.values, "stored profile");
+  const { layer, warnings: revived } = sanitizeLayer(raw.values, "stored profile", mergedField);
   const values = { ...presetValues(level), ...layer } as Record<string, unknown>;
   for (const field of FIELDS) if (!(field.key in layer) && field.default === undefined) delete values[field.key];
   const sources = Object.fromEntries(

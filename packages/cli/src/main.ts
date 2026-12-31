@@ -11,6 +11,15 @@ const interrupt = () => {
 process.on("SIGINT", interrupt);
 process.on("SIGTERM", interrupt);
 
+// Node ends these with 1, which means "findings". Whoever read the results is gone, or they cannot be trusted.
+process.stdout.on("error", () => process.exit(2));
+// Without progress, nor the list of what is sent, a review under way is canceled.
+process.stderr.on("error", () => interrupted.abort());
+process.on("uncaughtException", () => {
+  process.exitCode = 2;
+  process.stderr.write("Something went wrong.\n", () => process.exit(2));
+});
+
 async function confirm(question: string, signal: AbortSignal): Promise<boolean> {
   const terminal = createInterface({ input: process.stdin, output: process.stderr });
   // With readline open, Ctrl+C arrives here instead of as a signal.

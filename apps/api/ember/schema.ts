@@ -158,6 +158,7 @@ export default defineSchema({
       updatedAt: v.number(),
     })
       .index("by_full_name", ["fullName"])
+      .index("by_github_repo_id", ["githubRepoId"])
       .index("by_installation_id", ["githubInstallationId"]),
 
     webhookDeliveries: defineTable({

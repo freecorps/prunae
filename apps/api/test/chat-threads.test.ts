@@ -210,6 +210,9 @@ function fakeGitHub(owner: string, repo: string) {
     }
     const prefix = `/repos/${owner}/${repo}`.toLowerCase();
     const path = url.pathname.toLowerCase().startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname;
+    const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(path)?.[1];
+    if (collaborator === "flaky") return json({ message: "Forbidden" }, 403);
+    if (collaborator) return json({ permission: collaborator === "dev" ? "write" : "read" });
     const pr = /^\/pulls\/(\d+)$/.exec(path);
     if (pr && method === "GET") {
       if (accept.includes("diff")) return new Response(PR_DIFF, { status: 200 });
@@ -392,14 +395,14 @@ function issueComment(org: Org, prNumber: number, id: number, body: string, user
   };
 }
 
-function threadReply(org: Org, prNumber: number, id: number, inReplyToId: number, body: string, path = "src/cart/total.ts") {
+function threadReply(org: Org, prNumber: number, id: number, inReplyToId: number, body: string, path = "src/cart/total.ts", user = "dev") {
   return {
     action: "created",
-    comment: { id, in_reply_to_id: inReplyToId, body, path, user: { login: "dev", type: "User" } },
+    comment: { id, in_reply_to_id: inReplyToId, body, path, user: { login: user, type: "User" } },
     pull_request: { number: prNumber, title: "Cart discounts", draft: false, user: { login: "dev" }, head: { sha: HEAD2 }, base: { sha: BASE_SHA } },
     repository: repoPayload(org.githubRepoId, org.fullName),
     installation: { id: org.installationId },
-    sender: { login: "dev", type: "User" },
+    sender: { login: user, type: "User" },
   };
 }
 
@@ -688,6 +691,51 @@ describe("@prunae PR chat", () => {
     }
     expect((await rows(org.shard, "pullRequestSettings")).find(s => s.prNumber === 21)?.ignored).toBe(false);
     expect(org.llm.calls).toHaveLength(0);
+  });
+});
+
+describe("write access", () => {
+  it.each([["visitor", "Only people with write access"], ["flaky", "couldn't check your write access"]])("refuses ignore and resume from %s and says why", async (user, reply) => {
+    const seq = user === "flaky" ? 1 : 0;
+    const org = await setupOrg(`Guard${user}`, 7031 + seq, 70_031 + seq, "shop", () => textAnswer("unused"));
+    const root = 7_501 + seq * 100;
+    const { findingId } = await seedFinding(org, 9, { path: "src/cart/total.ts", line: 4, githubCommentId: root, title: "Cart total can go negative" });
+
+    const dismiss = await deliver("pull_request_review_comment", threadReply(org, 9, root + 1, root, "@prunae ignore not a problem", undefined, user));
+    expect(dismiss.body.dispatch).toMatchObject({ kind: "chat", status: "permission_denied", mode: "notice" });
+    const mute = await deliver("issue_comment", issueComment(org, 9, root + 2, "@prunae ignore", user));
+    expect(mute.body.dispatch.status).toBe("permission_denied");
+    expect(await findingRow(org, findingId)).toMatchObject({ status: "posted" });
+    expect((await findingRow(org, findingId)).feedback).toBeUndefined();
+    expect(await rows(org.shard, "rejectedFindings")).toHaveLength(0);
+    expect(await rows(org.shard, "pullRequestSettings")).toHaveLength(0);
+
+    // Someone who may write mutes the PR; the others cannot unmute it.
+    expect((await deliver("issue_comment", issueComment(org, 9, root + 3, "@prunae ignore"))).body.dispatch.status).toBe("pr_ignored");
+    expect((await deliver("issue_comment", issueComment(org, 9, root + 4, "@prunae resume", user))).body.dispatch.status).toBe("permission_denied");
+    expect(await rows(org.shard, "pullRequestSettings")).toMatchObject([{ ignored: true, ignoredBy: "dev" }]);
+
+    const inThread = new RegExp(`/pulls/9/comments/${root}/replies$`);
+    await waitFor(async () => org.github.of("POST", inThread).length, (n) => n === 1);
+    expect(org.github.of("POST", inThread)[0]!.body.body).toContain(reply);
+  });
+
+  it("discusses a dispute from someone without write access but keeps the finding", async () => {
+    const org = await setupOrg("Outsideco", 7033, 70_033, "shop", () =>
+      toolCalls([{ name: "submit_verdict", args: { verdict: "fixed", explanation: "src/cart/total.ts:4 uses an initial zero for the sum." } }]));
+    const { findingId } = await seedFinding(org, 9, { path: "src/cart/total.ts", line: 4, githubCommentId: 7701, title: "Empty input crashes reduce" });
+    const reply = await deliver("pull_request_review_comment", threadReply(org, 9, 7702, 7701, "False positive: reduce uses an initial zero.", undefined, "visitor"));
+    expect(reply.body.dispatch).toMatchObject({ status: "queued", mode: "verification" });
+    const thread = await waitFor(() => ok("query", "chat:getThread", { threadId: reply.body.dispatch.threadId }, org.shard), answered);
+    expect(thread.messages.at(-1).text).toContain("uses an initial zero");
+    expect(thread.messages.at(-1).text).toContain("only someone with write access can dismiss a finding");
+    expect(thread.messages.at(-1).verdict).toBeUndefined();
+    const finding = await findingRow(org, findingId);
+    expect(finding.status).toBe("posted");
+    expect(finding.verification).toBeUndefined();
+    expect(await rows(org.shard, "rejectedFindings")).toHaveLength(0);
+    expect(await rows(org.shard, "learnedRules")).toHaveLength(0);
+    expect(org.github.of("POST", /\/graphql$/)).toHaveLength(0);
   });
 });
 

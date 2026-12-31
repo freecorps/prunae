@@ -1,12 +1,12 @@
 // The built command, run as a person would, against real Git repositories and a local server.
 import { execFileSync, spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { LocalReviewResult } from "@freecorps/prunae-core";
+import { parseLocalDiff, type LocalReviewResult } from "@freecorps/prunae-core";
 import { exitCodeOf, run, type CliHost } from "../src/cli.ts";
 import { repositoryOf } from "../src/git.ts";
 
@@ -44,14 +44,17 @@ const finding = (severity: "high" | "low") => ({ path: "src/b.ts", line: 1, seve
 
 interface Call { method: string; url: string; authorization: string | undefined; body: any }
 
-async function server(answer: (call: Call, nth: number) => { status?: number; headers?: Record<string, string>; body: unknown }) {
+/** Without an answer the request stays open. */
+async function server(answer: (call: Call, nth: number) => { status?: number; headers?: Record<string, string>; body: unknown } | undefined) {
   const calls: Call[] = [];
   const http: Server = createServer((request: IncomingMessage, response) => {
     let text = "";
     request.setEncoding("utf8").on("data", (part: string) => { text += part; }).on("end", () => {
       const call = { method: request.method!, url: request.url!, authorization: request.headers.authorization, body: text ? JSON.parse(text) : null };
       calls.push(call);
-      const { status = 200, headers = {}, body } = answer(call, calls.length);
+      const reply = answer(call, calls.length);
+      if (!reply) return;
+      const { status = 200, headers = {}, body } = reply;
       response.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body));
     });
   });
@@ -71,6 +74,19 @@ function command(repo: ReturnType<typeof repository>, args: string[], env: Recor
     child.on("close", code => resolve({ code, out, err }));
   });
 }
+
+/** Windows needs a privilege for symbolic links, and Git does not treat a junction as one. */
+const canSymlink = (() => {
+  const folder = mkdtempSync(join(tmpdir(), "prunae-link-"));
+  try {
+    symlinkSync("target", join(folder, "link"), "dir");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+})();
 
 /** The same code in this process, to interrupt it or answer its question. */
 async function inProcess(repo: ReturnType<typeof repository>, url: string, extra: Partial<CliHost> = {}, args: string[] = []) {
@@ -144,6 +160,65 @@ describe("what is sent", () => {
     expect(plan.leftOut).toEqual(expect.arrayContaining([{ path: "logo.dat", reason: "binary" }, { path: "local.cfg", reason: "ignored by Git" }, { path: "src/b.ts", reason: "--exclude" }]));
     // Changes exist, but none can be reviewed: not clean.
     expect(await command(repo, ["review", "--dry-run", "--exclude", "**"])).toMatchObject({ code: 2, out: expect.stringContaining("nothing to review") });
+  });
+
+  it.runIf(canSymlink)("sends the deletions of a folder that became a symbolic link, except ignored files", async () => {
+    const repo = repository();
+    const api = await server(completed());
+    repo.write("skills/a/SKILL.md", "a\n");
+    repo.write("skills/local.cfg", "PRIVATE\n");
+    repo.git("add", ".");
+    repo.write(".gitignore", "local.cfg\n");
+    repo.git("add", ".gitignore");
+    repo.git("commit", "-qm", "skills");
+    renameSync(join(repo.root, "skills"), join(dirname(repo.root), "shared"));
+    symlinkSync(join("..", "shared"), join(repo.root, "skills"), "dir");
+    const env = { PRUNAE_URL: api.url, PRUNAE_TOKEN: TOKEN };
+    const review = async (...args: string[]) => {
+      const { code, out, err } = await command(repo, ["review", "--yes", "--json", ...args], env);
+      expect(code, out + err).toBe(0);
+      const plan = JSON.parse(out);
+      const sent: string = api.calls.filter(call => call.method === "POST").at(-1)!.body.diff;
+      expect(parseLocalDiff(sent).map(f => f.newPath)).toEqual(plan.files.map((f: any) => f.path));
+      expect(sent).not.toContain("PRIVATE");
+      expect(plan.leftOut).toContainEqual({ path: "skills/local.cfg", reason: "ignored by Git" });
+      return plan.files.map((f: any) => f.path);
+    };
+    expect(await review()).toEqual(["skills/a/SKILL.md"]);
+    repo.git("add", "-A");
+    expect((await review("--staged")).sort()).toEqual(["skills", "skills/a/SKILL.md"]);
+    expect(await review("--exclude", "skills/**/*.md")).toEqual(["skills"]);
+  });
+
+  it("leaves out the deletion of a file .gitignore names, in the index or only on disk", async () => {
+    const repo = repository();
+    repo.write("local.cfg", "PRIVATE\n");
+    repo.git("add", ".");
+    repo.write(".gitignore", "local.cfg\n");
+    repo.git("add", ".gitignore");
+    repo.git("commit", "-qm", "more");
+    repo.write("src/b.ts", "changed\n");
+    rmSync(join(repo.root, "local.cfg"));
+    const plan = async () => JSON.parse((await command(repo, ["review", "--dry-run", "--json"])).out);
+    const expected = { files: [{ path: "src/b.ts" }], leftOut: [{ path: "local.cfg", reason: "ignored by Git" }] };
+    expect(await plan()).toMatchObject(expected);
+    repo.git("add", "-A");
+    expect(await plan()).toMatchObject(expected);
+  });
+
+  it("lists a file that changed type once, whole", async () => {
+    const repo = repository();
+    repo.write("logo.dat", Buffer.from([0, 1, 2, 0]));
+    repo.git("add", ".");
+    repo.git("commit", "-qm", "logo");
+    // Straight to the index: not every computer can create the link itself.
+    repo.write("target", "a file.ts");
+    const link = repo.git("hash-object", "-w", "--no-filters", "target");
+    for (const path of ["src/b.ts", "logo.dat"]) repo.git("update-index", "--cacheinfo", `120000,${link},${path}`);
+    const plan = JSON.parse((await command(repo, ["review", "--dry-run", "--staged", "--json"])).out);
+    expect(plan).toMatchObject({ files: [{ path: "src/b.ts", additions: 1, deletions: 1 }], leftOut: [{ path: "logo.dat", reason: "binary" }] });
+    expect(plan.files).toHaveLength(1);
+    expect(plan.leftOut).toHaveLength(1);
   });
 
   it("warns about an --exclude that matches nothing", async () => {
@@ -250,6 +325,49 @@ describe("how it ends", () => {
     });
     expect(await inProcess(repo, api.url, { signal: stop.signal }, ["--yes"])).toMatchObject({ code: 2, err: expect.stringContaining("canceled") });
     expect(api.calls.at(-1)).toMatchObject({ method: "DELETE", url: "/local-reviews/acme/app/r1" });
+  });
+
+  it("cancels at once while a status check has no answer, and after the submission when interrupted during it", async () => {
+    const repo = repository();
+    repo.write("src/b.ts", "changed\n");
+    for (const during of ["GET", "POST"]) {
+      const stop = new AbortController();
+      const api = await server(call => {
+        if (call.method === during) stop.abort();
+        return call.method === "GET" ? undefined : { status: 202, body: { id: "r1", status: "queued" } };
+      });
+      const started = Date.now();
+      expect(await inProcess(repo, api.url, { signal: stop.signal }, ["--yes"])).toMatchObject({ code: 2, err: expect.stringContaining("The review was canceled") });
+      expect(Date.now() - started, during).toBeLessThan(15_000);
+      expect(api.calls.map(call => call.method)).toEqual(during === "GET" ? ["POST", "GET", "DELETE"] : ["POST", "DELETE"]);
+    }
+  });
+
+  it("exits 2, not 1, when nobody reads its output or it crashes", async () => {
+    const repo = repository();
+    repo.write("src/b.ts", "changed\n");
+    const api = await server(call => ({ status: 202, body: { id: "r1", status: call.method === "DELETE" ? "canceled" : "running" } }));
+    const start = (args: string[], env: Record<string, string> = {}) => {
+      const child = spawn(process.execPath, [COMMAND, "review", ...args], { cwd: repo.root, env: { ...repo.env, PRUNAE_URL: api.url, PRUNAE_TOKEN: TOKEN, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+      let err = "";
+      child.stderr.on("data", part => { err += part; });
+      return { child, ended: new Promise<{ code: number | null; err: string }>(resolve => child.on("close", code => resolve({ code, err }))) };
+    };
+    const unread = start(["--dry-run"]);
+    unread.child.stdout.destroy();
+    expect(await unread.ended).toEqual({ code: 2, err: "" });
+
+    // Once the command is under way: it listens for Ctrl+C from its first line.
+    const crash = "const t = setInterval(() => { if (process.listenerCount('SIGINT') > 0) { clearInterval(t); throw new Error('boom'); } }, 5);";
+    const crashed = await start(["--yes"], { NODE_OPTIONS: `--import "data:text/javascript,${encodeURIComponent(crash)}"` }).ended;
+    expect(crashed).toMatchObject({ code: 2, err: expect.stringContaining("Something went wrong.") });
+    expect(crashed.err).not.toContain("boom");
+
+    const unseen = start(["--yes"]);
+    unseen.child.stderr.destroy();
+    expect((await unseen.ended).code).toBe(2);
+    const methods = api.calls.map(call => call.method);
+    expect(methods.filter(method => method === "DELETE").length).toBe(methods.filter(method => method === "POST").length);
   });
 });
 

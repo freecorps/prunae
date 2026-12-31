@@ -10,7 +10,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { components, fromAuth, internalMutation, internalQuery, mutation, query, type DatabaseReader, type MutationCtx } from "./_generated/server";
 import { orgAutomation } from "./profiles";
-import { ensureInstalledRepository } from "./repos";
+import { ensureInstalledRepository, followRename } from "./repos";
 import { SEVERITIES } from "@freecorps/prunae-core";
 import { vFindingVerifier } from "../src/review/verifierRow.ts";
 
@@ -249,7 +249,7 @@ export type WebhookEnqueueResult =
       repoId: Id<"repositories">;
       reviewId: Id<"reviews">;
       workflowId: string;
-      /** In-flight reviews of older heads canceled by this push. */
+      /** In-flight reviews of other heads, canceled once `prepare` sees that this push is the PR's current head. */
       superseded: number;
       /** The completed review this follow-up round builds on (incremental diff, carried-forward findings). */
       priorReviewId?: Id<"reviews">;
@@ -266,8 +266,9 @@ export type WebhookEnqueueResult =
  * - `mention` (an explicit `@prunae review`) ignores `autoReview` and only skips while a review is still active;
  * - automatic triggers skip a PR muted with `@prunae ignore` (`pullRequestSettings.ignored`).
  *
- * On `synchronize` (new commits pushed) the PR's still-active reviews of older heads are superseded: their workflows
- * are canceled and the rows marked `canceled`. The new review records the PR's most recent completed review with full
+ * On `synchronize` (new commits pushed) the PR's still-active reviews of older heads are superseded, but not here:
+ * webhooks can arrive out of order, so `prepare` first checks that this is the PR's current head (`supersedeOlder`,
+ * `discardStale`). The new review records the PR's most recent completed review with full
  * coverage (`priorReviewId` / `priorHeadSha`) so `prepare` can review only the commits pushed since.
  */
 export const enqueueFromWebhook = internalMutation({
@@ -299,6 +300,7 @@ export const enqueueFromWebhook = internalMutation({
       ? existing._id
       : ensureInstalledRepository(ctx, { githubRepoId, fullName, ...(defaultBranch ? { defaultBranch } : {}) })
           .repoId;
+    if (existing) followRename(ctx, existing, fullName);
     if (existing && defaultBranch && existing.defaultBranch !== defaultBranch) {
       ctx.db.patch(existing._id, { defaultBranch, updatedAt: ctx.now });
     }
@@ -325,8 +327,9 @@ export const enqueueFromWebhook = internalMutation({
         .sort((a,b) => b.startedAt - a.startedAt)[0] : null;
       // A pending set is valid only on the same PR, head, base and comparison interval.
       const resumeFrom = previous?.verdict === "partial" ? previous._id : null;
-      const priorHeadSha = resumeFrom && previous?.diffMode === "incremental" ? previous.priorHeadSha : null;
-      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId, ...(resumeFrom ? { resumeFrom } : {}), ...(priorHeadSha ? { priorHeadSha } : {}) }) };
+      // With the round it was compared to: `prepare` needs that one's base to leave a merged base branch out.
+      const { priorHeadSha, priorReviewId } = resumeFrom && previous?.diffMode === "incremental" ? previous : {};
+      return { status: "enqueued", repoId, superseded: 0, ...startReview(ctx, { ...pr, repoId, ...(resumeFrom ? { resumeFrom } : {}), ...(priorHeadSha ? { priorHeadSha } : {}), ...(priorReviewId ? { priorReviewId } : {}) }) };
     }
 
     const ofPr = ctx.db
@@ -336,27 +339,17 @@ export const enqueueFromWebhook = internalMutation({
     // Never use partial coverage as a baseline, even if the next push touches different files: build on the last round
     // that covered everything, so a round cut short (a spent quota, a failed part) does not cost a full review.
     // `prepare` checks that its head is still an ancestor and what a moved base means.
+    // A round without a trace had no eligible file to review: nothing to build on either.
     const prior = ofPr
-      .filter((r) => r.status === "completed" && r.headSha !== pr.headSha && r.verdict && r.verdict !== "partial" && !r.error)
+      .filter((r) => r.status === "completed" && r.headSha !== pr.headSha && r.verdict && r.verdict !== "partial" && !r.error && r.r2TraceKey)
       .sort((a, b) => (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt) || b.startedAt - a.startedAt)[0];
-    // Superseded first: the older heads' workflows stop before the new review starts.
     const superseded = ofPr.filter((r) => ACTIVE_REVIEW_STATUSES.includes(r.status) && (r.headSha !== pr.headSha || r.baseSha !== pr.baseSha));
-    for (const review of superseded) {
-      if (review.workflowId) workflow.cancel(ctx, review.workflowId);
-      if (review.githubCheckRunId) ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId: review._id });
-      ctx.db.patch(review._id, {
-        status: "canceled",
-        completedAt: ctx.now,
-        error: `superseded by a push of ${pr.headSha.slice(0, 12)}`,
-      });
-    }
     const started = startReview(ctx, {
       ...pr,
       repoId,
       ...(prior ? { priorReviewId: prior._id } : {}),
       ...(prior ? { priorHeadSha: prior.headSha } : {}),
     });
-    for (const review of superseded) ctx.db.patch(review._id, { supersededBy: started.reviewId });
     return {
       status: "enqueued",
       repoId,
@@ -364,6 +357,57 @@ export const enqueueFromWebhook = internalMutation({
       ...(prior ? { priorReviewId: prior._id } : {}),
       ...started,
     };
+  },
+});
+
+/** The push under review is the PR's current head: cancels the PR's older in-flight reviews of other revisions. */
+export const supersedeOlder = internalMutation({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    const current = ctx.db.get(reviewId);
+    if (!current || !ACTIVE_REVIEW_STATUSES.includes(current.status)) return null;
+    const older = ctx.db
+      .query("reviews")
+      .withIndex("by_repo_pr", (q) => q.eq("repoId", current.repoId).eq("prNumber", current.prNumber))
+      .collect()
+      .filter((r) => r._id !== reviewId && r.startedAt <= current.startedAt && ACTIVE_REVIEW_STATUSES.includes(r.status) &&
+        (r.headSha !== current.headSha || r.baseSha !== current.baseSha));
+    for (const review of older) {
+      if (review.workflowId) workflow.cancel(ctx, review.workflowId);
+      if (review.githubCheckRunId) ctx.scheduler.runAfter(0, internal.reviewPipeline.closeCheck, { reviewId: review._id });
+      ctx.db.patch(review._id, {
+        status: "canceled",
+        completedAt: ctx.now,
+        error: `superseded by a push of ${current.headSha.slice(0, 12)}`,
+        supersededBy: reviewId,
+      });
+    }
+    return null;
+  },
+});
+
+/** Whether another review of this PR already took care of `headSha`. */
+export const headReviewed = internalQuery({
+  args: { reviewId: v.id("reviews"), headSha: v.string() },
+  handler: (ctx, { reviewId, headSha }) => {
+    const review = ctx.db.get(reviewId);
+    return !!review && ctx.db
+      .query("reviews")
+      .withIndex("by_repo_sha", (q) => q.eq("repoId", review.repoId).eq("headSha", headSha))
+      .collect()
+      .some((r) => r._id !== reviewId && r.prNumber === review.prNumber && r.status !== "canceled");
+  },
+});
+
+/**
+ * The webhook of an older push arrived late. Its review goes away as if never enqueued: as the PR's latest row it would
+ * stand for the current head (approval, CI diagnosis, quota recovery). It has drafted and published nothing yet.
+ */
+export const discardStale = internalMutation({
+  args: { reviewId: v.id("reviews") },
+  handler: (ctx, { reviewId }) => {
+    if (ctx.db.get(reviewId)?.status === "preparing") ctx.db.delete(reviewId);
+    return null;
   },
 });
 
@@ -866,6 +910,34 @@ export const publishInputs = internalQuery({
   },
 });
 
+/** Closes open findings of a PR. Returns the review comments that none of its open findings needs any more. */
+function closeFindings(
+  ctx: MutationCtx,
+  { repoId, prNumber }: Pick<Doc<"reviews">, "repoId" | "prNumber">,
+  ids: readonly Id<"findings">[],
+  patch: Pick<Doc<"findings">, "verification"> = {},
+): number[] {
+  // Snapshot the whole PR before patching so a second finding in the same thread
+  // keeps it open even when it came from a different review.
+  const open = ctx.db.query("findings").withIndex("by_repo_pr", q => q.eq("repoId", repoId).eq("prNumber", prNumber))
+    .collect().filter(f => f.status === "posted");
+  const closed = open.filter(f => ids.includes(f._id));
+  for (const f of closed) ctx.db.patch(f._id, { ...patch, status: "resolved", resolvedAt: ctx.now });
+  for (const reviewId of new Set(closed.map(f => f.reviewId))) refreshPulse(ctx, reviewId);
+  // Grouped findings share one comment. Its thread closes only when none of them stays open.
+  const stillOpen = new Set(open.filter(f => !closed.includes(f)).map(f => f.githubCommentId));
+  return [...new Set(closed.flatMap(f => f.githubCommentId !== undefined && !stillOpen.has(f.githubCommentId) ? [f.githubCommentId] : []))];
+}
+
+/** Earlier findings whose file the pull request deleted. */
+export const resolveDeleted = internalMutation({
+  args: { reviewId: v.id("reviews"), ids: v.array(v.id("findings")) },
+  handler: (ctx, { reviewId, ids }) => {
+    const review = ctx.db.get(reviewId);
+    return review && review.status !== "canceled" ? closeFindings(ctx, review, ids) : [];
+  },
+});
+
 /**
  * Close only direct predecessors verified at the current incremental head. Never teach rules from a code fix.
  */
@@ -874,23 +946,8 @@ export const resolveRechecked = internalMutation({
   handler: (ctx, { reviewId, ids }) => {
     const review = ctx.db.get(reviewId);
     if (!review?.priorReviewId || review.status !== "critiquing" || review.diffMode !== "incremental") return [];
-    // Snapshot the whole PR before patching so a second finding in the same thread
-    // keeps it open even when it came from a different review.
-    const open = ctx.db.query("findings").withIndex("by_repo_pr", q => q.eq("repoId", review.repoId).eq("prNumber", review.prNumber))
-      .collect().filter(f => f.status === "posted");
-    const closed = new Set<Id<"findings">>();
-    for (const id of ids.slice(0, 3)) {
-      const finding = ctx.db.get(id);
-      if (finding?.status !== "posted" || finding.reviewId !== review.priorReviewId || finding.repoId !== review.repoId || finding.prNumber !== review.prNumber) continue;
-      ctx.db.patch(id, { status: "resolved", verification: "fixed", resolvedAt: ctx.now });
-      closed.add(id);
-    }
-    if (closed.size) refreshPulse(ctx, review.priorReviewId);
-    // Grouped findings share one comment. Its thread closes only when none of them stays open.
-    const stillOpen = new Set(open.filter(f => !closed.has(f._id)).map(f => f.githubCommentId));
-    const comments = open.flatMap(f =>
-      f.githubCommentId !== undefined && closed.has(f._id) && !stillOpen.has(f.githubCommentId) ? [f.githubCommentId] : []);
-    return [...new Set(comments)];
+    const direct = ids.slice(0, 3).filter(id => ctx.db.get(id)?.reviewId === review.priorReviewId);
+    return closeFindings(ctx, review, direct, { verification: "fixed" });
   },
 });
 

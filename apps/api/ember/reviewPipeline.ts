@@ -70,7 +70,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { components, internalAction, internalMutation, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { runPremergeChecks, type PremergeSummary } from "./checks";
 import { laneCapacity } from "./endpoints";
-import { loadPrunaeConfig } from "./githubAccess";
+import { installationIdOf, loadPrunaeConfig } from "./githubAccess";
 import { cancelLaneItem, enqueueLaneAction, estimateCallCost, governedStream, laneItemState, resolveApiKey } from "./llm";
 import { ACTIVE_REVIEW_STATUSES, pipelineEndpoint } from "./reviews";
 import { buildContextPack, renderContextPack, type ContextPackDiagnostics } from "../src/context/contextPack.ts";
@@ -79,7 +79,7 @@ import { searchSemanticRules } from "../src/context/semanticRules.ts";
 import { inputDigest, missingPaths, resolveGenerationSettings } from "../src/review/focus.ts";
 import { PART_SYSTEM_PROMPT, PASS_CHECKLISTS, renderPriorFindings } from "../src/review/prompts.ts";
 import { manifestDiff, reconcileCoverage } from "../src/review/coverage.ts";
-import type { PullRequestFile } from "../src/github/types.ts";
+import type { PullRequest, PullRequestFile } from "../src/github/types.ts";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
 import { createInstallationClient } from "../src/github/client.ts";
@@ -154,7 +154,6 @@ import type { DraftFinding, PullRequestFacts } from "../src/review/types.ts";
 
 export const workflow = new WorkflowManager(components.workflows);
 
-const GLOBAL_SHARD = "global:main";
 /** The R2 bucket type, named through `putJson` so codegen does not need the Workers types. */
 type Bucket = Parameters<typeof putJson>[0];
 const SIDE_PASSES: readonly SidePassKind[] = ["system_pass", "security_pass"];
@@ -221,6 +220,8 @@ export type PrepareResult =
       kind: "empty";
       filesChanged: number;
       filesExcluded: number;
+      /** Findings still open from earlier rounds: published again, so an excluded file never hides them. */
+      open?: number;
       /** Secret-scanner hits: still published (no part to review, but a leak must not go unreported). */
       secrets: number;
       plan: ReviewBudgetPlan;
@@ -275,6 +276,11 @@ export interface PrepareRecord {
   /** The old side of the reviewed diff (the PR base, or the last reviewed head on an incremental round). */
   diffBaseSha?: string;
   incremental?: { fromSha: string; toSha: string };
+  /**
+   * The pull request's whole diff at the head (`r2DiffKey` unless the round is incremental) and the changed files GitHub
+   * left out of it: the merge gate reads it, and inline comments must sit in it. Absent when GitHub did not give it.
+   */
+  pullDiff?: { key: string; omitted: string[] };
   incrementalFallback?: IncrementalFallback;
   /** What made the previous round incomplete (`prior_incomplete`). */
   incrementalFallbackDetail?: string;
@@ -341,15 +347,6 @@ export function bucketOf(ctx: ActionCtx): Bucket {
 
 export function describe(error: unknown): string {
   return redactText(error instanceof Error ? `${error.name === "Error" ? "" : `${error.name}: `}${error.message}` : String(error));
-}
-
-async function installationIdOf(ctx: ActionCtx, fullName: string): Promise<number | null> {
-  try {
-    const route = await ctx.onShard(GLOBAL_SHARD).runQuery(internal.installations.resolveRepoRoute, { fullName });
-    return route?.githubInstallationId ?? null;
-  } catch {
-    return null;
-  }
 }
 
 /** The repository's GitHub adapter: the runtime override, else the App installation client. */
@@ -637,7 +634,8 @@ export function unavailableSource(reason: string): SnapshotSource {
 /** GitHub lists at most this many files of a comparison. */
 const COMPARE_MAX_FILES = 300;
 
-type IncrementalDiff = { ok: true; diff: string; files: PullRequestFile[] } | { ok: false; fallback: IncrementalFallback; detail: string };
+/** `pullDiff`: the pull request's own diff, when the comparison needed it. */
+type IncrementalDiff = { ok: true; diff: string; files: PullRequestFile[]; pullDiff?: string } | { ok: false; fallback: IncrementalFallback; detail: string };
 
 /**
  * The diff of the commits pushed since the last reviewed head. Only when that head is an ancestor of the new one
@@ -684,6 +682,7 @@ async function incrementalDiff(
     return {
       ok: true,
       diff: restricted,
+      pullDiff: own,
       // The manifest counts whole files. Lower a count to the kept hunks only where the full patch had arrived, so a
       // patch GitHub cut short or left out still shows as missing coverage.
       files: files.flatMap((f) => {
@@ -698,6 +697,74 @@ async function incrementalDiff(
   } catch (error) {
     return { ok: false, fallback: "compare_failed", detail: describe(error) };
   }
+}
+
+/** The whole diff of a pull request at the head under review, and its files when that took GitHub's file pages. */
+async function readPullDiff(
+  github: ReviewGitHub, repo: Doc<"repositories">, review: Doc<"reviews">, pull: PullRequest, warnings: string[],
+): Promise<{ diff: string; source: "pull_request" | "files" | "compare"; files: PullRequestFile[] | null }> {
+  if (pull.head.sha !== review.headSha && github.compareCommitsDiff) {
+    return { diff: await github.compareCommitsDiff(repo.owner, repo.name, review.baseSha, review.headSha), source: "compare", files: null };
+  }
+  if (pull.head.sha !== review.headSha) warnings.push(`PR head moved to ${pull.head.sha}; reviewing the current PR diff`);
+  try {
+    return { diff: await github.getPullRequestDiff(repo.owner, repo.name, review.prNumber), source: "pull_request", files: null };
+  } catch (error) {
+    if (pull.head.sha !== review.headSha || !github.listPullRequestFiles ||
+        (errorStatus(error) !== 406 && (error as { code?: string } | null)?.code !== "diff_too_large")) throw error;
+    const files = await github.listPullRequestFiles(repo.owner, repo.name, review.prNumber);
+    // A zero-count rename may hide edits. Compare against the PR's merge base, not the base branch tip.
+    const baseBlobs = new Map<string, string>();
+    const oldPaths = new Set(files.flatMap(f =>
+      f.status === "renamed" && !f.patch && !f.changes && f.sha && f.previousFilename ? [f.previousFilename] : []));
+    if (oldPaths.size && github.compareCommits) {
+      try {
+        const { mergeBaseSha } = await github.compareCommits(repo.owner, repo.name, pull.base.sha, review.headSha);
+        const tree = await github.getRepoTree(repo.owner, repo.name, mergeBaseSha, true);
+        if (tree.truncated) warnings.push("Merge-base tree truncated. Unverified renames remain pending.");
+        else for (const entry of tree.entries) {
+          if (entry.type === "blob" && oldPaths.has(entry.path)) baseBlobs.set(entry.path, entry.sha);
+        }
+      } catch {
+        warnings.push("Merge-base tree unavailable. Unverified renames remain pending.");
+      }
+    }
+    const latest = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
+    if (latest.head.sha !== review.headSha || latest.base.sha !== pull.base.sha || latest.changedFiles !== pull.changedFiles) {
+      throw new Error("Pull request changed while reading its file pages. Retry on the latest revision.");
+    }
+    warnings.push("GitHub refused the full diff. Rebuilt it from paginated file patches.");
+    return { diff: manifestDiff(files, baseBlobs), source: "files", files };
+  }
+}
+
+/** Waits before the PR's head is read again: GitHub's API can trail its own webhook by a moment. */
+const HEAD_RECHECK_MS: readonly number[] = [2_000, 5_000];
+
+/**
+ * The pull request, or `null` when the push under review is not its head any more: a webhook delivered late, after the
+ * review of the newer push. Only a head another review took care of, seen again after the waits, says so. When GitHub
+ * does not answer, the push counts as current.
+ */
+async function readCurrentPull(ctx: ActionCtx, github: ReviewGitHub, repo: Doc<"repositories">, review: Doc<"reviews">): Promise<PullRequest | null> {
+  let pull = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
+  if (review.trigger !== "synchronize") return pull;
+  const elsewhere = async () => pull.head.sha !== review.headSha &&
+    await ctx.runQuery(internal.reviews.headReviewed, { reviewId: review._id, headSha: pull.head.sha });
+  let stale = await elsewhere();
+  for (const wait of stale ? HEAD_RECHECK_MS : []) {
+    await (getReviewRuntime().sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(wait);
+    const again = await github.getPullRequest(repo.owner, repo.name, review.prNumber).catch(() => null);
+    if (again) pull = again;
+    stale = again !== null && await elsewhere();
+    if (!stale) break;
+  }
+  if (stale) {
+    await ctx.runMutation(internal.reviews.discardStale, { reviewId: review._id });
+    return null;
+  }
+  await ctx.runMutation(internal.reviews.supersedeOlder, { reviewId: review._id });
+  return pull;
 }
 
 /** The previous round's archived traces, read for `priorRoundGaps`. */
@@ -736,12 +803,14 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
 
   // PR metadata + diff at exactly the reviewed head: on a follow-up round only the commits pushed since the last
   // reviewed head, when that head is still an ancestor.
-  const pull = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
+  const pull = await readCurrentPull(ctx, github, repo, review);
+  if (!pull) return { kind: "canceled" };
   let expected: PullRequestFile[] | null = null;
   let diff: string | undefined;
   let diffSource: PrepareRecord["diffSource"] = "pull_request";
   let diffBaseSha = review.baseSha;
   let incremental: PrepareRecord["incremental"];
+  let pullDiff: string | undefined;
   let incrementalFallback: IncrementalFallback | undefined;
   let incrementalFallbackDetail: string | undefined;
   // A degraded or partially verified round is no baseline: its files never got a full read, so review the whole PR.
@@ -759,6 +828,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     });
     if (delta.ok) {
       diff = delta.diff;
+      pullDiff = delta.pullDiff;
       expected = delta.files;
       diffSource = "incremental";
       diffBaseSha = review.priorHeadSha;
@@ -769,42 +839,10 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     }
   }
   if (diff === undefined) {
-    if (pull.head.sha !== review.headSha && github.compareCommitsDiff) {
-      diff = await github.compareCommitsDiff(repo.owner, repo.name, review.baseSha, review.headSha);
-      diffSource = "compare";
-    } else {
-      if (pull.head.sha !== review.headSha) warnings.push(`PR head moved to ${pull.head.sha}; reviewing the current PR diff`);
-      try {
-        diff = await github.getPullRequestDiff(repo.owner, repo.name, review.prNumber);
-      } catch (error) {
-        if (pull.head.sha !== review.headSha || !github.listPullRequestFiles ||
-            (errorStatus(error) !== 406 && (error as { code?: string } | null)?.code !== "diff_too_large")) throw error;
-        expected = await github.listPullRequestFiles(repo.owner, repo.name, review.prNumber);
-        // A zero-count rename may hide edits. Compare against the PR's merge base, not the base branch tip.
-        const baseBlobs = new Map<string, string>();
-        const oldPaths = new Set(expected.flatMap(f =>
-          f.status === "renamed" && !f.patch && !f.changes && f.sha && f.previousFilename ? [f.previousFilename] : []));
-        if (oldPaths.size && github.compareCommits) {
-          try {
-            const { mergeBaseSha } = await github.compareCommits(repo.owner, repo.name, pull.base.sha, review.headSha);
-            const tree = await github.getRepoTree(repo.owner, repo.name, mergeBaseSha, true);
-            if (tree.truncated) warnings.push("Merge-base tree truncated. Unverified renames remain pending.");
-            else for (const entry of tree.entries) {
-              if (entry.type === "blob" && oldPaths.has(entry.path)) baseBlobs.set(entry.path, entry.sha);
-            }
-          } catch {
-            warnings.push("Merge-base tree unavailable. Unverified renames remain pending.");
-          }
-        }
-        const latest = await github.getPullRequest(repo.owner, repo.name, review.prNumber);
-        if (latest.head.sha !== review.headSha || latest.base.sha !== pull.base.sha || latest.changedFiles !== pull.changedFiles) {
-          throw new Error("Pull request changed while reading its file pages. Retry on the latest revision.");
-        }
-        diff = manifestDiff(expected, baseBlobs);
-        diffSource = "files";
-        warnings.push("GitHub refused the full diff. Rebuilt it from paginated file patches.");
-      }
-    }
+    const whole = await readPullDiff(github, repo, review, pull, warnings);
+    diff = whole.diff;
+    diffSource = whole.source;
+    expected = whole.files;
   }
   const org = orgKeyOfShard(ctx.shard);
   const r2DiffKey = diffKey(org, repo.name, review.prNumber, incremental ? `${incremental.fromSha}...${review.headSha}` : review.headSha);
@@ -814,9 +852,32 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   });
 
   const files = parseUnifiedDiff(diff);
+  const listFiles = async () => await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
   if (!incremental && !expected) {
-    expected = await github.listPullRequestFiles?.(repo.owner, repo.name, review.prNumber).catch(() => null) ?? null;
+    expected = await listFiles();
     if (!expected) warnings.push("GitHub file manifest unavailable. Coverage is unknown.");
+  }
+  const leftOut = (entries: readonly PullRequestFile[] | null, present: readonly DiffFile[]) => {
+    const paths = new Set(present.map(diffFilePath));
+    return (entries ?? []).map((f) => f.filename).filter((path) => !paths.has(path));
+  };
+  let wholeDiff: PrepareRecord["pullDiff"];
+  if (!incremental) wholeDiff = { key: r2DiffKey, omitted: leftOut(expected, files) };
+  else {
+    try {
+      const whole = pullDiff !== undefined ? { diff: pullDiff, files: null } : await readPullDiff(github, repo, review, pull, warnings);
+      const key = diffKey(org, repo.name, review.prNumber, review.headSha);
+      await bucket.put(key, whole.diff, {
+        httpMetadata: { contentType: "text/x-diff; charset=utf-8" },
+        customMetadata: { reviewId, headSha: review.headSha, baseSha: review.baseSha },
+      });
+      // GitHub lists the files of the current head only.
+      const pullFiles = whole.files ?? (pull.head.sha === review.headSha ? await listFiles() : null);
+      if (!pullFiles) warnings.push("GitHub file manifest unavailable. The merge gate may miss files GitHub left out of the diff.");
+      wholeDiff = { key, omitted: leftOut(pullFiles, parseUnifiedDiff(whole.diff)) };
+    } catch (error) {
+      warnings.push(`full PR diff unavailable, merge gate not evaluated: ${describe(error)}`);
+    }
   }
   const ignored = profile.values["paths.ignore"];
   const forced = profile.values["paths.include"];
@@ -1020,6 +1081,7 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
     diffSource,
     diffBaseSha,
     ...(incremental ? { incremental } : {}),
+    ...(wholeDiff ? { pullDiff: wholeDiff } : {}),
     ...(incrementalFallback ? { incrementalFallback } : {}),
     ...(incrementalFallbackDetail ? { incrementalFallbackDetail } : {}),
     secretsDetected: secrets.length,
@@ -1062,7 +1124,8 @@ async function prepareReview(ctx: ActionCtx, reviewId: Id<"reviews">): Promise<P
   });
 
   if (parts.length === 0 && !coverage.unknown && !pending.size) {
-    return { kind: "empty", filesChanged: files.length, filesExcluded: skipped.length, secrets: secrets.length, plan };
+    const open = (await ctx.runQuery(internal.gates.openFindings, { reviewId })) ?? 0;
+    return { kind: "empty", filesChanged: files.length, filesExcluded: skipped.length, secrets: secrets.length, open, plan };
   }
   return {
     kind: "ready",
@@ -1543,6 +1606,16 @@ function rowVerifier(result: VerificationResult | undefined, duplicateOf?: strin
   };
 }
 
+/** Resolves the review threads that start with these comments. Best effort: the findings are closed either way. */
+async function resolveThreads(github: ReviewGitHub | null, repo: Doc<"repositories">, prNumber: number, commentIds: readonly number[]): Promise<void> {
+  if (!commentIds.length || !github?.listReviewThreads || !github.resolveReviewThread) return;
+  const threads = await github.listReviewThreads(repo.owner, repo.name, prNumber).catch(() => []);
+  for (const t of threads) {
+    const root = t.comments[0]?.databaseId;
+    if (!t.isResolved && root && commentIds.includes(root)) await github.resolveReviewThread(t.id).catch(() => null);
+  }
+}
+
 async function critiqueReview(
   ctx: ActionCtx,
   reviewId: Id<"reviews">,
@@ -1761,13 +1834,7 @@ async function critiqueReview(
     const pr = await github?.getPullRequest(owner, name, context.review.prNumber).catch(() => null);
     if (pr?.state === "open" && pr.head.sha === context.review.headSha && pr.base.sha === context.review.baseSha) {
       const closed = await ctx.runMutation(internal.reviews.resolveRechecked, { reviewId, ids: fixed.map(r => r.f._id) });
-      if (closed.length && github?.listReviewThreads && github.resolveReviewThread) {
-        const threads = await github.listReviewThreads(owner, name, context.review.prNumber).catch(() => []);
-        for (const t of threads) {
-          const root = t.comments[0]?.databaseId;
-          if (!t.isResolved && root && closed.includes(root)) await github.resolveReviewThread(t.id).catch(() => null);
-        }
-      }
+      await resolveThreads(github, context.repo, context.review.prNumber, closed);
     }
   }
 
@@ -2013,12 +2080,20 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   const reviewedPaths = new Set(prepared?.reviewedPaths ?? []);
   const reviewedFiles = files.filter((f) => reviewedPaths.has(diffFilePath(f)));
   const blastRadius = reviewedFiles.length >= 2 ? renderBlastRadiusWalkthrough(reviewedFiles, { imports: prepared?.imports ?? {} }) : "";
+  // The whole diff at this head, when this round reviewed only a part of it.
+  const pullFiles = prepared?.incremental && prepared.pullDiff ? await readDiffFiles(bucket, prepared.pullDiff.key) : undefined;
+  // A resumed round reads only the files the first one could not: what that one left to a human still stands.
+  const resumed = review.resumeFrom && prepared?.coverage?.carried
+    ? await getJson<{ needsHumanLook?: NeedsHumanLook[] }>(bucket, `${traceBase(org, review.resumeFrom)}/publish.json`).catch(() => null)
+    : undefined;
+  const needsHumanLook = [...(critiqued.needsHumanLook ?? []), ...(resumed?.needsHumanLook ?? []).filter((f) => !reviewedPaths.has(f.path))];
   const publication = planPublication({
-    incomplete: !!unknown || critiqued.ungraded > 0 || findings.length !== inputs.findings.length,
+    incomplete: !!unknown || (resumed !== undefined && !resumed?.needsHumanLook) || critiqued.ungraded > 0 || findings.length !== inputs.findings.length,
     findings,
     files,
+    ...(pullFiles ? { pullFiles } : {}),
     priorOpen,
-    ...(critiqued.needsHumanLook?.length ? { needsHumanLook: critiqued.needsHumanLook } : {}),
+    ...(needsHumanLook.length > 0 ? { needsHumanLook } : {}),
     ...(critiqued.preExisting?.length ? { preExisting: critiqued.preExisting } : {}),
     ...(blastRadius !== "" ? { blastRadius } : {}),
     ...(prepared?.incremental ? { incremental: prepared.incremental } : {}),
@@ -2170,6 +2245,11 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     }
   }
 
+  if (publication.deletedPriorIds.length > 0) {
+    const closed = await ctx.runMutation(internal.reviews.resolveDeleted, { reviewId, ids: publication.deletedPriorIds as Id<"findings">[] });
+    await resolveThreads(github, repo, review.prNumber, closed);
+  }
+
   const inlineIds = new Set(postedWithComments ? publication.comments.flatMap(c => c.findingIds) : []);
   const { findingsPosted } = await ctx.runMutation(internal.reviews.recordPublication, {
     reviewId,
@@ -2198,6 +2278,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
       counts: publication.counts,
       duplicates: publication.duplicates,
       repeats: publication.repeats,
+      needsHumanLook,
       body: publication.body,
       comments: publication.comments.map((c) => ({ ...c, githubCommentId: commentIds.get(c.primaryId) })),
       githubReviewId,
@@ -2535,12 +2616,16 @@ export const runReview = workflow.define({
       return { status: "failed", code: prepared.code, error: prepared.error };
     }
     if (prepared.kind === "empty") {
-      if (prepared.secrets === 0) {
+      if (prepared.secrets === 0 && !prepared.open) {
+        // The merge gate answers for the whole pull request, whatever this round had to review.
+        await step.runAction(internal.checks.runPremerge, { reviewId }, { name: "premerge-checks" }).catch((error: unknown) => {
+          console.error(`prunae: merge gate of review ${reviewId} did not run: ${describe(error)}`);
+        });
         await step.runMutation(internal.reviews.markStatus, { reviewId, status: "completed", verdict: "comment" });
         await step.runAction(internal.reviewPipeline.closeCheck, { reviewId });
         return { status: "completed", partial: false, reviewed: null };
       }
-      // Nothing to review with a model, but a leaked credential is still published.
+      // Nothing to review with a model, but a leaked credential or a finding still open is still published.
       let reviewedEmpty: ReviewingResult;
       try {
         reviewedEmpty = await step.runAction(internal.reviewPipeline.finalizeReviewing, { reviewId, sidePasses: [] }, { name: "finalize-reviewing" });

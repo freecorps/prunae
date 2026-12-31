@@ -59,6 +59,8 @@ export function parseUnifiedDiff(diffText: string): DiffFile[] {
 
     if (!currentFile) continue;
 
+    // The `index` line has the mode when it did not change.
+    if (!currentHunk && /^(?:deleted file mode|index \S+) 120000$/.test(line)) currentFile.baseIsSymlink = true;
     if (line.startsWith("new file mode ")) {
       currentFile.status = "added";
       continue;

@@ -179,6 +179,28 @@ describe("extractSymbols", () => {
     expect(load?.depth).toBe(1);
   });
 
+  it("TypeScript: finds the body after literal types, constraints and type operators", () => {
+    const heads = [
+      'export function f(x: string): "a" | "b" {',
+      "export function f(x: string): 'a//b' {",
+      "export function f(x: string): `a${string}` | undefined {",
+      'export function f(x: string): /* "why" */ { a: "x" } | "none" {',
+      "export function f(x: string): string /* | */ {",
+      "export function f<T extends { id: string }>(x: T): T {",
+      "export function f<T extends { id: string } = { id: string }>(x: T): T {",
+      "export function f<T extends keyof { a: 1 }>(x: T): T {",
+      "export function f(x: unknown): x is { id: string } {",
+      'export function f<T>(x: T): T extends { a: 1 } ? "a" : { b: 1 } {',
+      "export class f<T extends { id: string }> {",
+      'export function f(\n  x: string,\n): "a" | "b" {',
+    ];
+    for (const head of heads) {
+      const src = `${head}\n  const y = { a: 1 };\n  return g(y);\n}\n\nexport function next() {\n  return 1;\n}\n`;
+      const end = src.slice(0, src.indexOf("\n}\n") + 2).split("\n").length;
+      expect(extractSymbols(src, "a.ts").filter((s) => s.depth === 0).map((s) => [s.name, s.startLine, s.endLine]), head).toEqual([["f", 1, end], ["next", end + 2, end + 4]]);
+    }
+  });
+
   it("JavaScript/JSX share the TS extractor", () => {
     const src = "export function App() {\n  return <div className='x'>{items.map((i) => <Item key={i} />)}</div>;\n}\nfunction next() {}\n";
     expect(brief(extractSymbols(src, "App.jsx"))).toEqual(["1-3 function App", "4-4 function next"]);

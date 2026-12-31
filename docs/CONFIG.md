@@ -50,6 +50,11 @@ layer. The review always runs. Invalid values or keys inside `review:` never aff
 `visual`. A YAML syntax error is different: it makes the whole file unreadable, so the checks run reports the broken
 configuration (as it did before review profiles existed) and the review ignores the file's settings with a warning.
 
+Each check under `checks:` is judged on the changed files its `paths` match (all of them without `paths`). One prompt holds
+up to 60,000 characters of diff. When the checks' files together exceed that, each set of files gets its own call. A check
+whose own files do not fit is reported as not evaluated, unless what was read already breaks it. That makes the gate
+`warn` and withholds the approval, so give checks narrow `paths`, especially where large lockfiles or generated files change.
+
 Dashboard edits are stricter: the API rejects the whole edit if any value is invalid.
 
 ## Cost guard: `repoFileOverrides`
@@ -85,9 +90,9 @@ Costs & Models (or on the repository) only.
 | `verify.rounds` | integer 0–4 | `2` | Lookup rounds the verifier may spend per draft (reading head or base files, searching, finding usages) before it must answer. `0` answers from the supplied excerpts alone. Each round is one model call. |
 | `verify.inline` | `confirmed_only` \| `confirmed_and_likely` | `confirmed_only` | Which verifier outcomes become inline comments. `confirmed_only` posts only drafts the verifier confirmed. `confirmed_and_likely` also posts *likely* drafts (undetermined, but every rubric answer was yes), at most `medium`. |
 | `verify.min_confidence` | number 0–1 | `0.5` | Reviewer confidence a likely draft needs to be posted under `confirmed_and_likely`. No effect under `confirmed_only`. |
-| `gates.quote` | `required` \| `prefer` \| `off` | `required` | Quote gate. Each finding quotes the head-side code it is about and is re-anchored to where that quote occurs. `required`: a quote found nowhere in the file drops the finding (`quote_not_found`), and a quoted range outside the change (± 3 lines) drops it too (`unchanged_code`, except security findings). `prefer`: a quote that is not found keeps the finding, marked unanchored. `off`: no quote or change checks. Findings without a quote are always kept, marked unanchored. |
+| `gates.quote` | `required` \| `prefer` \| `off` | `required` | Quote gate. Each finding quotes the head-side code it is about and is re-anchored to where that quote occurs. `required`: a quote found nowhere in the file drops the finding (`quote_not_found`), and a quoted range outside the change (± 3 lines) drops it too (`unchanged_code`, except security findings). `prefer`: a quote that is not found keeps the finding, marked unanchored. `off`: no quote or change checks. Findings without a quote, or with one too short to identify code, are always kept, marked unanchored. |
 | `gates.hedging` | boolean | `true` | Drops findings that only ask to verify, confirm, consider, document or test something, speculate ("might", "could potentially") or ask a question, when no clause states a concrete failure (`hedging`). Security findings are exempt. English and Portuguese. |
-| `gates.rejected_memory` | `same_pr` \| `repo` \| `off` | `repo` | Drops drafts that repeat a finding a maintainer rejected (dismissed, `-1`, `@prunae ignore`, a disputing reply): `same_pr` within the PR; `repo` also near-identical ones (same file, enclosing symbol and category, title tokens ≥ 0.8 Jaccard) from other PRs, never for `security` or `data-loss` (`previously_rejected`). |
+| `gates.rejected_memory` | `same_pr` \| `repo` \| `off` | `repo` | Drops drafts that repeat a finding a maintainer rejected (dismissed, `-1`, or `@prunae ignore` or a disputing reply from someone with write access): `same_pr` within the PR; `repo` also near-identical ones (same file, enclosing symbol and category, title tokens ≥ 0.8 Jaccard) from other PRs, never for `security` or `data-loss` (`previously_rejected`). |
 | `passes.system` | boolean | `true` | Whole-PR cross-file pass (runs when the PR has two or more parts). |
 | `passes.security` | boolean | `true` | Dedicated security pass (runs when the PR has two or more parts). |
 | `generation.concern_passes` | `auto` or a list of `logic`, `state`, `contracts`, `edges`, `ui`, `claims` | `auto` | Narrow generation passes each review part runs in parallel, one checklist each (see ARCHITECTURE.md, Generation passes). `auto` always runs `logic` and adds the others by file types and changed lines, up to 1 (`quiet`), 2 (`balanced`) or 4 (`thorough`) per part, and at most 3, 6 or 12 for the whole pull request (a part of an n-part review runs `budget / n`, at least `logic`). A list runs exactly those passes. |
@@ -226,7 +231,7 @@ A successful rerun supersedes the failure for that workflow. No CI events change
 
 Review details show a single private CI section for the current head. Each failing workflow links to
 its first failed job among the first 100 jobs of that attempt, or to the run if job details are missing.
-The analyzer reads up to 512 KiB of the log and scans the last 64 KiB of that sample. It discards the log
+The analyzer streams the log and scans its last 512 KiB, where failures are reported. It discards the log
 after redaction and extraction. Only structured evidence is saved on the org shard. No LLM calls, raw
 log storage, or public GitHub comments are involved.
 
@@ -373,5 +378,5 @@ ordinary commits. This hook therefore lets a commit through when its review is i
 possible secret; read what it prints.
 
 Exit codes: `0` clean or no changes, `1` a finding at or above `--fail-on` (default `medium`), `2` an error, a canceled
-review, or an incomplete one, whatever it found. `--json` prints one object with `status`, `exitCode` and `result` or
+review, an incomplete one, whatever it found, or output that nobody reads (a closed pipe). `--json` prints one object with `status`, `exitCode` and `result` or
 `error`. Ctrl+C cancels the review on the server. The command collects no telemetry.

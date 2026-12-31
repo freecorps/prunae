@@ -413,6 +413,8 @@ async function refuteModule(claim: AbsenceClaim, findingPath: string, source: Ab
     if (typeof pkg !== "object" || pkg === null) continue;
     const record = pkg as Record<string, unknown>;
     if (record.name === root) return { path, text: `workspace package "${root}"` };
+    // Another workspace's dependency does not resolve from the finding's file: only a manifest above it declares one.
+    if (!ancestors.has(path)) continue;
     for (const field of PACKAGE_FIELDS) {
       const deps = record[field];
       if (typeof deps === "object" && deps !== null && Object.prototype.hasOwnProperty.call(deps, root)) {
