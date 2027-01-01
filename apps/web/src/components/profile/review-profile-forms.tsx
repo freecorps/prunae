@@ -76,17 +76,17 @@ const GUARD_OPTIONS = [
 ] as const;
 
 /** The org's review defaults: the level, models per role, every knob, and what `.prunae.yaml` may change. */
-export function OrgReviewDefaults() {
+export function OrgReviewDefaults({ search = "" }: { search?: string }) {
   const { orgProfile } = useReviewsData();
   if (orgProfile === undefined) return <p className="text-[12.5px] text-muted-foreground">Loading review defaults…</p>;
   if (orgProfile === null) {
     return <p className="text-[12.5px] text-muted-foreground">Review defaults are unavailable for this workspace.</p>;
   }
   // A saved (or pushed) org layer restarts the draft from the confirmed values.
-  return <OrgDefaultsForm key={JSON.stringify(orgProfile)} initial={orgProfile} />;
+  return <OrgDefaultsForm key={JSON.stringify(orgProfile)} initial={orgProfile} search={search} />;
 }
 
-function OrgDefaultsForm({ initial }: { initial: OrgProfile }) {
+function OrgDefaultsForm({ initial, search }: { initial: OrgProfile; search: string }) {
   const { saveOrgProfile } = useReviewsData();
   const [draft, setDraft] = useState<ProfileLayer>(initial.values);
   const [guard, setGuard] = useState<RepoFileOverrides>(initial.repoFileOverrides);
@@ -104,7 +104,7 @@ function OrgDefaultsForm({ initial }: { initial: OrgProfile }) {
 
   return (
     <div className="flex flex-col gap-4 border-t border-border pt-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div hidden={search !== ""} className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[13px]" id="repo-file-overrides">
             .prunae.yaml may change
@@ -122,7 +122,14 @@ function OrgDefaultsForm({ initial }: { initial: OrgProfile }) {
           options={GUARD_OPTIONS}
         />
       </div>
-      <ProfileEditor scope="org" layer={draft} onChange={setDraft} repoFileOverrides={guard} disabled={saving} />
+      <ProfileEditor
+        scope="org"
+        layer={draft}
+        onChange={setDraft}
+        repoFileOverrides={guard}
+        disabled={saving}
+        search={search}
+      />
       <p className="text-[12px] text-muted-foreground">
         Endpoints for each model role are assigned in Costs &amp; Models.
       </p>
