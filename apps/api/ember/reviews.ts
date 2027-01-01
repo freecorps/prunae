@@ -1008,7 +1008,7 @@ export const APPROVAL_RETRY_MS: readonly number[] = [1, 2, 4, 8, 15, 30].map((mi
 export const recordApproval = internalMutation({
   args: { reviewId: v.id("reviews") },
   handler: (ctx, { reviewId }) => {
-    if (ctx.db.get(reviewId)) ctx.db.patch(reviewId, { approvalWithheld: false });
+    if (ctx.db.get(reviewId)) ctx.db.patch(reviewId, { approvalWithheld: false, approvedOnGitHub: true });
     return null;
   },
 });
@@ -1026,6 +1026,8 @@ export const recordPublication = internalMutation({
     approveLater: v.optional(v.boolean()),
     /** The review is clean and its checks passed, but GitHub did not allow an approval at that moment. */
     approvalWithheld: v.optional(v.boolean()),
+    /** The review went out as an approval, not as a comment. */
+    approved: v.optional(v.boolean()),
     quotaRetryAt: v.optional(v.number()),
     updates: v.array(
       v.object({
@@ -1039,7 +1041,7 @@ export const recordPublication = internalMutation({
     /** Open findings of earlier rounds of the PR that this one rated higher. */
     raised: v.optional(v.array(v.object({ findingId: v.id("findings"), severity: vSeverity }))),
   },
-  handler: (ctx, { reviewId, verdict, githubReviewId, approveLater, approvalWithheld, quotaRetryAt, updates, raised = [] }) => {
+  handler: (ctx, { reviewId, verdict, githubReviewId, approveLater, approvalWithheld, approved = false, quotaRetryAt, updates, raised = [] }) => {
     const review = ctx.db.get(reviewId);
     if (!review) return { findingsPosted: 0 };
     for (const u of updates) {
@@ -1065,6 +1067,7 @@ export const recordPublication = internalMutation({
       findingsPosted,
       ...(githubReviewId !== undefined ? { githubReviewId } : {}),
       ...(approvalWithheld ? { approvalWithheld } : {}),
+      ...(verdict === "approve" ? { approvedOnGitHub: approved } : {}),
       ...(quotaRetryAt !== undefined ? { quotaRetryAt } : {}),
     });
     if (approveLater) ctx.scheduler.runAfter(APPROVAL_RETRY_MS[0]!, internal.gates.approveWhenReady, { reviewId, attempt: 0 });

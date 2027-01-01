@@ -310,6 +310,7 @@ incomplete round the PR stays blocked until Prunae approves it or someone dismis
 running checks are missing, the review is posted as a comment and `gates:approveWhenReady` looks again for up to an
 hour. It stops when a check fails, a newer review starts or a finding is open again. GitHub counts a draft as not ready:
 its clean review keeps `approvalWithheld`, and `ready_for_review` looks again instead of reviewing the same head twice.
+`approvedOnGitHub` keeps what GitHub got: without an approval, the dashboard says "No issues found", not "Approved".
 
 The review diagnostics carry one line of counts per reason. The gate step never fails a review: on an error or after
 30 seconds, the remaining drafts go to the verifier untouched and a notice says why.

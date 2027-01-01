@@ -59,6 +59,8 @@ export interface LiveReviewDoc {
   trigger: ReviewRow["trigger"];
   status: ReviewRow["status"];
   verdict?: ReviewRow["verdict"];
+  approvalWithheld?: boolean;
+  approvedOnGitHub?: boolean;
   githubReviewId?: number;
   r2TraceKey?: string;
   filesChanged: number;
@@ -171,6 +173,11 @@ export function toRepositoryRow(doc: LiveRepositoryDoc): RepositoryRow {
   };
 }
 
+/** Older reviews only say when the approval was held back, not when it went out: without a word they count as approved. */
+function approvalWithheld(doc: LiveReviewDoc): boolean {
+  return doc.verdict === "approve" && !(doc.approvedOnGitHub ?? !doc.approvalWithheld);
+}
+
 export function toReviewRow(doc: LiveReviewDoc, repoFullName: string): ReviewRow {
   return {
     id: doc._id,
@@ -183,6 +190,7 @@ export function toReviewRow(doc: LiveReviewDoc, repoFullName: string): ReviewRow
     trigger: doc.trigger,
     status: doc.status,
     ...(doc.verdict ? { verdict: doc.verdict } : {}),
+    ...(approvalWithheld(doc) ? { approvalWithheld: true } : {}),
     filesChanged: doc.filesChanged,
     filesReviewed: doc.filesReviewed,
     filesSkipped: doc.filesSkipped,

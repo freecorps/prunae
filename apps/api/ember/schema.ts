@@ -283,6 +283,8 @@ export default defineSchema({
       githubReviewId: v.optional(v.number()),
       /** Clean, but GitHub did not allow the approval yet (a draft, checks still running). `false` once it approved. */
       approvalWithheld: v.optional(v.boolean()),
+      /** Whether the clean review is an approval on GitHub, now. Absent: not clean, or from before this was kept. */
+      approvedOnGitHub: v.optional(v.boolean()),
       githubCheckRunId: v.optional(v.number()),
       r2DiffKey: v.optional(v.string()),
       mergeCommitSha: v.optional(v.string()),

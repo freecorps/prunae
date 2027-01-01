@@ -71,6 +71,8 @@ export interface ReviewRow {
   trigger: ReviewTrigger;
   status: ReviewStatus;
   verdict?: Verdict;
+  /** Clean (`approve`), but on GitHub it is only a comment: a draft, checks that did not pass, a refused review. */
+  approvalWithheld?: boolean;
   filesChanged: number;
   filesReviewed: number;
   filesSkipped: number;

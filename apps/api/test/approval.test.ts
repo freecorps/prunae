@@ -76,21 +76,24 @@ async function cleanReview(state: ApprovalState, options: { rejectReview?: boole
     githubRepoId: 1, fullName: `${org}/app`, prNumber: 1, prTitle: "Totals", prAuthor: "dev", baseSha: BASE_SHA, headSha: HEAD, trigger: "opened", ...doc,
   });
   const withheld = async () => (await call("reviews:pipelineContext", { reviewId })).review.approvalWithheld;
-  return { withheld, webhook, gh, retry, insert, finding, repoId, planned };
+  const approved = async () => (await call("reviews:get", { reviewId })).review.approvedOnGitHub;
+  return { approved, withheld, webhook, gh, retry, insert, finding, repoId, planned };
 }
 
 afterEach(() => setReviewRuntime(null));
 
 describe("approval of a clean review", () => {
   it("approves at once when the required checks already passed", async () => {
-    const { gh, planned } = await cleanReview("ready");
+    const { gh, planned, approved } = await cleanReview("ready");
     expect(gh.reviews.map((r) => r.event)).toEqual(["APPROVE"]);
+    expect(await approved()).toBe(true);
     expect(await planned()).toBe(0);
   });
 
   it("comments while required checks run, then approves the same revision once they pass", async () => {
-    const { gh, retry, planned } = await cleanReview("pending");
+    const { gh, retry, planned, approved } = await cleanReview("pending");
     expect(gh.reviews.map((r) => r.event)).toEqual(["COMMENT"]);
+    expect(await approved()).toBe(false);
     expect(await planned()).toBe(1);
     expect(gh.reviews[0]!.body).toContain("Approval pending.");
     expect(await retry()).toBe("waiting");
@@ -99,10 +102,12 @@ describe("approval of a clean review", () => {
     gh.state = "ready";
     expect(await retry(2)).toBe("approved");
     expect(gh.reviews[1]).toMatchObject({ event: "APPROVE", commitId: HEAD });
+    expect(await approved()).toBe(true);
   });
 
   it("promises no approval when the review could not be posted", async () => {
-    const { gh, planned } = await cleanReview("pending", { rejectReview: true });
+    const { gh, planned, approved } = await cleanReview("pending", { rejectReview: true });
+    expect(await approved()).toBe(false);
     expect(gh.checkSummary).toContain("could not be posted");
     expect(gh.checkSummary).toContain("Approval withheld.");
     expect(gh.checkSummary).not.toContain("Approval pending.");

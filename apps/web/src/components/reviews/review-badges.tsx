@@ -2,7 +2,7 @@ import { useReducedMotion } from "motion/react";
 import type { ReactNode } from "react";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
-import { isRunning, reviewGlyphKind, reviewStateLabel, STATUS_LABEL, VERDICT_LABEL } from "./format";
+import { isRunning, reviewGlyphKind, reviewStateLabel, STATUS_LABEL, type ReviewState } from "./format";
 import type { CritiqueGrade, ReviewRow, Severity } from "./types";
 
 /* -------------------------------------------------------------------------------------------------------------------
@@ -65,13 +65,7 @@ const VERDICT_TONE: Record<NonNullable<ReviewRow["verdict"]>, string> = {
 };
 
 /** Live stage while running (`reviewing`, `critiquing`…), the verdict once published, or the terminal state. */
-export function ReviewStateBadge({
-  review,
-  className,
-}: {
-  review: Pick<ReviewRow, "status" | "verdict">;
-  className?: string;
-}) {
+export function ReviewStateBadge({ review, className }: { review: ReviewState; className?: string }) {
   if (isRunning(review.status)) {
     return (
       <Chip className={cn("border-ember/30 bg-ember-soft", className)} title="Running">
@@ -84,7 +78,7 @@ export function ReviewStateBadge({
     return (
       <Chip className={className}>
         <span aria-hidden="true" className={cn("size-1.5 rounded-full", VERDICT_TONE[review.verdict])} />
-        {VERDICT_LABEL[review.verdict]}
+        {reviewStateLabel(review)}
       </Chip>
     );
   }
@@ -217,7 +211,7 @@ export function ReviewStatusGlyph({
   className,
   srLabel = true,
 }: {
-  review: Pick<ReviewRow, "status" | "verdict">;
+  review: ReviewState;
   className?: string;
   /** Pass `false` when the state is already written next to the glyph, so screen readers don't hear it twice. */
   srLabel?: boolean;
@@ -236,6 +230,18 @@ export function ReviewStatusGlyph({
               fill="none"
               className="stroke-background"
               strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        ) : kind === "clean" ? (
+          <>
+            <circle cx="8" cy="8" r="6.3" fill="none" className="stroke-muted-foreground" strokeWidth="1.4" />
+            <path
+              d="m5.3 8.2 1.8 1.8 3.6-4"
+              fill="none"
+              className="stroke-muted-foreground"
+              strokeWidth="1.6"
               strokeLinecap="round"
               strokeLinejoin="round"
             />

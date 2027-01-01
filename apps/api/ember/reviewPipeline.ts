@@ -2170,6 +2170,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
   // the summary and the review is posted as a plain comment.
   let githubReviewId: number | undefined;
   let postedWithComments = false;
+  let approved = false;
   let publishError: string | undefined;
   if (github?.submitPullRequestReview) {
     const attempts: { event: Publication["event"]; body: string; withComments: boolean }[] = [];
@@ -2188,6 +2189,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
         });
         githubReviewId = posted.id;
         postedWithComments = attempt.withComments;
+        approved = attempt.event === "APPROVE";
         publishError = undefined;
         break;
       } catch (error) {
@@ -2263,7 +2265,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
     reviewId,
     verdict: publication.verdict.verdict,
     ...(reviewPosted && quotaRetryAt !== undefined ? { quotaRetryAt } : {}),
-    ...(githubReviewId !== undefined ? { githubReviewId, approveLater, approvalWithheld } : {}),
+    ...(githubReviewId !== undefined ? { githubReviewId, approveLater, approvalWithheld, approved } : {}),
     updates: publication.updates.map((u) => {
       const commentId = commentIds.get(u.findingId);
       const status = u.status === "dismissed" || reviewPosted ? u.status : undefined;
