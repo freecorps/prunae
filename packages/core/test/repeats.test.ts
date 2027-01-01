@@ -60,6 +60,16 @@ describe("repeated functions", () => {
     expect(finder.candidates()).toEqual([]);
   });
 
+  it("compares functions that share a name, or only mention the other's name", () => {
+    const existing = (name: string) => {
+      const finder = new RepeatFinder(newFunctions(LIMITED, added("src/local.ts", LIMITED)));
+      finder.add(MAP_LIMITED.replace("mapLimited", name), "src/critique.ts");
+      return finder.candidates().map(c => c.existing.name);
+    };
+    // `next` is a variable of the added function.
+    for (const name of ["limited", "next"]) expect(existing(name)).toEqual([name]);
+  });
+
   it("takes a function as new when the diff kept a shared brace, not when it was only edited", () => {
     const lines = LIMITED.trimEnd().split("\n");
     const diff = (kept: (line: string, at: number) => boolean) => parseUnifiedDiff(["diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts",

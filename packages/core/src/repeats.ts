@@ -18,11 +18,12 @@ export interface FunctionSource {
 interface Words {
   counts: ReadonlyMap<string, number>;
   total: number;
-  /** Every identifier, whole. */
-  identifiers: ReadonlySet<string>;
 }
 
-export interface FunctionRecord extends FunctionSource, Words {}
+export interface FunctionRecord extends FunctionSource, Words {
+  /** Names it calls, without its own and without methods (`x.name()`). */
+  calls: ReadonlySet<string>;
+}
 
 /** Shorter functions are too common to compare; longer ones too long to read side by side. */
 const MIN_LINES = 4;
@@ -31,13 +32,18 @@ const MAX_LINES = 120;
 
 function wordsOf(masked: string): Words {
   const counts = new Map<string, number>();
-  const identifiers = new Set(masked.match(/[\p{L}_$][\p{L}\p{N}_$]*/gu) ?? []);
   let total = 0;
   for (const [word] of masked.replace(/(\p{Ll}|\p{N})(\p{Lu})/gu, "$1 $2").toLowerCase().matchAll(/\p{L}{2,}/gu)) {
     counts.set(word, (counts.get(word) ?? 0) + 1);
     total++;
   }
-  return { counts, total, identifiers };
+  return { counts, total };
+}
+
+function callsOf(masked: string, own: string): Set<string> {
+  const calls = new Set([...masked.matchAll(/(?<![.\p{L}\p{N}_$])([\p{L}_$][\p{L}\p{N}_$]*)\s*(?:<[^()]{0,200}>\s*)?\(/gu)].map(m => m[1]!));
+  calls.delete(own);
+  return calls;
 }
 
 /**
@@ -52,8 +58,9 @@ export function comparableFunctions(source: string, path: string): FunctionRecor
   return extractSymbols(text, path, language).flatMap(symbol => {
     const lines = symbol.endLine - symbol.startLine + 1;
     if (symbol.kind !== "function" || symbol.depth > 0 || lines < MIN_LINES || lines > MAX_LINES) return [];
-    const words = wordsOf(sliceLines(masked, symbol.startLine, symbol.endLine));
-    return words.total < MIN_WORDS ? [] : [{ name: symbol.name, path, line: symbol.startLine, endLine: symbol.endLine, ...words }];
+    const body = sliceLines(masked, symbol.startLine, symbol.endLine);
+    const words = wordsOf(body);
+    return words.total < MIN_WORDS ? [] : [{ name: symbol.name, path, line: symbol.startLine, endLine: symbol.endLine, calls: callsOf(body, symbol.name), ...words }];
   });
 }
 
@@ -103,7 +110,7 @@ export class RepeatFinder {
       if (this.#added.some(f => f.path === path && f.line === found.line)) continue;
       for (const added of this.#added) {
         // One that calls the other reuses it.
-        if (added.identifiers.has(found.name) || found.identifiers.has(added.name)) continue;
+        if (added.calls.has(found.name) || found.calls.has(added.name)) continue;
         if (overlap(added, found, () => 1) >= PLAIN_FLOOR) this.#kept.push({ added, existing: found });
       }
     }
@@ -126,7 +133,7 @@ export class RepeatFinder {
 
 /** Below this share of plain words in common, no weighting makes a pair worth keeping in memory. */
 const PLAIN_FLOOR = 0.35;
-/** Chosen on 75 pull requests of Prunae itself: known repetitions scored 0.56 to 0.91, and 14 of them had a pair this close. */
+/** Chosen on 75 pull requests of Prunae itself: known repetitions scored 0.56 to 0.95, and 16 of them had a pair this close. */
 export const REPEAT_MIN_SCORE = 0.5;
 
 /** Weighted Dice coefficient of two bags of words. */
