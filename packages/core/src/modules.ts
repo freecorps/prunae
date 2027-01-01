@@ -55,8 +55,9 @@ export interface ModuleRecord {
 const NAME = "[A-Za-z_$][\\w$]*";
 const KEYWORD = /(?<![\w$.])(?:import|export|require)(?![\w$])/g;
 const LITERAL = /\s*(["'])([^"'\n]+)\1/y;
-const IMPORT_FROM = /import\s+(?:type\s+(?!from\s))?([\w$*{}\s,]*?)(?<![\w$])from(?=\s)/y;
-const EXPORT_FROM = new RegExp(`export\\s+(?:type\\s+)?(\\{[^{}]*\\}|\\*(?:\\s*as\\s+${NAME})?)(\\s*from(?=\\s))?`, "y");
+// Minified code has no space next to braces and stars: `import{a}from"x"`, `export*from"x"`.
+const IMPORT_FROM = /import\s*(?:type(?=\s+[\w$]|\s*[*{])(?!\s+from\s)\s*)?([\w$*{}\s,]*?)(?<![\w$])from(?=\s)/y;
+const EXPORT_FROM = new RegExp(`export\\s*(?:type\\s*)?(\\{[^{}]*\\}|\\*(?:\\s*as\\s+${NAME})?)(\\s*from(?=\\s))?`, "y");
 const EXPORT_DECL = new RegExp(
   `export\\s+(?:(?:declare|abstract|async)\\s+)*(?:const\\s+enum|const|let|var|function\\s*\\*?|class|interface|type|enum|namespace|module)\\s*(?:(${NAME})|\\{([^{}]*)\\}|\\[([^[\\]]*)\\])`,
   "y",
@@ -348,11 +349,21 @@ export interface PackageIndexInput {
 const dirOf = (path: string) => path.slice(0, path.lastIndexOf("/") + 1);
 const BUILT_EXTENSION = /(?:\.d)?\.[cm]?[jt]sx?$/;
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+/** `lib/index`, `./lib`, `.`: Node and TypeScript add the extension, or read the folder's `index`. */
+const hasNoExtension = (target: string) => !/[^./][^/]*\.[^/]*$/.test(target);
 
 /** The source behind a published file: itself, or its counterpart under `src/` or the package root. */
 function sourceOf(dir: string, target: string, files: ReadonlySet<string>): string | undefined {
   const file = target.replace(/^\.?\//, "");
-  if (file.includes("*") || !BUILT_EXTENSION.test(file)) return undefined;
+  if (file.includes("*")) return undefined;
+  if (!BUILT_EXTENSION.test(file)) {
+    if (!hasNoExtension(target)) return undefined;
+    const bare = file.replace(/^\.$|\/+$/, "");
+    const inFolder = bare ? `${bare}/index` : "index";
+    const ext = [...SOURCE_EXTENSIONS, ".d.ts"];
+    const own = [...(bare ? [bare] : []), inFolder].flatMap((stem) => ext.map((e) => dir + stem + e)).find((path) => files.has(path));
+    return own ?? (bare ? sourceOf(dir, `${bare}.js`, files) : undefined) ?? sourceOf(dir, `${inFolder}.js`, files);
+  }
   if (files.has(dir + file)) return dir + file;
   const parts = file.replace(BUILT_EXTENSION, "").split("/");
   const stems = [parts.join("/")];
@@ -463,9 +474,9 @@ function publicPackages(modules: readonly ModuleRecord[], manifests: readonly Pa
     if (!manifest.name || manifest.private) return [];
     const entries = Object.keys(manifest.entries).flatMap((subpath): PublicEntry[] => {
       const served = manifest.entries[subpath] ?? [];
-      // Data (`./package.json`, styles) and blocked entry points (`null`) export no names.
-      if (!served.some((t) => BUILT_EXTENSION.test(t) || t.includes("*"))) return [];
       const path = subpath.includes("*") ? undefined : entryFile(manifest, subpath);
+      // Data (`./package.json`, `./LICENSE`, styles) and blocked entry points (`null`) export no names.
+      if (!path && !served.some((t) => BUILT_EXTENSION.test(t) || t.includes("*") || (subpath === "." && hasNoExtension(t)))) return [];
       // Node's default for a manifest that declares no entry point: an app or a folder of scripts, not a library.
       if (!path && served.length === 1 && served[0] === DEFAULT_ENTRY) return [];
       return [path ? { subpath, path, ...namesOf(path) } : { subpath, names: [], partial: true }];
