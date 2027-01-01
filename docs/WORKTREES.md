@@ -120,7 +120,8 @@ sessions, and only a service that is already up is refused. Ctrl-C, SIGTERM or S
 other is stopped too. `cleanup` does the same from another terminal. A worktree deleted while its dev was running (T3 or
 Claude Code removing it, `rm -rf`) leaves an orphan that `list` flags and `reap` stops.
 
-Process handling uses `ps` and process groups: macOS and Linux.
+Process handling uses `ps` and process groups on macOS and Linux. Windows has neither: there `dev`'s services are found
+by walking parent pids (`Win32_Process`, through PowerShell) and ended at once, without a SIGTERM first.
 
 ## Layout
 
@@ -128,6 +129,7 @@ Process handling uses `ps` and process groups: macOS and Linux.
 |---|---|
 | `scripts/worktree.ts` | CLI: `create`, `setup`, `dev`, `list`, `remove`, `doctor`, `cleanup`, `reap`. |
 | `scripts/worktree/core.ts` | Pure helpers: port slots, registry parsing, `git worktree list` parsing, names, `.worktreeinclude`. |
+| `scripts/worktree/processes.ts` | Finds and stops what `dev` started, on macOS, Linux and Windows. |
 | `scripts/worktree/test/` | Unit tests (`bun run test`). |
 | `.worktreeinclude` | Gitignored files a worktree copies from the main checkout. |
 | `t3.json`, `.codex/environments/environment.toml` | T3 Code and Codex actions. |

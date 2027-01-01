@@ -41,6 +41,7 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
       - run: bun run --filter '@freecorps/prunae-cli' test
+      - run: bunx --no-install vitest run --config scripts/vitest.config.ts
 
   deploy:
     needs: check

@@ -12,8 +12,29 @@ import {
   pathKey,
   pickSlot,
   portsForSlot,
+  processTree,
   worktreeDirName,
 } from "../core.ts";
+
+describe("processTree", () => {
+  const p = (pid: number, parent: number, started: number) => ({ pid, parent, started: String(started) });
+  const pids = (all: ReturnType<typeof p>[], pid: number, started: string) => processTree(all, { pid, started }).map((q) => q.pid);
+
+  it("follows children, also of a parent that died, and nobody else's", () => {
+    const all = [p(1, 0, 10), p(10, 1, 100), p(11, 10, 110), p(12, 11, 120), p(20, 1, 100)];
+    expect(pids(all, 10, "100")).toEqual([10, 11, 12]);
+    expect(pids(all.filter((q) => q.pid !== 10), 10, "100")).toEqual([11, 12]);
+  });
+
+  it("is not fooled by a reused pid", () => {
+    // 10 died and its pid went to a process started at 500: 11 is ours, 30 is not.
+    const all = [p(10, 1, 500), p(11, 10, 110), p(30, 10, 510)];
+    expect(pids(all, 10, "100")).toEqual([11]);
+    // 9 is older than the process recorded as its parent.
+    expect(pids([p(10, 1, 100), p(9, 10, 50)], 10, "100")).toEqual([10]);
+    expect(pids(all, 10, "")).toEqual([]);
+  });
+});
 
 describe("portsForSlot", () => {
   it("keeps the main checkout on the project's historical ports", () => {
