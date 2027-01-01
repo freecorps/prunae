@@ -5,6 +5,7 @@ import { queueIntent } from "./intent";
 import { queueRegressions } from "./regressionConsult";
 
 import { forgetIndex } from "./codeIndex";
+import { queuePackageCheck } from "./packageAlerts";
 
 export default defineTriggers({
   repositories(ctx, change) {
@@ -16,6 +17,7 @@ export default defineTriggers({
     if (change.newDoc?.status === "completed" && change.oldDoc?.status !== "completed") {
       queueIntent(ctx, change.newDoc);
       queueRegressions(ctx, change.newDoc);
+      queuePackageCheck(ctx, change.newDoc);
     }
   },
 });

@@ -648,6 +648,33 @@ export default defineSchema({
       updatedAt: v.number(),
     }).index("by_repo", ["repoId"]),
 
+    /**
+     * What a review's pull request takes away that other indexed repositories import (`packageAlerts.ts`). Of those it
+     * holds only how many lines are affected. A review without a row had nothing to compare.
+     */
+    packageAlerts: defineTable({
+      reviewId: v.id("reviews"),
+      status: v.union(v.literal("pending"), v.literal("checked"), v.literal("unavailable")),
+      breaks: v.array(v.object({
+        kind: v.union(v.literal("package"), v.literal("entry"), v.literal("name")),
+        package: v.string(),
+        subpath: v.optional(v.string()),
+        name: v.optional(v.string()),
+        /** `false`: it may still be offered by something that could not be read. */
+        certain: v.boolean(),
+        /** Where it was, at `baseSha`. */
+        path: v.string(),
+        line: v.number(),
+        consumers: v.array(v.object({ repoId: v.id("repositories"), uses: v.number() })),
+      })),
+      /** Breaks left out of `breaks`. */
+      more: v.number(),
+      /** Repositories without an index to compare with. */
+      unread: v.number(),
+      /** Merge base the head was compared with. */
+      baseSha: v.optional(v.string()),
+    }).index("by_review", ["reviewId"]),
+
     /** A paired A/B replay of fixtures under two configurations; the full report lives in R2 (`r2ReportKey`). */
     backtestRuns: defineTable({
       name: v.string(),

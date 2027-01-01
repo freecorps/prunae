@@ -82,7 +82,7 @@ import { manifestDiff, reconcileCoverage } from "../src/review/coverage.ts";
 import type { PullRequest, PullRequestFile } from "../src/github/types.ts";
 import { SnapshotCache, type SnapshotSource } from "../src/context/snapshotCache.ts";
 import { getGitHubAppAuth } from "../src/github/auth.ts";
-import { createInstallationClient } from "../src/github/client.ts";
+import { COMPARE_MAX_FILES, createInstallationClient } from "../src/github/client.ts";
 import { guardOutbound } from "../src/github/outbound.ts";
 import { coordinatePrefixes } from "../src/llm/client.ts";
 import { restrictDelta } from "../src/review/incremental.ts";
@@ -630,9 +630,6 @@ export function unavailableSource(reason: string): SnapshotSource {
 // ---------------------------------------------------------------------------------------------------------------
 // Stage 1: prepare
 // ---------------------------------------------------------------------------------------------------------------
-
-/** GitHub lists at most this many files of a comparison. */
-const COMPARE_MAX_FILES = 300;
 
 /** `pullDiff`: the pull request's own diff, when the comparison needed it. */
 type IncrementalDiff = { ok: true; diff: string; files: PullRequestFile[]; pullDiff?: string } | { ok: false; fallback: IncrementalFallback; detail: string };

@@ -92,7 +92,7 @@ function SettingsContent({ live, signOut }: { live: boolean; signOut: () => Prom
 
           <Card
             title="Package index"
-            description="Which repositories publish packages and which use them, read from their default branch on every push. Groundwork for warning about changes that break other repositories: nothing is reported yet."
+            description="Which repositories publish packages and which use them, read from their default branch on every push. A review warns in the dashboard when its pull request removes something another picked repository imports."
           >
             <CodeIndexSettings />
           </Card>

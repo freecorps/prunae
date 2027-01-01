@@ -132,3 +132,14 @@ export async function administersEveryRepository(
   const body = (await res.json().catch(() => null)) as { total_count?: unknown } | null;
   return body?.total_count === administered.size;
 }
+
+/**
+ * Whether the user can open a repository. Anything but GitHub answering with that very repository is a no: the name may
+ * belong to another one by now.
+ */
+export async function canOpenRepository(userToken: string, repo: { owner: string; name: string; githubRepoId: number }): Promise<boolean> {
+  const res = await githubGet(userToken, `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`);
+  if (!res.ok) return false;
+  const found = (await res.json().catch(() => null)) as { id?: unknown } | null;
+  return found?.id === repo.githubRepoId;
+}

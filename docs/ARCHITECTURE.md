@@ -279,6 +279,10 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   package offers and each file uses. The `codeIndexes` row has state and counts; the index is
   `code-index/<org>/<id>/<run>.json` in R2. A numbered run settles the row only while it is the latest. A trigger on
   `repositories` deletes the index when a repository is disabled, however that happens.
+- **Alerts between repositories use no model.** After a review completes, `ember/packageAlerts.ts` indexes the merge base and
+  the head, and `packageBreaks` / `usesOfBreaks` (`packages/core`) cross what went away with the stored indexes of the other
+  repositories. The `packageAlerts` row has counts only. `packageAlerts:locations` reads names and lines from R2 after
+  checking each repository with the reader's GitHub token. Only for the dashboard.
 - **Local reviews are separate too.** `ember/localReviews.ts` runs a diff sent to `/local-reviews/…` through the same
   prompts, gates and verifier (`src/review/local.ts`), in one item of the review lane. `LocalHead` rebuilds the changed
   files in memory over the base commit; only base files enter the snapshot cache. The `localReviews` row is metadata, and

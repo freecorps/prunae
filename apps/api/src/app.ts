@@ -16,6 +16,7 @@ import * as llm from "../ember/llm.ts";
 import * as localReviews from "../ember/localReviews.ts";
 import * as mcp from "../ember/mcp.ts";
 import * as outboundWebhooks from "../ember/outboundWebhooks.ts";
+import * as packageAlerts from "../ember/packageAlerts.ts";
 import * as overview from "../ember/overview.ts";
 import * as profiles from "../ember/profiles.ts";
 import * as quality from "../ember/quality.ts";
@@ -46,6 +47,7 @@ export const functions = {
   mcp,
   outboundWebhooks,
   overview,
+  packageAlerts,
   profiles,
   quality,
   regressions,
