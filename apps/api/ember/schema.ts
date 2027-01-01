@@ -677,6 +677,30 @@ export default defineSchema({
       baseSha: v.optional(v.string()),
     }).index("by_review", ["reviewId"]),
 
+    /**
+     * Functions a review's pull request adds that the repository may already have (`repeats.ts`): positions at the review's
+     * head and the model's answer, no code. A review without a row was not checked.
+     */
+    repeatChecks: defineTable({
+      reviewId: v.id("reviews"),
+      repoId: v.id("repositories"),
+      prNumber: v.number(),
+      status: v.union(v.literal("scanning"), v.literal("judging"), v.literal("checked"), v.literal("unavailable")),
+      pairs: v.array(v.object({
+        /** Hash of both functions, to keep the answer in later rounds. */
+        key: v.string(),
+        added: v.object({ name: v.string(), path: v.string(), line: v.number(), endLine: v.number() }),
+        existing: v.object({ name: v.string(), path: v.string(), line: v.number(), endLine: v.number() }),
+        /** Absent until the model answered. */
+        same: v.optional(v.boolean()),
+        reason: v.optional(v.string()),
+      })),
+      /** Pairs left out of `pairs`. */
+      more: v.number(),
+    })
+      .index("by_review", ["reviewId"])
+      .index("by_pr", ["repoId", "prNumber"]),
+
     /** A paired A/B replay of fixtures under two configurations; the full report lives in R2 (`r2ReportKey`). */
     backtestRuns: defineTable({
       name: v.string(),

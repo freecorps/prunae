@@ -1,6 +1,7 @@
 import { intentSummary } from "./intent";
 import { packageSummary } from "./packageAlerts";
 import { regressionSummary } from "./regressionConsult";
+import { repeatSummary } from "./repeats";
 import { ciEnabled, currentHead } from "./ci";
 import { countFindings } from "../src/overview/pulse.ts";
 import { refreshPulse } from "./overview";
@@ -164,7 +165,8 @@ export const get = query({
     const intent = intentSummary(ctx.db, review);
     const regressions = regressionSummary(ctx.db, review);
     const packages = packageSummary(ctx.db, review);
-    return { review: withLiveUsage(ctx, review), parts, findings, ...(intent.length ? { intent } : {}), ...(regressions ? { regressions } : {}), ...(packages ? { packages } : {}), ...(ci.length ? { ci } : {}) };
+    const repeats = repeatSummary(ctx.db, review);
+    return { review: withLiveUsage(ctx, review), parts, findings, ...(intent.length ? { intent } : {}), ...(regressions ? { regressions } : {}), ...(packages ? { packages } : {}), ...(repeats ? { repeats } : {}), ...(ci.length ? { ci } : {}) };
   },
 });
 

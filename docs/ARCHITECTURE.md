@@ -283,6 +283,10 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   the head, and `packageBreaks` / `usesOfBreaks` (`packages/core`) cross what went away with the stored indexes of the other
   repositories. The `packageAlerts` row has counts only. `packageAlerts:locations` reads names and lines from R2 after
   checking each repository with the reader's GitHub token. Only for the dashboard.
+- **Repeated functions are found by words.** After a review completes, `ember/repeats.ts` compares the functions the pull
+  request adds with the source archive of its head (`packages/core` `repeats.ts`: weighted overlap of identifier words, no
+  index). At most five pairs go to one background model call. The `repeatChecks` row has positions and answers, no code, and a
+  hash of both functions carries an answer to later rounds. Only for the dashboard.
 - **Local reviews are separate too.** `ember/localReviews.ts` runs a diff sent to `/local-reviews/…` through the same
   prompts, gates and verifier (`src/review/local.ts`), in one item of the review lane. `LocalHead` rebuilds the changed
   files in memory over the base commit; only base files enter the snapshot cache. The `localReviews` row is metadata, and

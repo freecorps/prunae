@@ -189,6 +189,14 @@ export interface PackageLocations {
   }[];
 }
 
+/** A function at the review's head. */
+export interface FunctionPlace {
+  name: string;
+  path: string;
+  line: number;
+  endLine: number;
+}
+
 export interface ReviewDetail {
   packages?: {
     status: "pending" | "checked" | "unavailable";
@@ -197,6 +205,13 @@ export interface ReviewDetail {
     /** Repositories without an index to compare with. */
     unread: number;
     baseSha?: string;
+  };
+  /** Functions the pull request adds that the repository already has. */
+  repeats?: {
+    status: "pending" | "checked" | "unavailable";
+    repeats: { added: FunctionPlace; existing: FunctionPlace; reason: string }[];
+    /** Similar pairs nobody settled. */
+    unsettled: number;
   };
   intent?: {
     id: string;
