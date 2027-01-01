@@ -114,6 +114,7 @@ export interface LiveReviewGet {
   ci?: ReviewDetail["ci"];
   regressions?: ReviewDetail["regressions"];
   packages?: ReviewDetail["packages"];
+  repeats?: ReviewDetail["repeats"];
   review: LiveReviewDoc;
   parts: LiveReviewPartDoc[];
   findings: LiveFindingDoc[];
@@ -217,6 +218,7 @@ export function toReviewDetail(value: LiveReviewGet, repoFullName: string): Revi
     ...(value.ci?.length ? { ci: value.ci } : {}),
     ...(value.regressions ? { regressions: value.regressions } : {}),
     ...(value.packages ? { packages: value.packages } : {}),
+    ...(value.repeats ? { repeats: value.repeats } : {}),
     review: toReviewRow(value.review, repoFullName),
     parts: value.parts.map(({ _id, ...part }) => ({ id: _id, ...part })).sort((a, b) => a.partIndex - b.partIndex),
     findings: value.findings.map(({ _id, ...finding }) => ({ id: _id, ...finding })),

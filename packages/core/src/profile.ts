@@ -275,6 +275,14 @@ export const REVIEW_SETTINGS = [
     default: false,
   },
   {
+    key: "repeats.enabled",
+    label: "Repeated functions",
+    description: "Point out functions a pull request adds that the repository already has. A model confirms each one. Dashboard only.",
+    group: "scope",
+    kind: { type: "boolean" },
+    default: false,
+  },
+  {
     key: "local.enabled",
     label: "Local reviews",
     description: "Let members send uncommitted or unpushed changes for a private review with an access token.",
@@ -453,7 +461,7 @@ export const SETTING_KEYS: readonly SettingKey[] = REVIEW_SETTINGS.map((f) => f.
 export const COST_SETTING_KEYS: readonly SettingKey[] = REVIEW_SETTINGS.filter((f) => "cost" in f && f.cost).map((f) => f.key);
 
 /** Opt-in analyses a pull request must not switch on for itself: `.prunae.yaml` never sets them. */
-const DASHBOARD_ONLY_KEYS: ReadonlySet<string> = new Set<SettingKey>(["ci.enabled", "intent.enabled", "regression.enabled", "local.enabled"]);
+const DASHBOARD_ONLY_KEYS: ReadonlySet<string> = new Set<SettingKey>(["ci.enabled", "intent.enabled", "regression.enabled", "repeats.enabled", "local.enabled"]);
 
 /** Whether a `.prunae.yaml` value for `key` is honoured under `guard`. */
 export function fileMayOverride(key: SettingKey, guard: RepoFileOverrides): boolean {

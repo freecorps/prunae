@@ -107,6 +107,12 @@ export const finish = internalMutation({
   },
 });
 
+/** When to try again after `error`. `undefined`: another attempt would not help, or there were enough. */
+export function retryDelay(error: unknown, attempt: number): number | undefined {
+  const refused = (error instanceof GitHubApiError || error instanceof GitHubAuthError) && !isTransientGitHubError(error);
+  return refused || (error instanceof ArchiveError && error.code === "too_large") ? undefined : RETRY_DELAYS_MS[attempt];
+}
+
 type Context = { repo: Doc<"repositories">; row: Doc<"codeIndexes">; review: Doc<"reviews">; consumers: Doc<"codeIndexes">[] };
 type Result = {
   breaks: (ReturnType<typeof packageBreaks>[number] & { consumers: { repoId: Id<"repositories">; uses: number }[] })[];
@@ -162,9 +168,8 @@ export const run = internalAction({
         result = await check(ctx, data);
       } catch (error) {
         console.warn(`prunae: package check of ${data.repo.fullName}#${data.review.prNumber} failed: ${describeError(error)}`);
-        const delay = RETRY_DELAYS_MS[attempt];
-        const refused = (error instanceof GitHubApiError || error instanceof GitHubAuthError) && !isTransientGitHubError(error);
-        if (!refused && !(error instanceof ArchiveError && error.code === "too_large") && delay !== undefined) {
+        const delay = retryDelay(error, attempt);
+        if (delay !== undefined) {
           await ctx.scheduler.runAfter(delay, internal.packageAlerts.run, { reviewId, attempt: attempt + 1 });
           return null;
         }

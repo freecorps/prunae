@@ -320,6 +320,29 @@ A faulty block that returns in different words is not recognized. Declarations s
 `export const save = mutation({...})` have no symbol for the extractor, so their memories are not followed to
 another file.
 
+## Repeated functions (pilot)
+
+Points out functions a pull request adds that the repository already has. Enable Repeated functions in the organization or
+repository profile. It defaults off and cannot be enabled from YAML.
+
+After a review completes, Prunae takes the functions the whole pull request adds and compares them by the words in their
+identifiers with every function at its head, read in one download from GitHub. Nothing is downloaded when the pull request
+adds no function, and no model is called when nothing looks alike. Otherwise one background call judges the five closest pairs:
+only a function the existing one could replace is reported, in the review page under "Repeated functions", with both places
+and a sentence on how to reuse it. Later rounds keep the answer of a pair whose code did not change.
+
+The critique model takes precedence over the review model. Both functions of each pair go to the configured endpoint, redacted,
+and usage is recorded under the repeats stage. Names, positions and the sentence are stored, no code. The pilot posts nothing
+to GitHub and changes no finding, verdict or check run.
+
+What it does not see:
+
+- Functions under 4 lines or over 120, methods, functions inside others, and anything in test files, generated or vendored files, ignored paths and
+  languages other than JavaScript, TypeScript, Python, Go, Rust and Java.
+- The same job written with other words. On Prunae's own history, comparing by meaning with embeddings found almost nothing more.
+- Two alike functions added by the same pull request, and a function that calls the one it resembles.
+- Files over 1 MiB. Repositories with over 150 MiB of source, and diffs over 1,000,000 characters, are not compared.
+
 ## Package index (pilot)
 
 Cross-repository intelligence: which packages a repository publishes, with the names each entry point
