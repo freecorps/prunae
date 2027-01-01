@@ -32,8 +32,9 @@ the state is quick, and it deletes the user's local data: ask.
 2. **The user asked for this deploy, to this environment.** Nothing else is a reason to run one.
 3. `npx ember deploy --env prod --dry-run` uploads nothing. `npx ember deploy --env prod --preflight` asks each live shard whether its
    rows fit the new schema. Show the user what it says. `--preflight`, `--wait` and `ember migrations` need `EMBER_ADMIN_TOKEN` in the
-   environment: a long random secret that the user makes and keeps, and that a deploy with it set uploads to the Worker.
-4. `npx ember deploy --env prod --wait` waits until `global:main` has migrated and fails when it refuses.
+   environment: a long random secret that the user makes and keeps, and that a deploy with it set uploads to the Worker. With several
+   environments, one each: `EMBER_ADMIN_TOKEN__PROD` wins over `EMBER_ADMIN_TOKEN` for `prod` (the name in capitals, `-` as `_`).
+4. `npx ember deploy --env prod --wait` waits until `global:main` runs the new code and has migrated, and fails when it refuses.
 
 A deploy uses the user's own Cloudflare login (`npx wrangler login`, or `CLOUDFLARE_API_TOKEN` in their environment). Never ask them to
 paste a token to you. For a try-out that
@@ -46,11 +47,11 @@ Ask first, say what it does in these words, and wait for a yes. A yes for one is
 | Command | What it does |
 |---|---|
 | `ember deploy` | Puts this code live in the user's Cloudflare account. Every shard migrates to this schema. Creates the Worker and, when `ember.json` asks for them, buckets and queues, which are billed |
-| `ember destroy --yes` | **Deletes** the Worker, every shard with all its data, the login data, the bucket and the queues of that environment. There is no undo |
+| `ember destroy --yes` | **Deletes** the Worker, every shard with all its data, the login data, the queues and the copies of `.replicated()` tables in R2 of that environment. A bucket that still holds files is kept, with a warning. There is no undo |
 | `ember restore` | Takes a shard back in time, up to 30 days. What was written since then is gone from the app |
 | `ember import` | Writes rows into a running app. `--fresh` sends everything again, and from a live Convex deployment it also **deletes** rows that the new snapshot does not have |
 | `ember env set`, `ember env rm` | Cloudflare puts a new version live at once |
-| `ember keys rotate` | Replaces signing keys. Some forms sign every user out, or end links already sent |
+| `ember keys rotate` | Replaces signing keys. Some forms sign every user out, or end links already sent. `--prune-old-generations` deletes old auth secrets, and is refused while 2FA secrets or OAuth tokens still need one (`ember keys status`), or while `account.storeAccountCookie` is on with `encryptOAuthTokens`; if it ends with `NOT pruned`, the rotation is done and must not be run again at once |
 | `ember deploy --allow-schema-rollback`, `--allow-missing-env`, any other `--allow-` flag | Switches off a check that stopped the deploy for a reason. Read the reason to the user instead |
 | `ember shards accept`, `ember cold erase`, `ember files orphans --delete`, `ember index forget` | An operator's repair or a deletion for good |
 | `ember dev --remote` | Development with the account's real AI and search services: billed, and writes stay |

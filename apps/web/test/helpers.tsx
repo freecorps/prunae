@@ -39,10 +39,14 @@ export function renderApp(
   );
 }
 
-type Route = (init: RequestInit | undefined) => { status?: number; body: unknown };
+export type AuthRoute = (init: RequestInit | undefined) => {
+  status?: number;
+  body: unknown;
+  headers?: Record<string, string>;
+};
 
 /** A fake same-origin Better Auth server: `routes` maps `/api/auth/<path>` to JSON answers; unknown paths 404. */
-export function fakeAuthServer(routes: Record<string, Route>) {
+export function fakeAuthServer(routes: Record<string, AuthRoute>) {
   const calls: { path: string; body: unknown }[] = [];
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -50,8 +54,8 @@ export function fakeAuthServer(routes: Record<string, Route>) {
     calls.push({ path, body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined });
     const route = routes[path];
     if (!route) return new Response(JSON.stringify({ message: "Not found" }), { status: 404 });
-    const { status = 200, body } = route(init);
-    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const { status = 200, body, headers } = route(init);
+    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
   });
   return { fetch: fetchImpl as unknown as typeof fetch, calls };
 }

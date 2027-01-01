@@ -1,4 +1,4 @@
-import { EmberClient, makeFunctionReference } from "@freecorps/ember-client";
+import { EmberClient, makeFunctionReference, rateLimited } from "@freecorps/ember-client";
 import { EmberProvider } from "@freecorps/ember-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -358,6 +358,7 @@ function createAuthApi(baseUrl: string, fetchImpl: Fetch): AuthApi {
       // `null` tells the Ember client that nobody is signed in. Any other failure throws: the client asks again.
       const res = await request("/token");
       if (res.status === 401) return null;
+      if (res.status === 429) throw rateLimited(res);
       if (!res.ok) throw new BackendUnavailableError(`token: ${res.status}`);
       const json = await readJson(res);
       const token = json && typeof json === "object" ? asString((json as Record<string, unknown>).token) : undefined;
