@@ -110,7 +110,10 @@ function submitNothing(): Response {
 
 let seq = 0;
 
-/** Reviews `DIFF` in a fresh org holding `rules`, with room for one rule, and returns the rule ids and the prepare trace. */
+/**
+ * Reviews `DIFF` in a fresh org holding `rules`, with room for one rule, and returns the rule ids and the prepare trace.
+ * `start` lets the review end first: what it still imports while Vitest closes the file fails the whole run.
+ */
 async function reviewWith(rules: { rule: string; active: boolean }[]) {
   const org = `semantic-${Date.now().toString(36)}-${++seq}`;
   const shard = `org:${org}`;
@@ -143,13 +146,10 @@ async function reviewWith(rules: { rule: string; active: boolean }[]) {
   const indexed = async () => (await call("testSeed:similarRules", { text: "amount" })) as string[];
   const start = async () => {
     const { reviewId } = await call("reviews:enqueue", { repoId, prNumber: 1, prTitle: "Totals", prAuthor: "dev", baseSha, headSha, trigger: "manual" });
-    const key = `traces/${org}/${reviewId}/prepare.json`;
-    for (let i = 0; i < 400; i++) {
-      const object = await env.EMBER_FILES.get(key);
-      if (object) return (await object.json()) as { parts: { learnedRules: string[] }[]; warnings: string[] };
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    throw new Error("the review was never prepared");
+    const status = await until(async () => (await call("reviews:get", { reviewId })).review.status as string, (s) => ["completed", "failed", "canceled"].includes(s));
+    expect(status).toBe("completed");
+    const object = await env.EMBER_FILES.get(`traces/${org}/${reviewId}/prepare.json`);
+    return (await object!.json()) as { parts: { learnedRules: string[] }[]; warnings: string[] };
   };
   return { ids, call, indexed, start };
 }

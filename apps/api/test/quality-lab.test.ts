@@ -394,6 +394,7 @@ describe("peer recall", () => {
       commitId: HEAD,
       originalCommitId: BASE_SHA,
     });
+    const llm = fakeLlm((c) => text(c.model, "not json"));
     setReviewRuntime({
       generation: SINGLE_PASS,
       github: () =>
@@ -409,7 +410,7 @@ describe("peer recall", () => {
             ];
           },
         }) as any,
-      llmFetch: fakeLlm((c) => text(c.model, "not json")).fetch,
+      llmFetch: llm.fetch,
     });
 
     const scheduled = await run("quality:schedulePeerRecall", { githubRepoId: 5151, prNumber: 21, delayMs: 0 }, shard);
@@ -431,6 +432,8 @@ describe("peer recall", () => {
 
     // A PR Prunae never reviewed has nothing to compare.
     expect(await run("quality:schedulePeerRecall", { githubRepoId: 5151, prNumber: 99, delayMs: 0 }, shard)).toEqual({ scheduled: false });
+    // The proposal's rewrite must not reach the next test's model.
+    await waitFor(async () => llm.calls.length, (calls) => calls === 1);
   });
 });
 
