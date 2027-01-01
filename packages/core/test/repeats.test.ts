@@ -60,14 +60,16 @@ describe("repeated functions", () => {
     expect(finder.candidates()).toEqual([]);
   });
 
-  it("compares functions that share a name, or only mention the other's name", () => {
-    const existing = (name: string) => {
-      const finder = new RepeatFinder(newFunctions(LIMITED, added("src/local.ts", LIMITED)));
-      finder.add(MAP_LIMITED.replace("mapLimited", name), "src/critique.ts");
-      return finder.candidates().map(c => c.existing.name);
-    };
-    // `next` is a variable of the added function.
-    for (const name of ["limited", "next"]) expect(existing(name)).toEqual([name]);
+  it.each([
+    ["has the same name", "limited"],
+    ["is named like a variable of the added one", "next"],
+  ])("compares an existing function that %s", (_, name) => {
+    // The name is all that matters here: neither function calls the other, so the pair must not be skipped.
+    const existing = MAP_LIMITED.replace("function mapLimited", `function ${name}`);
+    expect(comparableFunctions(existing, "src/critique.ts").map(f => f.name)).toEqual([name]);
+    const finder = new RepeatFinder(newFunctions(LIMITED, added("src/local.ts", LIMITED)));
+    finder.add(existing, "src/critique.ts");
+    expect(finder.candidates()).toMatchObject([{ added: { name: "limited" }, existing: { name, path: "src/critique.ts" } }]);
   });
 
   it("takes a function as new when the diff kept a shared brace, not when it was only edited", () => {
