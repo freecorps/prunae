@@ -16,6 +16,8 @@
       },
       "vars": {
         "GITHUB_APP_ID": "6242027",
+        "DIGEST_FROM": "Prunae <digest@prunae.dev>",
+        "DASHBOARD_URL": "https://prunae.dev",
         "GITHUB_OAUTH_CLIENT_ID": "Iv23li1uEFYWldhPMbXF",
         "DISABLE_SIGNUP": "true",
         "SIGNUP_ALLOWED_GITHUB_ORGS": "freecorps"

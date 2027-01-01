@@ -220,6 +220,19 @@ Settings → Automatic reviews holds two switches for the whole organization. Th
 - **Auto-review new repositories** (on): the auto-review state a repository starts with. Existing ones keep theirs.
 - **Review draft pull requests** (off): when off, a draft waits until it is marked ready. `@prunae review` always works.
 
+## Weekly digest
+
+Every Monday at 12:00 UTC each organization that had reviews in the last seven days gets a digest of them: verdicts, top
+findings, checks, autofixes and spend. It goes out two ways:
+
+- **Webhook**: the `digest.weekly` event, to the outbound webhooks that subscribe to it.
+- **Email**, only to members who turn it on under Settings → Weekly digest. Each types an address and confirms it with
+  a code. Emails stop when they turn it off or leave the organization.
+
+To send emails, a server needs a Workers Paid plan, a domain enabled for sending in Cloudflare Email Service, and
+`DIGEST_FROM` in `apps/api/ember.json` with a sender on that domain. `DASHBOARD_URL` adds a link to
+Settings to each email. Without `DIGEST_FROM` the webhook still goes out and Settings says that email is not set up.
+
 ## CI failure analysis (pilot)
 
 In GitHub App settings, grant **Actions: read-only**, subscribe to **Workflow run** and approve the

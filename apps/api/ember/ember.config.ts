@@ -1,4 +1,5 @@
 import { defineApp, v } from "@freecorps/ember-server";
+import { email } from "@freecorps/ember-email";
 import { workflows } from "@freecorps/ember-workflows";
 import { workpool } from "@freecorps/ember-workpool";
 import { agent } from "@freecorps/ember-agent";
@@ -25,11 +26,18 @@ export default defineApp({
     // Set DISABLE_SIGNUP=true to lock new user registrations; optional SIGNUP_ALLOWED_EMAILS="you@x.com,@company.com".
     DISABLE_SIGNUP: v.optional(v.string()),
     SIGNUP_ALLOWED_EMAILS: v.optional(v.string()),
+    // Sender of the weekly digest, e.g. "Prunae <digest@example.com>", on a domain enabled in Cloudflare Email Service.
+    // Without it nobody can turn the emails on.
+    DIGEST_FROM: v.optional(v.string()),
+    // Where the dashboard is, for links in emails, e.g. "https://prunae.example.com".
+    DASHBOARD_URL: v.optional(v.string()),
   },
+  publicEnv: ["DIGEST_FROM"],
 })
   .use(workflows)
   .use(workpool, { name: "llmPool" })
   .use(workpool, { name: "githubPool" })
   .use(agent, { config: { workersAi: false } })
   .use(webhooks)
+  .use(email)
   .use(audit, { config: { retainDays: 90 } });

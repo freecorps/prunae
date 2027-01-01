@@ -3,11 +3,12 @@
  * Merge Gate / autofix / visual activity, LLM + OpenDesign spend and peer recall over the last `days` (default 7).
  *
  * `digests:generate` is a reactive query (the dashboard renders it live); `digests:publish` additionally queues it
- * as a `digest.weekly` outbound webhook so an org can forward it to email or chat.
+ * as a `digest.weekly` outbound webhook so an org can forward it to chat. `digestEmail.ts` does that every Monday, and
+ * emails the members who asked for it.
  */
 import { v } from "@freecorps/ember-server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { fromAuth, mutation, query, type QueryCtx } from "./_generated/server";
+import { fromAuth, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { hooks } from "./outboundWebhooks";
 import { periodUsage } from "./usage";
 import { median, renderDigestHtml, renderDigestMarkdown, type DigestData, type DigestFinding, type DigestSeverity } from "../src/digests/render.ts";
@@ -23,7 +24,7 @@ const SEVERITY_RANK: Readonly<Record<DigestSeverity, number>> = { critical: 4, h
  */
 const MAX = { reviews: 3_000, findings: 5_000, calls: 3_000, checkRuns: 1_500, evaluations: 1_000, autofix: 500, visual: 500 } as const;
 
-function orgNameOf(explicit: string | undefined): string {
+export function orgNameOf(explicit: string | undefined): string {
   return explicit && explicit.trim() !== "" ? explicit.trim().slice(0, 100) : "your organization";
 }
 
@@ -185,14 +186,18 @@ export const generate = query({
   },
 });
 
+export function sendDigestWebhook(ctx: MutationCtx, data: DigestData) {
+  const markdown = renderDigestMarkdown(data);
+  const sent = hooks.send(ctx, "digest.weekly", { data, markdown });
+  return { markdown, deliveries: sent.deliveries.length };
+}
+
 /** Generates the digest and queues it as a `digest.weekly` outbound webhook (endpoints subscribed to it or `*`). */
 export const publish = mutation({
   shard: { org: fromAuth("org") },
   args: vDigestArgs,
   handler: (ctx, { now, days, orgName }) => {
     const data = buildDigestData(ctx, { now: now ?? ctx.now, days: windowDays(days), orgName: orgNameOf(orgName) });
-    const markdown = renderDigestMarkdown(data);
-    const sent = hooks.send(ctx, "digest.weekly", { data, markdown });
-    return { data, markdown, deliveries: sent.deliveries.length };
+    return { data, ...sendDigestWebhook(ctx, data) };
   },
 });

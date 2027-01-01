@@ -61,7 +61,7 @@ function enabled(db: DatabaseReader, repo: Doc<"repositories">): boolean {
     ?? orgProfileLayer(db.query("orgSettings").first() ?? null).layer["local.enabled"] ?? false);
 }
 
-function isMember(db: DatabaseReader, userId: string): boolean {
+export function isMember(db: DatabaseReader, userId: string): boolean {
   return db.query("auth:member").withIndex("by_userId", q => q.eq("userId", userId)).first() !== null;
 }
 

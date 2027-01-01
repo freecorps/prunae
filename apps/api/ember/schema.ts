@@ -921,7 +921,22 @@ export default defineSchema({
       autoReviewNewRepos: v.optional(v.boolean()),
       /** Whether draft pull requests are reviewed automatically (default false: they wait for "ready for review"). */
       reviewDrafts: v.optional(v.boolean()),
+      /** End of the last week whose digest was sent (`digestEmail.runWeekly`). */
+      digestSentUntil: v.optional(v.number()),
       updatedAt: v.number(),
     }),
+
+    /** Who gets the weekly digest by email (`digestEmail.ts`): one row per member who ever asked for it. */
+    digestSubscriptions: defineTable({
+      /** Better Auth user id. */
+      userId: v.string(),
+      /** Confirmed address. Absent: no emails. */
+      address: v.optional(v.string()),
+      /** Address waiting for its code. */
+      pending: v.optional(v.object({ address: v.string(), code: v.string(), expiresAt: v.number(), attempts: v.number() })),
+      /** Codes sent since `codesSince`: the daily limit outlives turning the emails off. */
+      codes: v.number(),
+      codesSince: v.number(),
+    }).index("by_user", ["userId"]),
   },
 });
