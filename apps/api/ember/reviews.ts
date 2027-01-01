@@ -11,7 +11,7 @@ import { internal } from "./_generated/api";
 import { components, fromAuth, internalMutation, internalQuery, mutation, query, type DatabaseReader, type MutationCtx } from "./_generated/server";
 import { orgAutomation } from "./profiles";
 import { ensureInstalledRepository, followRename } from "./repos";
-import { SEVERITIES } from "@freecorps/prunae-core";
+import { SEVERITIES, severityRank } from "@freecorps/prunae-core";
 import { vFindingVerifier } from "../src/review/verifierRow.ts";
 
 const workflow = new WorkflowManager(components.workflows);
@@ -1034,8 +1034,10 @@ export const recordPublication = internalMutation({
         githubCommentId: v.optional(v.number()),
       }),
     ),
+    /** Open findings of earlier rounds of the PR that this one rated higher. */
+    raised: v.optional(v.array(v.object({ findingId: v.id("findings"), severity: vSeverity }))),
   },
-  handler: (ctx, { reviewId, verdict, githubReviewId, approveLater, approvalWithheld, quotaRetryAt, updates }) => {
+  handler: (ctx, { reviewId, verdict, githubReviewId, approveLater, approvalWithheld, quotaRetryAt, updates, raised = [] }) => {
     const review = ctx.db.get(reviewId);
     if (!review) return { findingsPosted: 0 };
     for (const u of updates) {
@@ -1047,6 +1049,11 @@ export const recordPublication = internalMutation({
         ...(u.groupKey !== undefined ? { groupKey: u.groupKey } : {}),
         ...(u.githubCommentId !== undefined ? { githubCommentId: u.githubCommentId } : {}),
       });
+    }
+    for (const { findingId, severity } of raised) {
+      const finding = ctx.db.get(findingId);
+      if (finding?.status !== "posted" || finding.repoId !== review.repoId || finding.prNumber !== review.prNumber) continue;
+      if (severityRank(severity) > severityRank(finding.severity)) ctx.db.patch(findingId, { severity });
     }
     const findings = findingsOf(ctx, reviewId);
     const findingsPosted = findings.filter((f) => f.status === "posted").length;

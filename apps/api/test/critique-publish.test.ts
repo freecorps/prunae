@@ -1005,6 +1005,21 @@ describe("critique and publication building blocks", () => {
     expect(again.verdict).toMatchObject({ verdict: "comment", total: 1 });
   });
 
+  it("raises an open finding that a repeat rates higher, and never lowers one", () => {
+    const at = (id: string, severity: Severity) => ({ id, severity, path: "src/billing/invoice.ts", line: 5, category: "correctness", confidence: 0.9, title: "Tax is not rounded", body: "Cents." });
+    const plan = (prior: Severity, ...drafts: Severity[]) => planPublication({
+      findings: drafts.map((s, i) => at(`d${i}`, s)), priorOpen: [{ ...at("old", prior), threaded: true }],
+      files: parseUnifiedDiff(INVOICE_DIFF), filesChanged: 1, filesReviewed: 1, filesSkipped: 0, filesExcluded: 0, skippedFiles: [],
+    });
+    const raised = plan("low", "medium", "high");
+    expect(raised).toMatchObject({
+      event: "REQUEST_CHANGES", withdrawRequest: false, raised: [{ priorId: "old", severity: "high" }],
+      verdict: { verdict: "request_changes", carriedBlocking: 1 }, counts: { posted: 0, repeats: 2, carried: 1 },
+    });
+    expect(plan("low", "medium").withdrawRequest).toBe(false);
+    expect(plan("high", "low")).toMatchObject({ event: "REQUEST_CHANGES", raised: [] });
+  });
+
   it("recognizes a reworded fix from an earlier round without hiding an independent defect", () => {
     const base = { severity: "high" as const, confidence: 0.9, critiqueGrade: "proven" as const,
       path: "src/billing/invoice.ts", line: 6, category: "correctness", suggestion: "return Math.round(total);" };
