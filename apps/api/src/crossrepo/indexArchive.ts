@@ -17,6 +17,9 @@ const MANIFEST = /(?:^|\/)package\.json$/;
 /** Other people's code. A committed `dist/` stays: it can be the only thing an entry point names. */
 const VENDORED = /(?:^|\/)(?:node_modules|vendor|third_party)\/|\.min\.[cm]?js$/;
 
+/** Whether a file counts for the index. */
+export const isIndexed = (path: string): boolean => !VENDORED.test(path) && (SOURCE.test(path) || MANIFEST.test(path));
+
 /** The index as stored in R2. */
 export interface StoredIndex extends PackageIndex {
   /** Files left out: too large, or not readable. */
@@ -40,9 +43,8 @@ export async function indexArchive(
   const manifests: PackageManifest[] = [];
   const skipped: string[] = [];
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
-  const want = (path: string) => !VENDORED.test(path) && (SOURCE.test(path) || MANIFEST.test(path));
   let files = 0;
-  for await (const { path, bytes } of readArchive(archive, { want, maxFileBytes: MAX_FILE_BYTES, maxTotalBytes: MAX_ARCHIVE_BYTES })) {
+  for await (const { path, bytes } of readArchive(archive, { want: isIndexed, maxFileBytes: MAX_FILE_BYTES, maxTotalBytes: MAX_ARCHIVE_BYTES })) {
     if (++files > (options.maxFiles ?? MAX_FILES)) throw new ArchiveError("too_large", "the repository has too many files to index");
     let source: string | null = null;
     try {

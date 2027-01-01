@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect } from "react";
 import type {
   FindingFeedback,
   FindingRow,
+  PackageLocations,
   RepositoryRow,
   ReviewDetail,
   ReviewPartRow,
@@ -110,6 +111,7 @@ export interface LiveReviewGet {
   intent?: ReviewDetail["intent"];
   ci?: ReviewDetail["ci"];
   regressions?: ReviewDetail["regressions"];
+  packages?: ReviewDetail["packages"];
   review: LiveReviewDoc;
   parts: LiveReviewPartDoc[];
   findings: LiveFindingDoc[];
@@ -128,6 +130,11 @@ export const LIVE_REFS = {
   findingSnippet: makeFunctionReference<"action", { findingId: string }, { code: string; startLine: number } | null>(
     "findings:snippet",
   ),
+  packageLocations: makeFunctionReference<
+    "action",
+    { reviewId: string; githubAccessToken?: string },
+    PackageLocations | null
+  >("packageAlerts:locations"),
   findingFeedback: makeFunctionReference<"mutation", { findingId: string; feedback: FindingFeedback }, null>(
     "findings:feedback",
   ),
@@ -201,6 +208,7 @@ export function toReviewDetail(value: LiveReviewGet, repoFullName: string): Revi
     ...(value.intent?.length ? { intent: value.intent } : {}),
     ...(value.ci?.length ? { ci: value.ci } : {}),
     ...(value.regressions ? { regressions: value.regressions } : {}),
+    ...(value.packages ? { packages: value.packages } : {}),
     review: toReviewRow(value.review, repoFullName),
     parts: value.parts.map(({ _id, ...part }) => ({ id: _id, ...part })).sort((a, b) => a.partIndex - b.partIndex),
     findings: value.findings.map(({ _id, ...finding }) => ({ id: _id, ...finding })),

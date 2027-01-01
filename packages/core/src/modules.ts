@@ -475,3 +475,93 @@ function publicPackages(modules: readonly ModuleRecord[], manifests: readonly Pa
       : [];
   });
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// What a change takes away
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Something importable before a change that is not after it. Its place is the one it had before. */
+export interface PackageBreak {
+  readonly kind: "package" | "entry" | "name";
+  readonly package: string;
+  /** Absent when the whole package is gone. */
+  readonly subpath?: string;
+  /** Only for `name`. */
+  readonly name?: string;
+  /** `false`: it may still be there, somewhere that cannot be read (a wildcard, CommonJS, another package's names). */
+  readonly certain: boolean;
+  readonly path: string;
+  readonly line: number;
+}
+
+/** What `before` offers and `after` no longer does. `unread`: files of `after` that could not be read. */
+export function packageBreaks(before: readonly PublicPackage[], after: readonly PublicPackage[], unread: readonly string[] = []): PackageBreak[] {
+  const packages = new Map(after.map((p) => [p.name, p]));
+  return before.flatMap((old): PackageBreak[] => {
+    const gone = { package: old.name, path: old.manifest, line: 1 };
+    const now = packages.get(old.name);
+    if (!now) return [{ kind: "package", ...gone, certain: !unread.includes(old.manifest) }];
+    const entries = new Map(now.entries.map((e) => [e.subpath, e]));
+    const wildcards = now.entries.filter((e) => e.subpath.includes("*")).map((e) => e.subpath.split("*", 2));
+    return old.entries.flatMap((entry): PackageBreak[] => {
+      const { subpath } = entry;
+      // No import names a wildcard itself.
+      if (subpath.includes("*")) return [];
+      const current = entries.get(subpath);
+      if (!current) {
+        const covered = wildcards.some(([head = "", tail = ""]) =>
+          subpath.length >= head.length + tail.length && subpath.startsWith(head) && subpath.endsWith(tail));
+        return [{ kind: "entry", ...gone, subpath, certain: !covered }];
+      }
+      // Its source was known and no longer is: one doubt, not one per name.
+      if (current.path === undefined) return entry.path === undefined ? [] : [{ kind: "entry", ...gone, subpath, certain: false }];
+      const names = new Set(current.names.map((n) => n.name));
+      return entry.names.filter(({ name }) => !names.has(name)).map(({ name, path, line }) => ({
+        kind: "name" as const, package: old.name, subpath, name, certain: !current.partial, path, line,
+      }));
+    });
+  });
+}
+
+export interface BrokenUse {
+  readonly path: string;
+  readonly line: number;
+  /** The range declared for the package, as written. */
+  readonly range: string;
+}
+
+const LOCAL_SPEC = /^(?:workspace|file|link|portal):/;
+const ALIAS_SPEC = /^npm:((?:@[^/@]+\/)?[^/@]+)(?:@(.+))?$/;
+
+/**
+ * The uses in another repository of each break, in the same order, one per line of code. A use counts only when a
+ * `package.json` of its folder or one above declares the package from elsewhere: a copy in the same workspace is not
+ * the package that changed. A use without visible names (`*`) is hit by a lost package or entry point, never by a name.
+ */
+export function usesOfBreaks(breaks: readonly PackageBreak[], consumer: PackageIndex): BrokenUse[][] {
+  // Nearest first.
+  const manifests = (consumer.manifests ?? []).map((m) => ({ dir: dirOf(m.path), dependencies: m.dependencies }))
+    .sort((a, b) => b.dir.length - a.dir.length);
+  const own = new Set((consumer.packages ?? []).map((p) => p.name));
+  const uses = new Map<string, (PackageUse & { range: string })[]>();
+  for (const use of consumer.uses ?? []) {
+    const spec = manifests.find((m) => use.path.startsWith(m.dir) && Object.hasOwn(m.dependencies, use.package))?.dependencies[use.package];
+    if (spec === undefined || LOCAL_SPEC.test(spec)) continue;
+    const alias = ALIAS_SPEC.exec(spec);
+    const name = alias?.[1] ?? use.package;
+    if (own.has(name)) continue;
+    const list = uses.get(name);
+    const found = { ...use, range: alias ? (alias[2] ?? "*") : spec };
+    if (list) list.push(found);
+    else uses.set(name, [found]);
+  }
+  return breaks.map((broken) => {
+    const hits = new Map<string, BrokenUse>();
+    for (const { path, line, range, subpath, name } of uses.get(broken.package) ?? []) {
+      if (broken.kind !== "package" && subpath !== broken.subpath) continue;
+      if (broken.kind === "name" && name !== broken.name) continue;
+      hits.set(`${path}:${line}`, { path, line, range });
+    }
+    return [...hits.values()];
+  });
+}

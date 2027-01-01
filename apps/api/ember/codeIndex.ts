@@ -9,16 +9,16 @@
  * ```
  *
  * Off until someone picks a repository. Only names, paths, line numbers and declared versions are kept, no code. No model
- * call, nothing on GitHub, and `list` answers with counts only: where a private repository uses a package is for later,
- * behind a check that the reader can open that repository.
+ * call, nothing on GitHub, and `list` answers with counts only: where a private repository uses a package is told by
+ * `packageAlerts.ts`, behind a check that the reader can open that repository.
  */
 import { EmberError, v } from "@freecorps/ember-server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { fromAuth, internalAction, internalMutation, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
-import { bucketOf, describeError, githubForRepo } from "./githubAccess";
+import { fromAuth, internalAction, internalMutation, mutation, query, type ActionCtx, type DatabaseReader, type MutationCtx } from "./_generated/server";
+import { bucketOf, describeError, githubForRepo, type Bucket } from "./githubAccess";
 import { auditLog } from "./rules";
-import { indexArchive } from "../src/crossrepo/indexArchive.ts";
+import { indexArchive, type StoredIndex } from "../src/crossrepo/indexArchive.ts";
 import { ArchiveError } from "../src/crossrepo/tar.ts";
 import { GitHubAuthError } from "../src/github/auth.ts";
 import { GitHubApiError, isTransientGitHubError } from "../src/github/client.ts";
@@ -35,8 +35,14 @@ const objectKey = (org: string, id: string, run: number) => `code-index/${encode
 
 const vCounts = v.object({ files: v.number(), packages: v.number(), names: v.number(), uses: v.number(), skipped: v.number() });
 
-function rowOf(ctx: Pick<MutationCtx, "db">, repoId: Id<"repositories">): Doc<"codeIndexes"> | null {
+export function rowOf(ctx: { db: DatabaseReader }, repoId: Id<"repositories">): Doc<"codeIndexes"> | null {
   return ctx.db.query("codeIndexes").withIndex("by_repo", q => q.eq("repoId", repoId)).first() ?? null;
+}
+
+/** The stored index of a repository, or `null` when there is none (yet, or any more). */
+export async function readIndex(bucket: Bucket, org: string, row: Doc<"codeIndexes">): Promise<StoredIndex | null> {
+  const object = row.storedRun === undefined ? null : await bucket.get(objectKey(org, row._id, row.storedRun));
+  return object ? await object.json() as StoredIndex : null;
 }
 
 function deleteObject(ctx: MutationCtx, id: Id<"codeIndexes">, run: number | undefined): void {

@@ -160,7 +160,42 @@ export interface ReviewDiagnostics {
   notices: StageNotice[];
 }
 
+/** Something other repositories import that the pull request takes away. */
+export interface PackageBreakRow {
+  index: number;
+  kind: "package" | "entry" | "name";
+  package: string;
+  subpath?: string;
+  name?: string;
+  /** `false`: it may still be there, somewhere Prunae cannot read. */
+  certain: boolean;
+  /** Where it was, at `baseSha`. */
+  path: string;
+  line: number;
+  repositories: number;
+  uses: number;
+}
+
+/** Where it is used, in the repositories the reader can open on GitHub. */
+export interface PackageLocations {
+  /** Affected repositories left out. */
+  hidden: number;
+  repositories: {
+    fullName: string;
+    sha: string;
+    breaks: { index: number; uses: { path: string; line: number; range: string }[]; more: number }[];
+  }[];
+}
+
 export interface ReviewDetail {
+  packages?: {
+    status: "pending" | "checked" | "unavailable";
+    breaks: PackageBreakRow[];
+    more: number;
+    /** Repositories without an index to compare with. */
+    unread: number;
+    baseSha?: string;
+  };
   intent?: {
     id: string;
     issue: number;

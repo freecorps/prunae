@@ -58,6 +58,8 @@ export type * from "./types.ts";
 
 export const PRUNAE_CHECK_RUN_NAME = "prunae/review";
 export const DIFF_MEDIA_TYPE = "application/vnd.github.v3.diff";
+/** GitHub lists at most this many files of a comparison. */
+export const COMPARE_MAX_FILES = 300;
 export const JSON_MEDIA_TYPE = "application/vnd.github+json";
 
 /** GitHub accepts at most 50 annotations per check-run create/update request. */

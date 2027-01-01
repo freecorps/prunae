@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPackageIndex, parseModule, parsePackageManifest, splitSpecifier, type PackageManifest } from "../src/index.ts";
+import { buildPackageIndex, packageBreaks, parseModule, parsePackageManifest, splitSpecifier, usesOfBreaks, type PackageManifest } from "../src/index.ts";
 
 const read = (source: string, path = "src/a.ts") => parseModule(source, path)!;
 const uses = (source: string, path?: string) => read(source, path).imports.map((i) => [i.from, i.name, i.local, i.line]);
@@ -126,5 +126,48 @@ describe("package index", () => {
       { package: "b", subpath: ".", name: "b", local: "b", path: "i.js", line: 1 }, { package: "b", subpath: "./sub", name: "c", path: "i.js", line: 2 },
     ]);
     expect(consumer.manifests).toEqual([{ path: "package.json", dependencies: { b: "^1" } }]);
+  });
+});
+
+describe("what a change takes away", () => {
+  const LIB = { "package.json": { name: "@acme/lib", exports: { ".": "./src/index.ts", "./sub": "./src/sub.ts" } }, "src/index.ts": "export const a = 1;\nexport const b = 2;\nexport default 1;", "src/sub.ts": "export const c = 1;" };
+  const gone = (after: Record<string, string | object>, unread?: string[], before: Record<string, string | object> = LIB) =>
+    packageBreaks(index(before).packages!, index(after).packages!, unread).map((b) => [b.kind, b.subpath, b.name, b.certain, `${b.path}:${b.line}`]);
+
+  it("finds removed names, entry points and packages, and nothing in a move or an addition", () => {
+    expect(gone(LIB)).toEqual([]);
+    expect(gone({ ...LIB, "src/index.ts": 'export * from "./moved";\nexport default 1;\nexport const extra = 1;', "src/moved.ts": "export const a = 1, z = 1;\nexport const b = 2;" })).toEqual([]);
+    expect(gone({ ...LIB, "src/index.ts": "export const a = 1;\nexport const renamed = 2;" })).toEqual([
+      ["name", ".", "b", true, "src/index.ts:2"], ["name", ".", "default", true, "src/index.ts:3"],
+    ]);
+    expect(gone({ ...LIB, "package.json": { name: "@acme/lib", exports: "./src/index.ts" } })).toEqual([["entry", "./sub", undefined, true, "package.json:1"]]);
+    expect(gone({ ...LIB, "package.json": { name: "@acme/new", main: "./src/index.ts" } })).toEqual([["package", undefined, undefined, true, "package.json:1"]]);
+  });
+
+  it("does not claim what it cannot read", () => {
+    expect(gone({ ...LIB, "src/index.ts": 'export * from "elsewhere";\nexport const a = 1;\nexport default 1;' })).toEqual([["name", ".", "b", false, "src/index.ts:2"]]);
+    expect(gone({ ...LIB, "package.json": { name: "@acme/lib", exports: { ".": "./src/index.ts", "./*": "./src/*.ts" } } })).toEqual([["entry", "./sub", undefined, false, "package.json:1"]]);
+    // One doubt for an entry point whose source is gone, not one per name.
+    expect(gone({ "package.json": LIB["package.json"], "src/sub.ts": LIB["src/sub.ts"] })).toEqual([["entry", ".", undefined, false, "package.json:1"]]);
+    expect(packageBreaks(index(LIB).packages!, [], ["package.json"])).toMatchObject([{ kind: "package", certain: false }]);
+  });
+
+  it("matches the uses of another repository that declares the package from elsewhere", () => {
+    const breaks = packageBreaks(index(LIB).packages!, index({ ...LIB, "src/index.ts": "export const a = 1;\nexport default 1;", "package.json": { name: "@acme/lib", main: "./src/index.ts" } }).packages!);
+    expect(breaks.map((b) => b.name ?? b.subpath)).toEqual(["b", "./sub"]);
+    const consumer = index({
+      "package.json": { private: true, dependencies: { "@acme/lib": "^2.0.0" } },
+      "a.ts": 'import { a, b } from "@acme/lib";\nimport * as lib from "@acme/lib";\nlib.b();\nimport("@acme/lib");',
+      "b.ts": 'import { c, type D } from "@acme/lib/sub";\nimport { b } from "other";',
+      "alias/package.json": { dependencies: { old: "npm:@acme/lib@1" } }, "alias/x.ts": 'export { b } from "old";',
+      "fork/package.json": { dependencies: { "@acme/lib": "workspace:*" } }, "fork/x.ts": 'import { b } from "@acme/lib";',
+    });
+    expect(usesOfBreaks(breaks, consumer)).toEqual([
+      [{ path: "a.ts", line: 1, range: "^2.0.0" }, { path: "a.ts", line: 3, range: "^2.0.0" }, { path: "alias/x.ts", line: 1, range: "1" }],
+      [{ path: "b.ts", line: 1, range: "^2.0.0" }],
+    ]);
+    // Undeclared, or published by the repository itself: not the package that changed.
+    expect(usesOfBreaks(breaks, index({ "a.ts": 'import { b } from "@acme/lib";' }))).toEqual([[], []]);
+    expect(usesOfBreaks(breaks, index({ ...LIB, "app/package.json": { dependencies: { "@acme/lib": "*" } }, "app/a.ts": 'import { b } from "@acme/lib";' }))).toEqual([[], []]);
   });
 });

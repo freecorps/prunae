@@ -309,7 +309,7 @@ another file.
 
 ## Package index (pilot)
 
-Groundwork for cross-repository intelligence: which packages a repository publishes, with the names each entry point
+Cross-repository intelligence: which packages a repository publishes, with the names each entry point
 exports, and which package names the files of a repository use. Pick repositories under Settings → Package index, for
 the packages they publish, the packages they use, or both. A repository nobody picked is not indexed, and
 `.prunae.yaml` cannot pick one. Any member of the organization can. The GitHub App needs read access to Contents and
@@ -332,6 +332,33 @@ What it does not see:
   computed name are listed apart.
 - Private packages and packages without a name are not listed as published. Path aliases such as `@/x` are not packages.
 - Versions are the ranges in `package.json`, not what the lockfile resolved.
+- Only the first name of `export const a = 1, b = 2` is seen.
+
+### Alerts between repositories
+
+When a review completes in a repository picked as a publisher, and another repository is picked as a user, Prunae compares
+what the packages offer at the pull request's merge base and at its head. The review page lists, under "Impact on other
+repositories", each package, entry point or exported name that went away and that another picked repository imports. There
+is no model call, and the pilot posts nothing to GitHub and changes no finding, verdict or check run. A pull request that
+is not reviewed is not checked.
+
+- The whole pull request is compared, also on incremental rounds. The check downloads the source archive of both commits,
+  or only the head when the stored index is at the merge base. Nothing is downloaded when no JavaScript, TypeScript or
+  `package.json` file changed.
+- "May no longer be exported" means the name could still be there: the entry point is partial, a wildcard path covers it or
+  its source was not found.
+- Only removals count. A changed signature or type, or a changed behavior, is not reported. A renamed export is a removal.
+- The importing repository must declare the package in a `package.json` of the same folder or one above.
+  `workspace:`, `file:`, `link:` and `portal:` dependencies, and packages the repository publishes itself, are its own copies.
+  `npm:` aliases are followed. The declared range is shown, not evaluated: a pinned version breaks only on upgrade.
+- `import("pkg")`, `require("pkg")` and `import "pkg"` count for a removed package or entry point, not for a removed name.
+- The other repositories are compared as they were last indexed. Those without an index are counted as not compared. A
+  check that could not run is reported instead of looking clean.
+
+Every member sees how many lines and repositories are affected. Their names, files and lines appear under **Show where**,
+only for the repositories that GitHub confirms, with the reader's own sign-in, that they can open. Without a GitHub sign-in
+none is named. They are read from the current index, so a repository that stopped using the name since shows no line, and
+one that is no longer picked disappears.
 
 ## Local reviews (pilot)
 
