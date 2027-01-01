@@ -38,6 +38,17 @@ describe("imports of a module", () => {
     ]);
   });
 
+  it("reads minified code, which has no spaces", () => {
+    expect(uses('import{a,b as c}from"p";import*as n from"q";import d,{e}from"r";import"s";n.f();', "dist/a.js")).toEqual([
+      ["p", "a", "a", 1], ["p", "b", "c", 1], ["q", "*", "n", 1], ["r", "default", "d", 1], ["r", "e", "e", 1], ["s", "*", undefined, 1], ["q", "f", undefined, 1],
+    ]);
+    expect(uses('import type{T}from"p";\nimport type D,{U}from"q";\nimport type,{V}from"r";\nimport type from"s";'))
+      .toEqual([["p", "T", "T", 1], ["q", "default", "D", 2], ["q", "U", "U", 2], ["r", "default", "type", 3], ["r", "V", "V", 3], ["s", "default", "type", 4]]);
+    const { exports, reexports } = read('const x=1;export{x,x as y};export*from"a";export*as z from"b";export{q}from"c";export default{};', "dist/a.js");
+    expect(exports.map((e) => e.name)).toEqual(["x", "y", "z", "default"]);
+    expect(reexports.map((r) => [r.from, r.name, r.as])).toEqual([["a", "*", "*"], ["c", "q", "q"]]);
+  });
+
   it("lists the names read off a namespace, once each", () => {
     expect(uses('import * as E from "pkg";\nE.one();\nE.one();\nfoo.E.two;\nE.three;')).toEqual([
       ["pkg", "*", "E", 1], ["pkg", "one", undefined, 2], ["pkg", "three", undefined, 5],
@@ -108,6 +119,18 @@ describe("package index", () => {
         { subpath: "./react", path: "packages/ui/src/react.tsx", partial: false, names: [{ name: "useUi", path: "packages/ui/src/react.tsx", line: 1 }] },
       ] },
     ]);
+  });
+
+  it("finds an entry point written without its extension", () => {
+    const entry = (main: string, file: string) => offered({ "p/package.json": { name: "a", main }, [`p/${file}`]: "export const x = 1;" });
+    const found = [[".", ["x"], false]];
+    for (const [main, file] of [["index", "index.js"], ["./lib/index", "lib/index.js"], ["lib", "lib/index.js"], ["./lib/", "lib/index.ts"], [".", "index.js"], ["./", "index.js"],
+      ["dist/index", "src/index.ts"], ["dist", "src/index.ts"], ["lib/a", "lib/a.cjs"]] as const) expect(entry(main, file), main).toEqual(found);
+    expect(offered({ "package.json": { name: "a", types: "index" }, "index.d.ts": "export declare const x: 1;" })).toEqual(found);
+    // Not found is said, data is not an entry point.
+    expect(entry("build/main", "other.js")).toEqual([[".", [], true]]);
+    expect(entry("style.css", "other.js")).toEqual([]);
+    expect(offered({ "package.json": { name: "a", exports: { ".": "./i.js", "./LICENSE": "./LICENSE" } }, "i.js": "export const x = 1;" })).toEqual(found);
   });
 
   it("says when names may be missing", () => {
