@@ -75,9 +75,10 @@ export function ReviewStateBadge({ review, className }: { review: ReviewState; c
     );
   }
   if (review.verdict) {
+    const tone = VERDICT_TONE[reviewGlyphKind(review) === "clean" ? "comment" : review.verdict];
     return (
       <Chip className={className}>
-        <span aria-hidden="true" className={cn("size-1.5 rounded-full", VERDICT_TONE[review.verdict])} />
+        <span aria-hidden="true" className={cn("size-1.5 rounded-full", tone)} />
         {reviewStateLabel(review)}
       </Chip>
     );

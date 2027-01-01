@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vite-plus/test";
+import { ReviewStateBadge } from "@/components/reviews/review-badges";
 import { ReviewDetailPanel } from "@/components/reviews/review-detail";
 import type { ReviewDetail } from "@/components/reviews/types";
 import { SessionContext } from "@/lib/session";
@@ -80,6 +81,14 @@ it("says approved only when GitHub got an approval", () => {
   expect(banner({ approvalWithheld: false })).toEqual(approved);
   expect(banner({})).toEqual(approved);
   expect(banner({ verdict: "comment" }).text).toBe("Commented1 of 1 files reviewed.");
+});
+
+it("keeps green for an approval in the badge too", () => {
+  const html = (approvalWithheld: boolean) =>
+    render(<ReviewStateBadge review={{ status: "completed", verdict: "approve", approvalWithheld }} />).container
+      .innerHTML;
+  expect(html(false)).toContain("bg-success");
+  expect(html(true)).not.toContain("bg-success");
 });
 
 it("warns next to the verdict about what other repositories lose", () => {
