@@ -1,19 +1,7 @@
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { useReviewsData, type OrgAutomation } from "@/lib/use-reviews-data";
-
-const TOGGLES: readonly { key: keyof OrgAutomation; label: string; hint: string }[] = [
-  {
-    key: "autoReviewNewRepos",
-    label: "Auto-review new repositories",
-    hint: "Repositories the GitHub App gains access to start with auto-review on.",
-  },
-  {
-    key: "reviewDrafts",
-    label: "Review draft pull requests",
-    hint: "Off: drafts wait until they are marked ready for review.",
-  },
-];
+import { AUTOMATION_TOGGLES } from "./automation-toggles";
 
 /** When reviews start on their own, for the whole organization (`profiles:setAutomation`). */
 export function AutomationSettings() {
@@ -30,7 +18,7 @@ export function AutomationSettings() {
 
   return (
     <ul className="m-0 -mb-1 list-none divide-y divide-border border-t border-border p-0">
-      {TOGGLES.map((toggle) => (
+      {AUTOMATION_TOGGLES.map((toggle) => (
         <li key={toggle.key} className="flex items-center justify-between gap-4 py-3 last:pb-0">
           <div className="min-w-0">
             <p className="text-[13px]" id={`setting-${toggle.key}`}>

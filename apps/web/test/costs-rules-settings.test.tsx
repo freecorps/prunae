@@ -664,6 +664,47 @@ describe("workspace settings", () => {
     );
   });
 
+  it("finds settings by name and keeps an unsaved draft while searching", async () => {
+    openView("settings");
+    const search = await screen.findByRole("searchbox", { name: "Search settings" });
+    const type = (value: string) => fireEvent.change(search, { target: { value } });
+    // The toaster is a region too.
+    const cards = () =>
+      screen
+        .queryAllByRole("region")
+        .map((card) => card.getAttribute("aria-label"))
+        .filter((name) => !name?.startsWith("Notifications"));
+    const all = cards();
+    expect(all).toContain("Appearance");
+
+    const review = screen.getByRole("region", { name: "Review defaults" });
+    fireEvent.click(within(review).getByRole("button", { name: "Override Max inline comments" }));
+    fireEvent.change(within(review).getByRole("spinbutton", { name: "Max inline comments" }), {
+      target: { value: "7" },
+    });
+
+    type("dark theme");
+    expect(cards()).toEqual(["Appearance"]);
+    type("draft pull");
+    expect(cards()).toEqual(["Automatic reviews"]);
+
+    // A review setting narrows its card to the matching rows, also by its `.prunae.yaml` key.
+    type("comments.max_inline");
+    expect(cards()).toEqual(["Review defaults"]);
+    const field = within(review).getByRole("spinbutton", { name: "Max inline comments" }) as HTMLInputElement;
+    expect(field.value).toBe("7");
+    expect(within(review).queryByRole("button", { name: "Override Time budget" })).toBeNull();
+
+    type("nothing like this");
+    expect(cards()).toEqual([]);
+    expect(screen.getByText("No settings match this search.")).toBeTruthy();
+
+    search.focus();
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => expect(cards()).toEqual(all));
+    expect(within(review).getByRole("button", { name: "Override Time budget" })).toBeTruthy();
+  });
+
   it("switches between light and dark appearance", async () => {
     openView("settings");
     const theme = await screen.findByRole("group", { name: "Theme" });

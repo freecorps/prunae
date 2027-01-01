@@ -3,17 +3,68 @@ import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { SegmentedControl } from "@/components/common/segmented-control";
 import { Button } from "@/components/ui/button";
+import { matchesSearch } from "@/lib/list-search";
 import { useSession } from "@/lib/session";
+import { anySettingMatches } from "@/lib/settings-search";
 import { useTheme } from "@/lib/theme-context";
 import { useReviewsData } from "@/lib/use-reviews-data";
 import { GITHUB_APP_INSTALL_URL, VIEWS } from "@/lib/views";
 import { cn } from "@/lib/utils";
+import { ListSearch } from "@/components/common/list-search";
 import { PageHeader } from "@/components/common/page-header";
 import { OrgReviewDefaults } from "@/components/profile/review-profile-forms";
 import { AutomationSettings } from "@/components/settings/automation-settings";
+import { AUTOMATION_TOGGLES } from "@/components/settings/automation-toggles";
 import { CodeIndexSettings } from "@/components/settings/code-index-settings";
 import { DigestEmailSettings } from "@/components/settings/digest-email-settings";
 import { LocalReviewTokens } from "@/components/settings/local-review-tokens";
+
+/* -------------------------------------------------------------------------------------------------------------------
+ * Cards
+ * ----------------------------------------------------------------------------------------------------------------- */
+
+const LEFT = ["github", "review", "tokens", "packages", "automation", "digest", "danger"] as const;
+const RIGHT = ["appearance", "shortcuts"] as const;
+type CardId = (typeof LEFT)[number] | (typeof RIGHT)[number];
+
+/** Heading of every card, and the words inside it that the search also finds. */
+function settingsCards(live: boolean): Record<CardId, { title: string; description?: string; keywords: string }> {
+  return {
+    github: { title: "GitHub App", keywords: "Prunae bot install manage repositories shard webhook URL" },
+    review: {
+      title: "Review defaults",
+      description:
+        "Org-wide review profile. Repositories override it in Repositories; .prunae.yaml on the PR base overrides both.",
+      keywords: "",
+    },
+    tokens: {
+      title: "Local review tokens",
+      description:
+        "To review changes before you push them. Local reviews must be on in the review profile. A token can only start local reviews and read yours, and expires in 90 days.",
+      keywords: "CLI access create revoke",
+    },
+    packages: {
+      title: "Package index",
+      description:
+        "Which repositories publish packages and which use them, read from their default branch on every push. A review warns in the dashboard when its pull request removes something another picked repository imports.",
+      keywords: "cross-repo",
+    },
+    automation: {
+      title: "Automatic reviews",
+      description: "Apply to every repository of the organization.",
+      keywords: AUTOMATION_TOGGLES.map((toggle) => `${toggle.label} ${toggle.hint}`).join(" "),
+    },
+    digest: {
+      title: "Weekly digest",
+      description:
+        "Reviews, top findings and spend of the week, emailed to you on Mondays. Weeks without reviews are skipped. Only you are affected.",
+      keywords: "email notifications",
+    },
+    danger: { title: "Danger zone", keywords: `uninstall GitHub App ${live ? "sign out log out" : "leave preview"}` },
+    appearance: { title: "Appearance", keywords: "theme light dark mode" },
+    shortcuts: { title: "Keyboard shortcuts", keywords: SHORTCUTS.map((row) => row.label).join(" ") },
+  };
+}
 
 /* -------------------------------------------------------------------------------------------------------------------
  * View
@@ -38,6 +89,19 @@ function SettingsContent({ live, signOut }: { live: boolean; signOut: () => Prom
     [],
   );
 
+  const [search, setSearch] = useState("");
+  const query = search.trim();
+  const cards = settingsCards(live);
+  const matches = (id: CardId) => {
+    const { title, description = "", keywords } = cards[id];
+    return matchesSearch(`${title} ${description} ${keywords}`, query);
+  };
+  const shown = (id: CardId) => matches(id) || (id === "review" && anySettingMatches(query));
+  const card = (id: CardId) => {
+    const { title, description } = cards[id];
+    return { title, hidden: !shown(id), ...(description ? { description } : {}) };
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -45,9 +109,18 @@ function SettingsContent({ live, signOut }: { live: boolean; signOut: () => Prom
         description={`${activeOrg?.name ?? "Workspace"} · GitHub App, review defaults and appearance.`}
       />
 
+      <ListSearch label="Search settings" value={search} onChange={setSearch} className="w-full sm:max-w-72" />
+
+      {[...LEFT, ...RIGHT].some(shown) ? null : (
+        <output className="block py-10 text-center text-[13px] text-muted-foreground">
+          No settings match this search.
+        </output>
+      )}
+
+      {/* Cards that do not match are hidden, not unmounted: they may hold an unsaved draft or a token shown once. */}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="flex min-w-0 flex-col gap-4">
-          <Card title="GitHub App" aside={<StatusPill ok={installed.length > 0} />}>
+        <div hidden={!LEFT.some(shown)} className="flex min-w-0 flex-col gap-4">
+          <Card {...card("github")} aside={<StatusPill ok={installed.length > 0} />}>
             <div className="flex items-start gap-3">
               <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background">
                 <Github className="size-4" aria-hidden="true" />
@@ -77,39 +150,29 @@ function SettingsContent({ live, signOut }: { live: boolean; signOut: () => Prom
           </Card>
 
           <Card
-            title="Review defaults"
-            description="Org-wide review profile. Repositories override it in Repositories; .prunae.yaml on the PR base overrides both."
+            {...card("review")}
             aside={<span className="font-mono text-[11px] text-muted-foreground">quiet · balanced · thorough</span>}
           >
-            <OrgReviewDefaults />
+            <OrgReviewDefaults search={matches("review") ? "" : query} />
           </Card>
 
-          <Card
-            title="Local review tokens"
-            description="To review changes before you push them. Local reviews must be on in the review profile. A token can only start local reviews and read yours, and expires in 90 days."
-          >
+          <Card {...card("tokens")}>
             <LocalReviewTokens />
           </Card>
 
-          <Card
-            title="Package index"
-            description="Which repositories publish packages and which use them, read from their default branch on every push. A review warns in the dashboard when its pull request removes something another picked repository imports."
-          >
+          <Card {...card("packages")}>
             <CodeIndexSettings />
           </Card>
 
-          <Card title="Automatic reviews" description="Apply to every repository of the organization.">
+          <Card {...card("automation")}>
             <AutomationSettings />
           </Card>
 
-          <Card
-            title="Weekly digest"
-            description="Reviews, top findings and spend of the week, emailed to you on Mondays. Weeks without reviews are skipped. Only you are affected."
-          >
+          <Card {...card("digest")}>
             <DigestEmailSettings />
           </Card>
 
-          <Card title="Danger zone" className="border-destructive/30">
+          <Card {...card("danger")} className="border-destructive/30">
             <ul className="m-0 list-none divide-y divide-border p-0">
               <DangerRow
                 title="Uninstall the GitHub App"
@@ -148,8 +211,8 @@ function SettingsContent({ live, signOut }: { live: boolean; signOut: () => Prom
           </Card>
         </div>
 
-        <div className="flex flex-col gap-4">
-          <Card title="Appearance">
+        <div hidden={!RIGHT.some(shown)} className="flex flex-col gap-4">
+          <Card {...card("appearance")}>
             <SegmentedControl
               label="Theme"
               variant="track"
@@ -164,7 +227,7 @@ function SettingsContent({ live, signOut }: { live: boolean; signOut: () => Prom
             />
             <p className="mt-2 text-[12px] text-muted-foreground">Dark-first. Saved in this browser.</p>
           </Card>
-          <ShortcutsCard />
+          <ShortcutsCard {...card("shortcuts")} />
         </div>
       </div>
     </div>
@@ -179,17 +242,23 @@ function Card({
   title,
   description,
   aside,
+  hidden = false,
   className,
   children,
 }: {
   title: string;
   description?: string;
+  hidden?: boolean;
   aside?: ReactNode;
   className?: string;
   children: ReactNode;
 }) {
   return (
-    <section aria-label={title} className={cn("rounded-xl border border-border bg-card p-4", className)}>
+    <section
+      aria-label={title}
+      hidden={hidden}
+      className={cn("rounded-xl border border-border bg-card p-4", className)}
+    >
       <header className="mb-3 flex items-start gap-2">
         <div className="min-w-0 space-y-0.5">
           <h2 className="text-[13px] font-medium">{title}</h2>
@@ -267,20 +336,21 @@ function DangerRow({ title, hint, action }: { title: string; hint: string; actio
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
-function ShortcutsCard() {
-  const rows: { keys: string[]; label: string }[] = [
-    { keys: [IS_MAC ? "⌘" : "Ctrl", "K"], label: "Command palette" },
-    ...VIEWS.map((view) => ({ keys: ["G", view.shortcut], label: view.label })),
-    { keys: ["["], label: "Toggle sidebar" },
-    { keys: [IS_MAC ? "⌥" : "Alt", "1–9"], label: "Switch organization" },
-    { keys: ["J", "K"], label: "Next / previous review" },
-    { keys: ["←", "→"], label: "Switch filter" },
-    { keys: ["Esc"], label: "Back to the list" },
-  ];
+const SHORTCUTS: readonly { keys: string[]; label: string }[] = [
+  { keys: [IS_MAC ? "⌘" : "Ctrl", "K"], label: "Command palette" },
+  ...VIEWS.map((view) => ({ keys: ["G", view.shortcut], label: view.label })),
+  { keys: ["["], label: "Toggle sidebar" },
+  { keys: [IS_MAC ? "⌥" : "Alt", "1–9"], label: "Switch organization" },
+  { keys: ["J", "K"], label: "Next / previous review" },
+  { keys: ["←", "→"], label: "Switch filter" },
+  { keys: ["Esc"], label: "Back to the list" },
+];
+
+function ShortcutsCard(props: { title: string; hidden: boolean }) {
   return (
-    <Card title="Keyboard shortcuts">
+    <Card {...props}>
       <dl className="m-0 space-y-1.5">
-        {rows.map((row) => (
+        {SHORTCUTS.map((row) => (
           <div key={row.label} className="flex items-center justify-between gap-3 text-[12.5px]">
             <dt className="text-muted-foreground">{row.label}</dt>
             <dd className="m-0 flex items-center gap-1">

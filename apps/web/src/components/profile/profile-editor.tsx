@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { settingMatches } from "@/lib/settings-search";
 import { cn } from "@/lib/utils";
 import { resolveScope, type LowerLayers, type ProfileScope } from "./scope";
 
@@ -73,16 +74,30 @@ export interface ProfileEditorProps {
   /** Set: cost keys `.prunae.yaml` may not change are marked "dashboard only". */
   repoFileOverrides?: RepoFileOverrides;
   disabled?: boolean;
+  /** Only the settings that match are shown. The others stay mounted: one may hold text not in the layer yet. */
+  search?: string;
 }
 
-export function ProfileEditor({ scope, layer, lower = {}, onChange, repoFileOverrides, disabled }: ProfileEditorProps) {
+export function ProfileEditor({
+  scope,
+  layer,
+  lower = {},
+  onChange,
+  repoFileOverrides,
+  disabled,
+  search = "",
+}: ProfileEditorProps) {
   return (
     <div className="flex flex-col gap-5">
       {SETTING_GROUPS.map((group) => {
         const fields = FIELDS.filter((f) => f.group === group.id);
         if (fields.length === 0) return null;
         return (
-          <fieldset key={group.id} className="m-0 min-w-0 border-0 p-0">
+          <fieldset
+            key={group.id}
+            hidden={!fields.some((field) => settingMatches(field, search))}
+            className="m-0 min-w-0 border-0 p-0"
+          >
             <legend className="mb-1 p-0 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
               {group.label}
             </legend>
@@ -99,6 +114,7 @@ export function ProfileEditor({ scope, layer, lower = {}, onChange, repoFileOver
                     repoFileOverrides !== undefined && !fileMayOverride(field.key as SettingKey, repoFileOverrides)
                   }
                   disabled={disabled ?? false}
+                  hidden={!settingMatches(field, search)}
                 />
               ))}
             </ul>
@@ -117,6 +133,7 @@ function SettingRow({
   onChange,
   locked,
   disabled,
+  hidden,
 }: {
   field: SettingField;
   scope: ProfileScope;
@@ -125,6 +142,7 @@ function SettingRow({
   onChange: (next: ProfileLayer) => void;
   locked: boolean;
   disabled: boolean;
+  hidden: boolean;
 }) {
   const key = field.key as SettingKey;
   const id = useId();
@@ -143,7 +161,7 @@ function SettingRow({
   ) : null;
 
   return (
-    <li className="py-2.5">
+    <li hidden={hidden} className="py-2.5">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
