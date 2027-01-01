@@ -34,6 +34,38 @@ export interface ProcessRecord {
   started: string;
 }
 
+/** A row of the process table. `started` is Unix time in milliseconds. */
+export interface RunningProcess {
+  pid: number;
+  parent: number;
+  started: string;
+}
+
+/**
+ * A recorded process and everything it started, for systems without process groups (Windows). A parent pid stays on a
+ * child after the parent died and can be reused since: a child belongs to the recorded process only if it started
+ * after it, and before whoever holds that pid now.
+ */
+export function processTree(all: readonly RunningProcess[], root: ProcessRecord): RunningProcess[] {
+  if (root.started === "") return [];
+  const holder = all.find((p) => p.pid === root.pid);
+  const leader = holder?.started === root.started ? holder : undefined;
+  const before = leader || !holder ? Infinity : Number(holder.started);
+  const startedBy = (pid: number, from: string) =>
+    all.filter((p) => p.parent === pid && p.pid !== pid && Number(p.started) >= Number(from));
+  const tree = leader ? [leader] : startedBy(root.pid, root.started).filter((p) => Number(p.started) < before);
+  const seen = new Set(tree.map((p) => p.pid));
+  // `tree` grows while it is walked.
+  for (const p of tree) {
+    for (const child of startedBy(p.pid, p.started)) {
+      if (seen.has(child.pid)) continue;
+      seen.add(child.pid);
+      tree.push(child);
+    }
+  }
+  return tree;
+}
+
 /** One `bun run dev` invocation: its runner, and the services it started (`dev:api` and `dev:web` are two sessions). */
 export interface DevRecord {
   runner: ProcessRecord;

@@ -34,10 +34,10 @@ import {
   type DevRecord,
   type GitWorktree,
   type Ports,
-  type ProcessRecord,
   type Registry,
   type RegistryEntry,
 } from "./worktree/core.ts";
+import { groupAlive, recordOf, recordSpawned, sessionAlive, stopRecorded } from "./worktree/processes.ts";
 
 class WorktreeError extends Error {}
 const fail = (message: string): never => {
@@ -75,41 +75,6 @@ function step(label: string, cmd: string, args: readonly string[], cwd: string):
   if (r.status !== 0) fail(`${label} failed (exit ${r.status ?? r.signal})`);
 }
 
-/** `ps` start time: together with the pid it names one process, so a reused pid is never signalled. */
-function startTime(pid: number): string | null {
-  const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
-  return r.status === 0 ? r.stdout.trim() || null : null;
-}
-
-function recordOf(pid: number | undefined): ProcessRecord | undefined {
-  if (pid === undefined) return undefined;
-  const started = startTime(pid);
-  return started ? { pid, started } : undefined;
-}
-
-const alive = (p: ProcessRecord | undefined): p is ProcessRecord => p !== undefined && startTime(p.pid) === p.started;
-
-/** Whether any process is left in the group `pgid`, from one `ps` listing. */
-function groupHasMembers(pgid: number): boolean {
-  const r = spawnSync("ps", ["-A", "-o", "pgid="], { encoding: "utf8" });
-  return r.status === 0 && r.stdout.split("\n").some((line) => Number(line.trim()) === pgid);
-}
-
-/**
- * A detached service leads its own process group, and the group outlives its leader: `ember dev`'s workerd keeps
- * running if the `bun` leader dies. So the group counts while it has members, unless the leader pid now belongs to a
- * different process (a pid is never reused while a group with that id still has members, so a running leader with
- * another start time means our group is gone).
- */
-function groupAlive(p: ProcessRecord | undefined): p is ProcessRecord {
-  if (p === undefined || !groupHasMembers(p.pid)) return false;
-  const leader = startTime(p.pid);
-  return leader === null || p.started === "" || leader === p.started;
-}
-
-const sessionAlive = (d: DevRecord | undefined): boolean =>
-  !!d && (alive(d.runner) || groupAlive(d.api) || groupAlive(d.web));
-
 const devAlive = (entry: RegistryEntry | undefined): boolean => (entry?.sessions ?? []).some(sessionAlive);
 
 async function stopSessions(entry: RegistryEntry | undefined): Promise<number> {
@@ -118,33 +83,7 @@ async function stopSessions(entry: RegistryEntry | undefined): Promise<number> {
   return stopped;
 }
 
-function signal(pid: number, sig: NodeJS.Signals, group: boolean): void {
-  try {
-    process.kill(group ? -pid : pid, sig);
-  } catch {
-    // Already gone.
-  }
-}
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/**
- * SIGTERM, then SIGKILL after 5 s. `api` and `web` lead their own process groups (spawned detached), so the group
- * signal also reaches the workerd and esbuild children they start.
- */
-async function stopRecorded(dev: DevRecord): Promise<number> {
-  const targets = [
-    { p: dev.api, group: true },
-    { p: dev.web, group: true },
-    { p: dev.runner, group: false },
-  ].filter((t): t is { p: ProcessRecord; group: boolean } => t.p !== undefined && t.p.pid !== process.pid);
-  const live = (t: { p: ProcessRecord; group: boolean }) => (t.group ? groupAlive(t.p) : alive(t.p));
-  const running = targets.filter(live);
-  for (const t of running) signal(t.p.pid, "SIGTERM", t.group);
-  for (let waited = 0; waited < 5000 && running.some(live); waited += 100) await sleep(100);
-  for (const t of running) if (live(t)) signal(t.p.pid, "SIGKILL", t.group);
-  return running.length;
-}
 
 // ── ports ────────────────────────────────────────────────────────────────────
 
@@ -344,6 +283,7 @@ async function dev(only: Service | undefined): Promise<void> {
     process.exit(code);
   };
   const start = (s: Service, args: string[], cwd: string, extra: NodeJS.ProcessEnv = {}) => {
+    const spawnedAt = Date.now();
     const child = spawn("bun", args, {
       cwd,
       env: { ...env, ...extra },
@@ -354,7 +294,7 @@ async function dev(only: Service | undefined): Promise<void> {
     pipePrefixed(child.stderr, process.stderr, `[${s}] `);
     if (child.pid !== undefined) {
       // Recorded even when the leader already died: its group (workerd) may not have, and stopRecorded reaches it.
-      record[s] = recordOf(child.pid) ?? { pid: child.pid, started: "" };
+      record[s] = recordSpawned(child.pid, spawnedAt);
     }
     // Attached before any await, so an exit during the registry write below is never missed.
     child.on("exit", (code, sig) => {
