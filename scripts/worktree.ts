@@ -37,7 +37,7 @@ import {
   type Registry,
   type RegistryEntry,
 } from "./worktree/core.ts";
-import { groupAlive, recordOf, sessionAlive, stopRecorded } from "./worktree/processes.ts";
+import { groupAlive, recordOf, recordSpawned, sessionAlive, stopRecorded } from "./worktree/processes.ts";
 
 class WorktreeError extends Error {}
 const fail = (message: string): never => {
@@ -283,6 +283,7 @@ async function dev(only: Service | undefined): Promise<void> {
     process.exit(code);
   };
   const start = (s: Service, args: string[], cwd: string, extra: NodeJS.ProcessEnv = {}) => {
+    const spawnedAt = Date.now();
     const child = spawn("bun", args, {
       cwd,
       env: { ...env, ...extra },
@@ -293,7 +294,7 @@ async function dev(only: Service | undefined): Promise<void> {
     pipePrefixed(child.stderr, process.stderr, `[${s}] `);
     if (child.pid !== undefined) {
       // Recorded even when the leader already died: its group (workerd) may not have, and stopRecorded reaches it.
-      record[s] = recordOf(child.pid) ?? { pid: child.pid, started: "" };
+      record[s] = recordSpawned(child.pid, spawnedAt);
     }
     // Attached before any await, so an exit during the registry write below is never missed.
     child.on("exit", (code, sig) => {

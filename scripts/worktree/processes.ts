@@ -44,6 +44,14 @@ export function recordOf(pid: number | undefined): ProcessRecord | undefined {
   return started ? { pid, started } : undefined;
 }
 
+/**
+ * The record of a service just spawned. When its leader already died, its children can still run: Windows finds them by
+ * the time of the spawn (they started later), elsewhere the process group is enough.
+ */
+export function recordSpawned(pid: number, spawnedAt: number): ProcessRecord {
+  return recordOf(pid) ?? { pid, started: WINDOWS ? String(spawnedAt) : "" };
+}
+
 const alive = (p: ProcessRecord | undefined): p is ProcessRecord => p !== undefined && startTime(p.pid) === p.started;
 
 /** Whether any process is left in the group `pgid`, from one `ps` listing. */
@@ -66,8 +74,31 @@ export function groupAlive(p: ProcessRecord | undefined): p is ProcessRecord {
   return leader === null || p.started === "" || leader === p.started;
 }
 
-export const sessionAlive = (d: DevRecord | undefined): boolean =>
-  !!d && (alive(d.runner) || groupAlive(d.api) || groupAlive(d.web));
+interface Target {
+  p: ProcessRecord;
+  group: boolean;
+}
+
+const targetsOf = (dev: DevRecord): Target[] =>
+  [
+    { p: dev.api, group: true },
+    { p: dev.web, group: true },
+    { p: dev.runner, group: false },
+  ].filter((t): t is Target => t.p !== undefined);
+
+/** What is left of each target, all from one listing (each one starts a PowerShell). */
+function windowsPids(targets: readonly Target[]): number[][] {
+  const all = windowsProcesses();
+  return targets.map(({ p, group }) =>
+    (group ? processTree(all, p) : all.filter((q) => q.pid === p.pid && q.started === p.started)).map((q) => q.pid),
+  );
+}
+
+export function sessionAlive(d: DevRecord | undefined): boolean {
+  if (!d) return false;
+  if (WINDOWS) return windowsPids(targetsOf(d)).some((pids) => pids.length > 0);
+  return alive(d.runner) || groupAlive(d.api) || groupAlive(d.web);
+}
 
 function signal(pid: number, sig: NodeJS.Signals, group = false): void {
   try {
@@ -84,13 +115,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * signal also reaches the workerd and esbuild children they start.
  */
 export async function stopRecorded(dev: DevRecord): Promise<number> {
-  const targets = [
-    { p: dev.api, group: true },
-    { p: dev.web, group: true },
-    { p: dev.runner, group: false },
-  ].filter((t): t is { p: ProcessRecord; group: boolean } => t.p !== undefined && t.p.pid !== process.pid);
+  const targets = targetsOf(dev).filter((t) => t.p.pid !== process.pid);
   if (WINDOWS) return stopWindows(targets);
-  const live = (t: { p: ProcessRecord; group: boolean }) => (t.group ? groupAlive(t.p) : alive(t.p));
+  const live = (t: Target) => (t.group ? groupAlive(t.p) : alive(t.p));
   const running = targets.filter(live);
   for (const t of running) signal(t.p.pid, "SIGTERM", t.group);
   for (let waited = 0; waited < 5000 && running.some(live); waited += 100) await sleep(100);
@@ -99,19 +126,13 @@ export async function stopRecorded(dev: DevRecord): Promise<number> {
 }
 
 /** Windows has no SIGTERM: a signal ends a process at once. Asked again for what the tree started meanwhile. */
-async function stopWindows(targets: readonly { p: ProcessRecord; group: boolean }[]): Promise<number> {
-  const find = () => {
-    const all = windowsProcesses();
-    return targets.map(({ p, group }) =>
-      (group ? processTree(all, p) : all.filter((q) => q.pid === p.pid && q.started === p.started)).map((q) => q.pid),
-    );
-  };
-  let left = find();
+async function stopWindows(targets: readonly Target[]): Promise<number> {
+  let left = windowsPids(targets);
   const stopped = left.filter((pids) => pids.length > 0).length;
   for (let tries = 0; tries < 10 && left.some((pids) => pids.length > 0); tries += 1) {
     for (const pid of left.flat()) signal(pid, "SIGKILL");
     await sleep(100);
-    left = find();
+    left = windowsPids(targets);
   }
   return stopped;
 }

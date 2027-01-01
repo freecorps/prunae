@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { groupAlive, recordOf, sessionAlive, stopRecorded } from "../processes.ts";
+import { groupAlive, recordOf, recordSpawned, sessionAlive, stopRecorded } from "../processes.ts";
 
 // Real processes: a detached service that starts a child of its own, as `bun run dev` starts workerd.
 const CHILD = "setInterval(() => {}, 1000)";
@@ -21,11 +21,12 @@ const running = (pid: number) => {
 };
 
 async function service() {
+  const spawnedAt = Date.now();
   const leader = spawn(process.execPath, ["-e", SERVICE], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
   const [line] = (await once(leader.stdout, "data")) as [Buffer];
   const child = Number(String(line).trim());
   pids.push(leader.pid!, child);
-  return { leader, child, record: recordOf(leader.pid)! };
+  return { leader, child, spawnedAt, record: recordOf(leader.pid)! };
 }
 
 afterEach(() => {
@@ -49,6 +50,16 @@ describe("stopRecorded", () => {
     expect(running(child)).toBe(true);
     expect(groupAlive(record)).toBe(true);
     expect(await stopRecorded({ runner: { pid: leader.pid!, started: "gone" }, web: record })).toBe(1);
+    await expect.poll(() => running(child)).toBe(false);
+  });
+
+  it("finds the children of a service that died before it was recorded", { timeout: 30_000 }, async () => {
+    const { leader, child, spawnedAt } = await service();
+    leader.kill("SIGKILL");
+    await once(leader, "exit");
+    const session = { runner: { pid: leader.pid!, started: "gone" }, api: recordSpawned(leader.pid!, spawnedAt) };
+    expect(sessionAlive(session)).toBe(true);
+    expect(await stopRecorded(session)).toBe(1);
     await expect.poll(() => running(child)).toBe(false);
   });
 
