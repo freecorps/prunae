@@ -43,15 +43,15 @@
       "sourceType": "github"
     },
     "ember": {
-      "commit": "78e15efac1c897414b43094907dc4aa38dcd17af",
-      "computedHash": "92430cdd39de2c2c4221822b378c7e6717cb1b0b856aa609723dc5d121878788",
+      "commit": "c90d4f20ae2cbd5abb4a27ec979c5674dbb82f45",
+      "computedHash": "44d3d64f88fb6f5fde070ace4e950a32d8d3e0bab8068479df2eb76246800b1d",
       "skillPath": "skills/ember/SKILL.md",
       "source": "freecorps/ember",
       "sourceType": "github"
     },
     "ember-auth": {
-      "commit": "78e15efac1c897414b43094907dc4aa38dcd17af",
-      "computedHash": "529ce59b1aa1a3f9058065a3f80168a962b1cd012ee419433df726a2066818a8",
+      "commit": "c90d4f20ae2cbd5abb4a27ec979c5674dbb82f45",
+      "computedHash": "c0b9ee32f924ab4887eafaebbf7eb085d3d0db367659ded98c48a0e8b1f98120",
       "skillPath": "skills/ember-auth/SKILL.md",
       "source": "freecorps/ember",
       "sourceType": "github"
@@ -64,8 +64,8 @@
       "sourceType": "github"
     },
     "ember-migrate-convex": {
-      "commit": "78e15efac1c897414b43094907dc4aa38dcd17af",
-      "computedHash": "5f798e72ada644ae7f3364e29daf83fafb37a13d45327791dcd18bfffd6c86c2",
+      "commit": "c90d4f20ae2cbd5abb4a27ec979c5674dbb82f45",
+      "computedHash": "6bfe78469264d1c5530ed5f506abe271c6d32d77fe3f15082dd0eb46daf1d58b",
       "skillPath": "skills/ember-migrate-convex/SKILL.md",
       "source": "freecorps/ember",
       "sourceType": "github"
