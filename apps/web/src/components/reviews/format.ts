@@ -61,7 +61,7 @@ export const REVIEW_FILTERS = [
   { id: "running", label: "Running" },
   { id: "request_changes", label: "Changes requested" },
   { id: "partial", label: "Partial" },
-  { id: "approve", label: "Approved" },
+  { id: "approve", label: "No issues" },
 ] as const;
 
 export type ReviewFilter = (typeof REVIEW_FILTERS)[number]["id"];
@@ -269,9 +269,12 @@ export function githubCommentUrl(review: Pick<ReviewRow, "repoFullName" | "prNum
  * Status glyph
  * ----------------------------------------------------------------------------------------------------------------- */
 
+export type ReviewState = Pick<ReviewRow, "status" | "verdict" | "approvalWithheld">;
+
 export type ReviewGlyphKind =
   | "running"
   | "approved"
+  | "clean"
   | "changes"
   | "partial"
   | "commented"
@@ -280,14 +283,14 @@ export type ReviewGlyphKind =
   | "queued";
 
 /** Which glyph a review shows: the live state while running, the verdict once published, else its terminal state. */
-export function reviewGlyphKind(review: Pick<ReviewRow, "status" | "verdict">): ReviewGlyphKind {
+export function reviewGlyphKind(review: ReviewState): ReviewGlyphKind {
   if (review.status === "queued") return "queued";
   if (isRunning(review.status)) return "running";
   if (review.status === "failed") return "failed";
   if (review.status === "canceled") return "canceled";
   switch (review.verdict) {
     case "approve":
-      return "approved";
+      return review.approvalWithheld ? "clean" : "approved";
     case "request_changes":
       return "changes";
     case "partial":
@@ -297,8 +300,9 @@ export function reviewGlyphKind(review: Pick<ReviewRow, "status" | "verdict">): 
   }
 }
 
-export function reviewStateLabel(review: Pick<ReviewRow, "status" | "verdict">): string {
+export function reviewStateLabel(review: ReviewState): string {
   if (isRunning(review.status) || !review.verdict) return STATUS_LABEL[review.status];
+  if (review.verdict === "approve" && review.approvalWithheld) return "No issues found";
   return VERDICT_LABEL[review.verdict];
 }
 

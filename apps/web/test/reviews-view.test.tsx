@@ -233,12 +233,12 @@ describe("reviews view", () => {
     // The selection follows the filter.
     expect(detailTitle()).toContain("batch subscription diffs");
 
-    fireEvent.click(filter("Approved"));
+    fireEvent.click(filter("No issues"));
     expect(rows()).toHaveLength(1);
     expect(row(139)).toBeTruthy();
 
     // ←/→ switch filters from the keyboard.
-    fireEvent.keyDown(filter("Approved"), { key: "ArrowLeft" });
+    fireEvent.keyDown(filter("No issues"), { key: "ArrowLeft" });
     expect(filter("Partial").getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.click(filter("All"));
@@ -390,7 +390,7 @@ describe("reviews view", () => {
     await screen.findByRole("list", { name: "Reviews" });
     await waitFor(() => expect(detailTitle()).toContain("move fixtures to R2-backed snapshots"));
 
-    fireEvent.click(filter("Approved"));
+    fireEvent.click(filter("No issues"));
     expect(rows()).toHaveLength(1);
     act(() => {
       window.location.hash = "#/reviews?review=rev_ember_318";

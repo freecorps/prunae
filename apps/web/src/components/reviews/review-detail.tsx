@@ -118,7 +118,10 @@ function DetailBody({
     (sum, section) => sum + section.groups.length,
     0,
   );
-  const approved = review.status === "completed" && review.verdict === "approve";
+  const clean = review.status === "completed" && review.verdict === "approve";
+  const removals = detail.packages ? detail.packages.breaks.length + detail.packages.more : 0;
+  // Green says "go ahead": only for an approval on GitHub that takes nothing away from other repositories.
+  const approved = clean && !review.approvalWithheld && removals === 0;
   const attention = pipelineNeedsAttention(detail);
 
   return (
@@ -159,6 +162,7 @@ function DetailBody({
           className={cn(
             "my-5 flex items-center gap-3 rounded-xl border bg-muted/30 p-4",
             approved && "border-success/25 bg-success/10",
+            clean && removals > 0 && "border-amber-500/30 bg-amber-500/5",
             running && "border-ember/25 bg-ember-soft",
             review.status === "failed" && "border-destructive/30 bg-destructive/5",
           )}
@@ -168,8 +172,14 @@ function DetailBody({
             <p className={cn("text-base font-semibold", approved && "text-success")}>{reviewStateLabel(review)}</p>
             <p className="text-[13px] text-muted-foreground">
               {review.filesReviewed} of {review.filesChanged} files reviewed.
-              {approved ? " No changes requested." : null}
+              {clean ? (review.approvalWithheld ? " Not approved on GitHub." : " No changes requested.") : null}
             </p>
+            {removals > 0 ? (
+              <p className="text-[13px] text-amber-700 dark:text-amber-300">
+                {removals === 1 ? "1 removal" : `${removals} removals`} may break other repositories. See the impact
+                below.
+              </p>
+            ) : null}
           </div>
         </div>
         <ReviewPackageAlerts detail={detail} />
