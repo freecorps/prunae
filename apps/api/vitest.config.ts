@@ -17,6 +17,8 @@ export default defineConfig({
           EMBER_AI_INDEXES: "local",
           ROUTERPLUS_API_KEY: "routerplus-test-only",
           GITHUB_APP_ID: "12345",
+          DASHBOARD_URL: "https://dashboard.test",
+          DIGEST_FROM: "Prunae <digest@prunae.test>",
           GITHUB_WEBHOOK_SECRET: "whsec_test_prunae",
         },
       },

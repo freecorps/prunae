@@ -12,6 +12,7 @@ export class Scratch extends DurableObject {}
 const field = (name: string) => ({ name, type: "string" as const, optional: false });
 const authReplicas = [
   { name: "auth:member", source: "auth", shardKind: "org", idType: "string" as const, fields: ["organizationId", "userId", "role"].map(field), indexes: [{ name: "by_userId", fields: ["userId"] }] },
+  { name: "auth:organization", source: "auth", shardKind: "org", idType: "string" as const, fields: ["name"].map(field) },
   { name: "auth:user", source: "auth", shardKind: "org", idType: "string" as const, fields: ["name", "email"].map(field) },
 ];
 

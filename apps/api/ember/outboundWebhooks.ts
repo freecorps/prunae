@@ -10,7 +10,7 @@
  * | `review.completed` | a review finished (any verdict), after its pre-merge checks             |
  * | `finding.critical` | a `critical` finding was posted by that review (one event per finding)  |
  * | `check.failed`     | the Merge Gate of a review blocked the merge                            |
- * | `digest.weekly`    | `digests:publish` generated the org's weekly digest                     |
+ * | `digest.weekly`    | Mondays, for a week with reviews, or `digests:publish`                  |
  *
  * Sends are queued inside the emitting mutation's transaction: no completed review without its webhook.
  */

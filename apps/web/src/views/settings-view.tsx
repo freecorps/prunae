@@ -12,6 +12,7 @@ import { PageHeader } from "@/components/common/page-header";
 import { OrgReviewDefaults } from "@/components/profile/review-profile-forms";
 import { AutomationSettings } from "@/components/settings/automation-settings";
 import { CodeIndexSettings } from "@/components/settings/code-index-settings";
+import { DigestEmailSettings } from "@/components/settings/digest-email-settings";
 import { LocalReviewTokens } from "@/components/settings/local-review-tokens";
 
 /* -------------------------------------------------------------------------------------------------------------------
@@ -99,6 +100,13 @@ function SettingsContent({ live, signOut }: { live: boolean; signOut: () => Prom
 
           <Card title="Automatic reviews" description="Apply to every repository of the organization.">
             <AutomationSettings />
+          </Card>
+
+          <Card
+            title="Weekly digest"
+            description="Reviews, top findings and spend of the week, emailed to you on Mondays. Weeks without reviews are skipped. Only you are affected."
+          >
+            <DigestEmailSettings />
           </Card>
 
           <Card title="Danger zone" className="border-destructive/30">

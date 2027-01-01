@@ -7,6 +7,7 @@ import * as autofix from "../ember/autofix.ts";
 import * as chat from "../ember/chat.ts";
 import * as checks from "../ember/checks.ts";
 import * as digests from "../ember/digests.ts";
+import * as digestEmail from "../ember/digestEmail.ts";
 import * as endpoints from "../ember/endpoints.ts";
 import * as findings from "../ember/findings.ts";
 import * as gates from "../ember/gates.ts";
@@ -37,6 +38,7 @@ export const functions = {
   chat,
   checks,
   digests,
+  digestEmail,
   endpoints,
   findings,
   gates,

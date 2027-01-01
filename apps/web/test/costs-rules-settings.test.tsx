@@ -15,6 +15,7 @@ import {
 import { deriveRuleStatus, validatePathGlob } from "../src/lib/use-rules-data.ts";
 import { EndpointsTable } from "../src/components/costs/endpoints-table.tsx";
 import { CodeIndexManager, type CodeIndexRow } from "../src/components/settings/code-index-settings.tsx";
+import { DigestEmailForm, type DigestEmailState } from "../src/components/settings/digest-email-settings.tsx";
 import { TokenManager } from "../src/components/settings/local-review-tokens.tsx";
 import { renderApp, useCleanPage } from "./helpers.tsx";
 
@@ -542,6 +543,40 @@ describe("workspace settings", () => {
     // Only the hash was sent, and nothing to copy is shown.
     expect(JSON.stringify(onCreate.mock.calls)).not.toContain("prl_");
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("turns the weekly digest on with a code, and off", async () => {
+    openView("settings");
+    const card = await screen.findByRole("region", { name: "Weekly digest" }, { timeout: 5_000 });
+    fireEvent.change(within(card).getByLabelText("Email for the digest"), { target: { value: "ana@acme.test" } });
+    fireEvent.click(within(card).getByRole("button", { name: "Send code" }));
+    const code = (await within(card).findByLabelText("Confirmation code")) as HTMLInputElement;
+    fireEvent.change(code, { target: { value: "12 34-567" } });
+    expect(code.value).toBe("123456");
+    await waitFor(() =>
+      expect((within(card).getByRole("button", { name: "Confirm" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Confirm" }));
+    const turnOff = await within(card).findByRole("button", { name: "Turn off" });
+    expect(within(card).getByText("ana@acme.test")).toBeTruthy();
+    fireEvent.click(turnOff);
+    await within(card).findByLabelText("Email for the digest");
+  });
+
+  it("explains a refused digest code, and a server without email", async () => {
+    const state: DigestEmailState = { available: true, address: null, pending: "ana@acme.test" };
+    const onConfirm = vi.fn(async () => "wrong" as const);
+    const props = { error: null, onRequest: async () => undefined, onConfirm, onTurnOff: async () => undefined };
+    const view = render(<DigestEmailForm state={state} {...props} />);
+    fireEvent.change(screen.getByLabelText("Confirmation code"), { target: { value: "000000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("wrong");
+    expect(onConfirm).toHaveBeenCalledWith("000000");
+    // The last try ends the code: the address form comes back, and still says why.
+    view.rerender(<DigestEmailForm state={{ ...state, pending: null }} {...props} />);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    view.rerender(<DigestEmailForm state={{ available: false, address: null, pending: null }} {...props} />);
+    expect(screen.getByText(/isn't set up to send emails/)).toBeTruthy();
   });
 
   it("adds, narrows and removes repositories of the package index", async () => {
