@@ -2275,6 +2275,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
         ...(commentId !== undefined ? { githubCommentId: commentId } : {}),
       };
     }),
+    ...(reviewPosted ? { raised: publication.raised.map((r) => ({ findingId: r.priorId as Id<"findings">, severity: r.severity })) } : {}),
   });
 
   try {
@@ -2286,6 +2287,7 @@ async function publishReview(ctx: ActionCtx, reviewId: Id<"reviews">, critiqued:
       counts: publication.counts,
       duplicates: publication.duplicates,
       repeats: publication.repeats,
+      raised: publication.raised,
       needsHumanLook,
       body: publication.body,
       comments: publication.comments.map((c) => ({ ...c, githubCommentId: commentIds.get(c.primaryId) })),

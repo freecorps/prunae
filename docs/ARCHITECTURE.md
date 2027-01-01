@@ -296,6 +296,9 @@ Each draft gets one outcome, stored on its finding row (`gateOutcome`, `gateDeta
   carrying them and the check stops counting them. When nothing is left open, the latest review's check run turns
   `success` (`neutral` for a partial review); unresolving reopens the finding and fails the check again. A summary-only
   note below `high` from an earlier round does not count as open, as in a verdict; one of the latest round does.
+- **Repeats.** A draft that repeats a finding still open from an earlier round is not posted again. When the draft is
+  rated higher, the open finding takes that severity, for this round's verdict and the later ones; its comment on
+  GitHub keeps the old label. A lower rating changes nothing.
 - **Deleted files.** When a round's diff, or the PR's own, deletes a file, the findings open on it become `resolved` and
   their threads are resolved on GitHub. A renamed file is not a deleted one: its findings stay open.
 

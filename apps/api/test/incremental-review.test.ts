@@ -735,6 +735,27 @@ describe("incremental follow-up reviews", () => {
     expect(trace.prepare.imports).toEqual({ "src/billing/invoice.ts": ["src/billing/tax.ts"] });
   });
 
+  it("requests changes when a later round rates an open finding higher, and keeps that severity", async () => {
+    const shard = "org:raised-severity";
+    const repo: FakeRepo = {
+      head: H1,
+      prDiffs: { [H1]: INVOICE_DIFF, [H2]: FULL_INVOICE_H2 + DELTA_TAX },
+      compares: { [`${H1}...${H2}`]: { status: "ahead", diff: DELTA_INVOICE + DELTA_TAX } },
+    };
+    const { github } = await setup(shard, repo, () => submit([{ ...ROUNDING, severity: repo.head === H1 ? "medium" : "high" }]));
+
+    const first = await push(shard, H1, "opened");
+    const r1 = await waitForReview(shard, first.reviewId);
+    expect(r1.review).toMatchObject({ verdict: "comment", findingsPosted: 1 });
+    expect(r1.findings[0]).toMatchObject({ severity: "medium", status: "posted" });
+
+    repo.head = H2;
+    const r2 = await waitForReview(shard, (await push(shard, H2, "synchronize")).reviewId);
+    expect(r2.review).toMatchObject({ verdict: "request_changes", findingsPosted: 0 });
+    expect(github.reviewsFor(H2)[0]).toMatchObject({ event: "REQUEST_CHANGES", comments: [] });
+    expect((await ok("query", "reviews:get", { reviewId: first.reviewId }, shard)).findings[0]).toMatchObject({ severity: "high", status: "posted" });
+  });
+
   it("runs the fix-regression pass on an incremental round with the earlier findings and their replies", async () => {
     const shard = "org:fix-regression";
     const repo: FakeRepo = {

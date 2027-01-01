@@ -2,7 +2,8 @@
  * Publication plan: turns the findings that survived verification into one GitHub review and one check-run update.
  *
  * ```text
- * survivors ─► splitRepeats (already posted, still open in an earlier round of the PR → not re-posted, carried forward)
+ * survivors ─► splitRepeats (already posted, still open in an earlier round of the PR → not re-posted, carried forward,
+ *              at the higher of the two severities)
  *           ─► dedupeFindings (overlapping drafts of parts, whole-PR pass, security pass → strongest one)
  *           ─► groupFindings (one root cause → one primary comment + "Also at")
  *           ─► mapCommentLocation per group (exact / snapped → inline; unmapped, or outside the PR's own diff → summary)
@@ -154,6 +155,8 @@ export interface Publication {
   duplicates: DuplicateLink[];
   /** Drafts not re-posted because an earlier round already posted them (`dismissed`, carried forward instead). */
   repeats: { droppedId: string; priorId: string }[];
+  /** Earlier findings a repeat rated higher. They keep that severity from now on. */
+  raised: { priorId: string; severity: Severity }[];
   /** Earlier findings whose file the pull request no longer has. */
   deletedPriorIds: string[];
   counts: { inline: number; overflow: number; unanchored: number; groups: number; posted: number; repeats: number; carried: number; nitsDropped: number };
@@ -266,6 +269,15 @@ export function splitRepeats<T extends GroupableFinding>(
   return { fresh, repeats };
 }
 
+/** The earlier findings that a repeat rates higher, with the highest severity given. A lower one never softens them. */
+function raisedSeverities(drafts: readonly GroupableFinding[], prior: readonly GroupableFinding[], repeats: Publication["repeats"]): Publication["raised"] {
+  return prior.flatMap((p) => {
+    const ids = new Set(repeats.filter((r) => r.priorId === p.id).map((r) => r.droppedId));
+    const severity = drafts.filter((d) => ids.has(d.id)).reduce((top, d) => (severityRank(d.severity) > severityRank(top) ? d.severity : top), p.severity);
+    return severity === p.severity ? [] : [{ priorId: p.id, severity }];
+  });
+}
+
 /** Files the diffs delete. A rename is no deletion, and neither is a path that another entry still has. */
 function deletedPaths(files: readonly DiffFile[]): Set<string> {
   const kept = new Set(files.filter((f) => f.status !== "deleted").map((f) => normalizeFindingPathKey(f.newPath)));
@@ -281,8 +293,10 @@ export function planPublication(input: PublicationInput): Publication {
   // Repeats are matched only against findings that carry forward: a draft repeating a summary-only note is posted
   // again as fresh (the defect is still there), instead of vanishing with the note.
   const { fresh, repeats } = splitRepeats(input.findings, priorOpen.filter(carriesForward));
+  const raised = raisedSeverities(input.findings, priorOpen, repeats);
+  const severityOf = new Map(raised.map((r) => [r.priorId, r.severity]));
   // One summary entry per root cause.
-  const carried = groupFindings(priorOpen.filter(carriesForward));
+  const carried = groupFindings(priorOpen.filter(carriesForward).map((p) => ({ ...p, severity: severityOf.get(p.id) ?? p.severity })));
   const { findings: deduped, duplicates } = dedupeFindings(fresh, { compareText: true });
   const index = buildDiffLineIndex(input.files);
   const pullIndex = input.pullFiles ? buildDiffLineIndex(input.pullFiles) : undefined;
@@ -403,6 +417,7 @@ export function planPublication(input: PublicationInput): Publication {
     updates,
     duplicates,
     repeats,
+    raised,
     deletedPriorIds,
     withdrawRequest,
     counts: {
