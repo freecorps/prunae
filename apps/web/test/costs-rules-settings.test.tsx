@@ -557,7 +557,9 @@ describe("workspace settings", () => {
       expect((within(card).getByRole("button", { name: "Confirm" }) as HTMLButtonElement).disabled).toBe(false),
     );
     fireEvent.click(within(card).getByRole("button", { name: "Confirm" }));
-    fireEvent.click(await within(card).findByRole("button", { name: "Turn off" }));
+    const turnOff = await within(card).findByRole("button", { name: "Turn off" });
+    expect(within(card).getByText("ana@acme.test")).toBeTruthy();
+    fireEvent.click(turnOff);
     await within(card).findByLabelText("Email for the digest");
   });
 
