@@ -756,8 +756,8 @@ describe("paired A/B backtests", () => {
     const ledger = (await rows(shard, "usageLedger")).filter((r: any) => r.stage === "backtest");
     expect(ledger).toHaveLength(4);
 
-    const detail = await ok("query", "quality:getBacktest", { runId }, shard);
-    expect(detail.workflow.status).toBe("completed");
+    // The workflow ends just after its last step completes the run.
+    await waitFor(() => ok("query", "quality:getBacktest", { runId }, shard), (detail) => detail.workflow.status === "completed");
   });
 
   it("uses an injected arm runner, defaults to every fixture, and fails a run no fixture paired", async () => {

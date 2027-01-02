@@ -444,8 +444,8 @@ describe("review thread state", () => {
     // Reopening a thread reopens its finding and the check fails again.
     await deliver("pull_request_review_thread", threadEvent("unresolved", "threadco/app", githubRepoId, installationId, [7002]));
     expect((await status(b)).status).toBe("posted");
-    await waitFor(async () => checkUpdates.length, (n) => n >= 2);
-    expect(checkUpdates[1]).toMatchObject({ conclusion: "failure" });
+    // Each resolved thread refreshes the check on its own, so both may have found nothing open and turned it green.
+    await waitFor(async () => checkUpdates.at(-1).conclusion, (conclusion) => conclusion === "failure");
 
     // A thread with no Prunae finding changes nothing.
     const other = await deliver("pull_request_review_thread", threadEvent("resolved", "threadco/app", githubRepoId, installationId, [123]));
